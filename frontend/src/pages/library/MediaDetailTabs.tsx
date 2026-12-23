@@ -621,15 +621,27 @@ function subProviderCategoryVariant(category?: string): BadgeVariant {
   switch ((category || '').trim().toLowerCase()) {
     case 'jp_primary':
       return 'coral';
-    case 'cn_community':
-      return 'brand';
     case 'archive':
       return 'ok';
     case 'custom':
       return 'warn';
-    case 'general':
     default:
       return 'neutral';
+  }
+}
+
+function fallbackSubProviderName(id: string): string {
+  switch ((id || '').trim().toLowerCase()) {
+    case 'subtitlecat':
+      return 'SubtitleCat';
+    case 'xunlei':
+      return '迅雷云字幕';
+    case 'github':
+      return 'GitHub 字幕仓';
+    case 'local_dir':
+      return '本地字幕库';
+    default:
+      return id;
   }
 }
 
@@ -1142,7 +1154,7 @@ export function SubtitlesTabPanel({
                     <tr key={rowKey}>
                       <td>
                         <Badge variant={subProviderCategoryVariant(pInfo?.category)}>
-                          {pInfo?.name || r.Provider}
+                          {pInfo?.name || fallbackSubProviderName(r.Provider)}
                         </Badge>
                       </td>
                       <td>
@@ -1348,7 +1360,7 @@ export function SubtitlesTabPanel({
                   )}
                 >
                   {providerMap.get(previewTarget.Provider.toLowerCase())?.name ||
-                    previewTarget.Provider}
+                    fallbackSubProviderName(previewTarget.Provider)}
                 </Badge>
               ) : null}
               {previewTarget ? (

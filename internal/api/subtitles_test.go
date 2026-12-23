@@ -211,14 +211,13 @@ func TestSubtitleCenterEndpointsEndToEnd(t *testing.T) {
 			"model":    "gpt-4o-mini",
 		},
 		"subtitle": map[string]any{
-			"enabled":               true,
-			"online_enabled":        true,
-			"opensubtitles_api_key": "osub-key-9999",
-			"assrt_token":           "assrt-tok-8888",
-			"github_repos":          []string{"owner/subs@main"},
-			"local_dirs":            []string{localSubDir},
-			"auto_translate":        true,
-			"translate_mode":        "zh-Hans",
+			"enabled":         true,
+			"online_enabled":  true,
+			"xunlei_base_url": "https://xunlei.mirror.example",
+			"github_repos":    []string{"owner/subs@main"},
+			"local_dirs":      []string{localSubDir},
+			"auto_translate":  true,
+			"translate_mode":  "zh-Hans",
 			"custom_sources": []map[string]any{
 				{
 					"id":           "my-custom",
@@ -276,14 +275,14 @@ func TestSubtitleCenterEndpointsEndToEnd(t *testing.T) {
 	if !provResp.OnlineEnabled || !provResp.TranslatorEnabled || provResp.TranslatorProvider != "openai" || !provResp.AutoTranslate || provResp.TranslateMode != "zh-Hans" {
 		t.Fatalf("unexpected providers header state: %+v", provResp)
 	}
-	if len(provResp.Providers) != 8 {
-		t.Fatalf("expected 7 builtin + 1 custom providers, got %d: %+v", len(provResp.Providers), provResp.Providers)
+	if len(provResp.Providers) != 5 {
+		t.Fatalf("expected 4 builtin + 1 custom providers, got %d: %+v", len(provResp.Providers), provResp.Providers)
 	}
 	provByID := map[string]library.SubtitleProviderInfo{}
 	for _, p := range provResp.Providers {
 		provByID[p.ID] = p
 	}
-	if !provByID["assrt"].Configured || !provByID["opensubtitles"].Configured || !provByID["github"].Configured || !provByID["local_dir"].Configured || !provByID["my-custom"].Enabled || provByID["my-custom"].Category != "custom" {
+	if !provByID["subtitlecat"].Configured || !provByID["xunlei"].Configured || provByID["xunlei"].Category != "jp_primary" || !provByID["github"].Configured || !provByID["local_dir"].Configured || !provByID["my-custom"].Enabled || provByID["my-custom"].Category != "custom" {
 		t.Fatalf("unexpected provider status map: %+v", provByID)
 	}
 
@@ -463,8 +462,7 @@ func TestBuildSubtitleRegistryGatesAndCaching(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Subtitle.Enabled = true
 	cfg.Subtitle.OnlineEnabled = false
-	cfg.Subtitle.AssrtToken = "tok-1"
-	cfg.Subtitle.OpenSubtitlesAPIKey = "key-1"
+	cfg.Subtitle.XunleiBaseURL = "https://xunlei.example"
 	cfg.Subtitle.GitHubRepos = []string{"owner/subs"}
 	cfg.Subtitle.LocalDirs = []string{dir}
 	cfg.Subtitle.CustomSources = []config.CustomSubtitleSource{{
@@ -487,9 +485,12 @@ func TestBuildSubtitleRegistryGatesAndCaching(t *testing.T) {
 	// forceOnline=true registers all configured built-in + custom sources.
 	reg := library.BuildSubtitleRegistry(cfg, true)
 	names := reg.Names()
-	for _, want := range []string{"subtitlecat", "assrt", "subhd", "zimuku", "github", "local_dir", "opensubtitles", "my-src"} {
+	for _, want := range []string{"subtitlecat", "xunlei", "github", "local_dir", "my-src"} {
 		if !slices.Contains(names, want) {
 			t.Fatalf("BuildSubtitleRegistry(forceOnline=true) missing %q in %v", want, names)
 		}
+	}
+	if len(names) != 5 {
+		t.Fatalf("BuildSubtitleRegistry(forceOnline=true) expected 5 providers, got %v", names)
 	}
 }

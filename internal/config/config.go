@@ -808,9 +808,6 @@ func (c *AppConfig) ImportFromConfig(incoming AppConfig) {
 	next.TPDB.APIKey = mergeImportedSecret(next.TPDB.APIKey, c.TPDB.APIKey)
 	next.Translator.APIKey = mergeImportedSecret(next.Translator.APIKey, c.Translator.APIKey)
 	next.Translator.CustomHeaders = MergeImportedSensitiveMap(next.Translator.CustomHeaders, c.Translator.CustomHeaders)
-	next.Subtitle.OpenSubtitlesAPIKey = mergeImportedSecret(next.Subtitle.OpenSubtitlesAPIKey, c.Subtitle.OpenSubtitlesAPIKey)
-	next.Subtitle.OpenSubtitlesPass = mergeImportedSecret(next.Subtitle.OpenSubtitlesPass, c.Subtitle.OpenSubtitlesPass)
-	next.Subtitle.AssrtToken = mergeImportedSecret(next.Subtitle.AssrtToken, c.Subtitle.AssrtToken)
 	next.Subtitle.GitHubToken = mergeImportedSecret(next.Subtitle.GitHubToken, c.Subtitle.GitHubToken)
 	prevSubSources := make(map[string]CustomSubtitleSource, len(c.Subtitle.CustomSources))
 	for _, src := range c.Subtitle.CustomSources {

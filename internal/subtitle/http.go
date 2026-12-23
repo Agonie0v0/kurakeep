@@ -449,8 +449,29 @@ func (c *httpConfig) do(ctx context.Context, method, rawURL string, body []byte,
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return nil, nil, fmt.Errorf("subtitle: %s %s: HTTP %d: %s", method, u.Host, resp.StatusCode, strings.TrimSpace(string(snippet)))
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		if detectAntiBotChallenge(snippet) != nil {
+			return nil, nil, fmt.Errorf("subtitle: %s %s: HTTP %d: %w", method, u.Host, resp.StatusCode, ErrChallengeRequired)
+		}
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		low := strings.ToLower(strings.TrimSpace(string(snippet)))
+		if strings.Contains(ct, "text/html") ||
+			strings.HasPrefix(low, "<!doctype") ||
+			strings.Contains(low, "<!doctype") ||
+			strings.Contains(low, "<html") ||
+			strings.Contains(low, "<head") ||
+			strings.Contains(low, "<body") ||
+			strings.Contains(low, "<script") {
+			return nil, nil, fmt.Errorf("subtitle: %s %s: HTTP %d（站点返回错误或拦截页面，请检查网络/代理或站点镜像地址）", method, u.Host, resp.StatusCode)
+		}
+		summary := strings.TrimSpace(string(snippet))
+		if r := []rune(summary); len(r) > 200 {
+			summary = string(r[:200]) + "..."
+		}
+		if summary == "" {
+			return nil, nil, fmt.Errorf("subtitle: %s %s: HTTP %d", method, u.Host, resp.StatusCode)
+		}
+		return nil, nil, fmt.Errorf("subtitle: %s %s: HTTP %d: %s", method, u.Host, resp.StatusCode, summary)
 	}
 	limit := c.maxBytes()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))

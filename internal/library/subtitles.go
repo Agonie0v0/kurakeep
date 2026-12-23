@@ -31,12 +31,9 @@ const (
 
 var allBuiltinSubtitleProviders = []string{
 	"subtitlecat",
-	"assrt",
-	"subhd",
-	"zimuku",
+	"xunlei",
 	"github",
 	"local_dir",
-	"opensubtitles",
 }
 
 var (
@@ -264,20 +261,10 @@ func BuildSubtitleRegistry(cfg config.AppConfig, forceOnline bool) *subtitle.Reg
 			sp := subtitle.NewSubtitleCatProvider(sc.SubtitleCatBaseURL)
 			sp.ProxyURL = proxyURL
 			reg.Register(sp)
-		case "assrt":
-			if strings.TrimSpace(sc.AssrtToken) != "" {
-				ap := subtitle.NewAssrtProvider(sc.AssrtToken, "")
-				ap.ProxyURL = proxyURL
-				reg.Register(ap)
-			}
-		case "subhd":
-			shp := subtitle.NewSubHDProvider(sc.SubHDBaseURL)
-			shp.ProxyURL = proxyURL
-			reg.Register(shp)
-		case "zimuku":
-			zp := subtitle.NewZimukuProvider(sc.ZimukuBaseURL)
-			zp.ProxyURL = proxyURL
-			reg.Register(zp)
+		case "xunlei":
+			xp := subtitle.NewXunleiProvider(sc.XunleiBaseURL)
+			xp.ProxyURL = proxyURL
+			reg.Register(xp)
 		case "github":
 			if cleanRepos := cleanNonEmptyStrings(sc.GitHubRepos); len(cleanRepos) > 0 {
 				gp := sharedGitHubSubtitleProvider(cleanRepos, sc.GitHubToken, sc.GitHubRawBaseURL, proxyURL)
@@ -287,14 +274,6 @@ func BuildSubtitleRegistry(cfg config.AppConfig, forceOnline bool) *subtitle.Reg
 			if cleanDirs := cleanNonEmptyStrings(sc.LocalDirs); len(cleanDirs) > 0 {
 				lp := sharedLocalDirSubtitleProvider(cleanDirs)
 				reg.Register(lp)
-			}
-		case "opensubtitles":
-			if strings.TrimSpace(sc.OpenSubtitlesAPIKey) != "" {
-				op := subtitle.NewOpenSubtitlesProvider(sc.OpenSubtitlesAPIKey, "")
-				op.Username = strings.TrimSpace(sc.OpenSubtitlesUser)
-				op.Password = strings.TrimSpace(sc.OpenSubtitlesPass)
-				op.ProxyURL = proxyURL
-				reg.Register(op)
 			}
 		}
 	}
@@ -534,6 +513,8 @@ func (s *Service) ListSubtitleProviders(ctx context.Context) (*SubtitleProviders
 		}
 	}
 
+	cleanRepos := cleanNonEmptyStrings(sc.GitHubRepos)
+	cleanDirs := cleanNonEmptyStrings(sc.LocalDirs)
 	providers := []SubtitleProviderInfo{
 		{
 			ID:          "subtitlecat",
@@ -542,61 +523,34 @@ func (s *Service) ListSubtitleProviders(ctx context.Context) (*SubtitleProviders
 			Enabled:     enabledSet["subtitlecat"],
 			Configured:  true,
 			RequiresKey: false,
-			Description: "日区番号主力源，支持直链下载与站内按需翻译",
+			Description: "日区番号主力字幕站，覆盖大量简繁日英字幕并支持站内按需翻译",
 		},
 		{
-			ID:          "assrt",
-			Name:        "伪射手 (ASSRT)",
-			Category:    "cn_community",
-			Enabled:     enabledSet["assrt"],
-			Configured:  strings.TrimSpace(sc.AssrtToken) != "",
-			RequiresKey: true,
-			Description: "中文社区字幕源，覆盖大量电影与日区字幕，需配置 ASSRT Token",
-		},
-		{
-			ID:          "subhd",
-			Name:        "SubHD",
-			Category:    "cn_community",
-			Enabled:     enabledSet["subhd"],
+			ID:          "xunlei",
+			Name:        "迅雷云字幕",
+			Category:    "jp_primary",
+			Enabled:     enabledSet["xunlei"],
 			Configured:  true,
 			RequiresKey: false,
-			Description: "中文社区字幕站，支持压缩包自动解压与多语匹配",
-		},
-		{
-			ID:          "zimuku",
-			Name:        "字幕库 (Zimuku)",
-			Category:    "cn_community",
-			Enabled:     enabledSet["zimuku"],
-			Configured:  true,
-			RequiresKey: false,
-			Description: "中文社区老牌字幕站，支持多线路下载与 ZIP 自动提取",
+			Description: "迅雷网友上传云字幕库，对热门日区番号与 FC2 命中率高、免登录直链下载",
 		},
 		{
 			ID:          "github",
-			Name:        "GitHub 字幕仓库",
+			Name:        "GitHub 字幕仓",
 			Category:    "archive",
 			Enabled:     enabledSet["github"],
-			Configured:  len(cleanNonEmptyStrings(sc.GitHubRepos)) > 0,
+			Configured:  len(cleanRepos) > 0,
 			RequiresKey: false,
-			Description: "基于配置的 GitHub 仓库建立内存索引，支持 Raw 镜像与 PAT 提速",
+			Description: "拉取开源/自建日区字幕 GitHub 仓库目录树建立内存索引，零反爬秒匹配",
 		},
 		{
 			ID:          "local_dir",
-			Name:        "本地/NAS 字幕库",
+			Name:        "本地 / NAS 字幕库",
 			Category:    "archive",
 			Enabled:     enabledSet["local_dir"],
-			Configured:  len(cleanNonEmptyStrings(sc.LocalDirs)) > 0,
+			Configured:  len(cleanDirs) > 0,
 			RequiresKey: false,
-			Description: "扫描本地或挂载目录的离线字幕文件与 ZIP 字幕包",
-		},
-		{
-			ID:          "opensubtitles",
-			Name:        "OpenSubtitles",
-			Category:    "general",
-			Enabled:     enabledSet["opensubtitles"],
-			Configured:  strings.TrimSpace(sc.OpenSubtitlesAPIKey) != "",
-			RequiresKey: true,
-			Description: "国际通用 REST v1 字幕库，需配置 API Key（可选账号密码）",
+			Description: "递归索引本地或 NAS 目录内的字幕文件与一层 ZIP 合集，离线毫秒命中",
 		},
 	}
 

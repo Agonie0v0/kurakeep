@@ -146,15 +146,27 @@ function providerCategoryMeta(category?: string): { label: string; variant: Badg
   switch ((category || '').trim().toLowerCase()) {
     case 'jp_primary':
       return { label: '日区主力', variant: 'coral' };
-    case 'cn_community':
-      return { label: '中文社区', variant: 'brand' };
     case 'archive':
-      return { label: '仓库 / 本地', variant: 'ok' };
+      return { label: '仓库与离线', variant: 'ok' };
     case 'custom':
       return { label: '自定义源', variant: 'warn' };
-    case 'general':
     default:
-      return { label: '通用国际', variant: 'neutral' };
+      return { label: '扩展源', variant: 'neutral' };
+  }
+}
+
+function fallbackProviderLabel(id: string): string {
+  switch ((id || '').trim().toLowerCase()) {
+    case 'subtitlecat':
+      return 'SubtitleCat';
+    case 'xunlei':
+      return '迅雷云字幕';
+    case 'github':
+      return 'GitHub 字幕仓';
+    case 'local_dir':
+      return '本地字幕库';
+    default:
+      return id;
   }
 }
 
@@ -1202,7 +1214,7 @@ export function SubtitlesPage({
                       const info = providerMap.get(pid.toLowerCase());
                       return (
                         <span key={pid} className="badge">
-                          {info?.name || pid}
+                          {info?.name || fallbackProviderLabel(pid)}
                         </span>
                       );
                     })}
@@ -1237,7 +1249,7 @@ export function SubtitlesPage({
                 <EmptyState
                   icon={<Subtitles size={22} />}
                   title="输入番号或片名开始全网搜字幕"
-                  description="同时聚合 SubtitleCat、伪射手、SubHD、字幕库、GitHub 开源日区字幕仓与本地字幕库；找不到现成中字时，也可搜出日文字幕一键机翻为简中、繁中或双语。"
+                  description="同时聚合 SubtitleCat、迅雷云字幕、GitHub 字幕仓与本地字幕库；找不到现成中字时，也可搜出日文字幕一键机翻为简中、繁中或双语。"
                 />
               </div>
             ) : results.length === 0 ? (
@@ -1314,7 +1326,7 @@ export function SubtitlesPage({
                           <td>
                             <InlineRow gap="1" wrap>
                               <Badge variant={catMeta.variant}>
-                                {pInfo?.name || r.Provider}
+                                {pInfo?.name || fallbackProviderLabel(r.Provider)}
                               </Badge>
                             </InlineRow>
                           </td>
@@ -1830,7 +1842,10 @@ export function SubtitlesPage({
                                     <Badge variant="danger">失败</Badge>
                                   )}
                                   {batchRes.provider ? (
-                                    <span className="badge mono">{batchRes.provider}</span>
+                                    <span className="badge mono">
+                                      {providerMap.get(batchRes.provider.toLowerCase())?.name ||
+                                        fallbackProviderLabel(batchRes.provider)}
+                                    </span>
                                   ) : null}
                                   {batchRes.translated ? (
                                     <Badge variant="brand">已翻译</Badge>
@@ -2316,7 +2331,7 @@ export function SubtitlesPage({
               {previewTarget ? (
                 <Badge variant="brand">
                   {providerMap.get(previewTarget.Provider.toLowerCase())?.name ||
-                    previewTarget.Provider}
+                    fallbackProviderLabel(previewTarget.Provider)}
                 </Badge>
               ) : null}
               {previewTarget ? (

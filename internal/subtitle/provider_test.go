@@ -2,7 +2,6 @@ package subtitle
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,84 +13,6 @@ import (
 	"testing"
 	"time"
 )
-
-func TestOpenSubtitlesProvider(t *testing.T) {
-	var srv *httptest.Server
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/subtitles", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Api-Key") != "KEY" || r.Header.Get("User-Agent") != "KuraKeep v2.0" {
-			http.Error(w, "bad headers", 401)
-			return
-		}
-		if r.URL.Query().Get("query") != "ABC-123" || r.URL.Query().Get("languages") != "zh-cn,zh-tw,ja,en" {
-			http.Error(w, "bad query "+r.URL.RawQuery, 400)
-			return
-		}
-		fmt.Fprint(w, `{"data":[
-		 {"id":"1","attributes":{"language":"ja","download_count":10,"release":"ABC-123 1080p","files":[{"file_id":111,"file_name":"ABC-123.ja.srt"}]}},
-		 {"id":"2","attributes":{"language":"zh-CN","download_count":500,"release":"ABC-123","files":[{"file_id":222,"file_name":"ABC-123.zh-cn.srt"}]}},
-		 {"id":"3","attributes":{"language":"zh-TW","download_count":5,"release":"XYZ-999","files":[{"file_id":333,"file_name":"XYZ-999.srt"}]}},
-		 {"id":"4","attributes":{"language":"en","files":[]}}
-		]}`)
-	})
-	mux.HandleFunc("/api/v1/login", func(w http.ResponseWriter, r *http.Request) {
-		var b map[string]string
-		json.NewDecoder(r.Body).Decode(&b)
-		if b["username"] != "u" || b["password"] != "p" {
-			http.Error(w, "no", 401)
-			return
-		}
-		fmt.Fprint(w, `{"token":"TOK"}`)
-	})
-	mux.HandleFunc("/api/v1/download", func(w http.ResponseWriter, r *http.Request) {
-		var b map[string]int
-		json.NewDecoder(r.Body).Decode(&b)
-		if r.Header.Get("Authorization") != "Bearer TOK" || r.Header.Get("Api-Key") != "KEY" || b["file_id"] != 222 {
-			http.Error(w, "unauthorized", 401)
-			return
-		}
-		fmt.Fprintf(w, `{"link":"%s/files/222.srt","file_name":"ABC-123.zh-cn.srt","remaining":9}`, srv.URL)
-	})
-	mux.HandleFunc("/files/222.srt", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, sampleSRT) })
-	srv = httptest.NewServer(mux)
-	defer srv.Close()
-
-	p := NewOpenSubtitlesProvider("KEY", srv.URL+"/api/v1")
-	p.Username, p.Password = "u", "p"
-	res, err := p.Search(context.Background(), Query{Number: "ABC-123"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(res) != 2 {
-		t.Fatalf("want 2 results (other work + empty files dropped), got %+v", res)
-	}
-	var zh Result
-	for _, r := range res {
-		if r.ID == "222" {
-			zh = r
-		}
-	}
-	if zh.Lang != "zh-Hans" || zh.Downloads != 500 || zh.Provider != "opensubtitles" || zh.Filename != "ABC-123.zh-cn.srt" {
-		t.Errorf("bad result %+v", zh)
-	}
-	for _, r := range res {
-		if r.ID == "111" && r.Score >= zh.Score {
-			t.Errorf("zh should outrank ja: %v vs %v", zh.Score, r.Score)
-		}
-	}
-	data, name, err := p.Download(context.Background(), zh)
-	if err != nil || string(data) != sampleSRT || name != "ABC-123.zh-cn.srt" {
-		t.Fatalf("download: %v %q %q", err, name, data)
-	}
-	// 缺少 API key
-	if _, err := NewOpenSubtitlesProvider("", srv.URL+"/api/v1").Search(context.Background(), Query{Number: "ABC-123"}); err == nil {
-		t.Error("want error without key")
-	}
-	// 语言映射
-	if got := osLanguages(Query{Langs: []string{"chs", "zh-Hant", "jpn"}}); got != "zh-cn,zh-tw,ja" {
-		t.Errorf("osLanguages=%q", got)
-	}
-}
 
 const catSearchHTML = `<html><body><table>
 <tr><td><a href="subs/1/ABC-123.html">ABC-123 Some Title</a></td><td>321 downloads</td></tr>
@@ -206,15 +127,11 @@ func TestSSRFBlocked(t *testing.T) {
 	// 恶意下载链接：不同端口的回环 / 元数据地址 / file 协议
 	for _, link := range []string{"http://127.0.0.1:1/x.srt", "http://169.254.169.254/latest/meta-data", "http://localhost/x", "http://[::1]/x", "http://10.0.0.5/x", "file:///etc/passwd", "ftp://example.com/x.srt"} {
 		link := link
-		var srv *httptest.Server
-		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if strings.HasSuffix(r.URL.Path, "/download") {
-				fmt.Fprintf(w, `{"link":%q}`, link)
-			}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, sampleSRT)
 		}))
-		p := NewOpenSubtitlesProvider("K", srv.URL)
-		p.Token = "T"
-		_, _, err := p.Download(context.Background(), Result{ID: "1"})
+		p := NewXunleiProvider(srv.URL)
+		_, _, err := p.Download(context.Background(), Result{ID: "1", DownloadURL: link})
 		srv.Close()
 		if err == nil || !(errors.Is(err, ErrBlockedHost) || errors.Is(err, ErrBadURL)) {
 			t.Errorf("link %q not blocked: %v", link, err)
@@ -432,5 +349,66 @@ func TestSubtitleEnvProxyDNSGuard(t *testing.T) {
 	}
 	if proxyHits.Load() != 1 {
 		t.Fatalf("expected env proxy HTTP_PROXY to actually serve public host once, got %d hits", proxyHits.Load())
+	}
+}
+
+func TestHTTPNon2xxErrorSanitization(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/html-ct", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `<!DOCTYPE html><html><head><title>403</title></head><body><script type="text/javascript">alert(1)</script>Access Denied</body></html>`)
+	})
+	mux.HandleFunc("/html-body-only", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusBadGateway)
+		io.WriteString(w, `<script type="text/javascript">window.location="/err"</script>`)
+	})
+	mux.HandleFunc("/challenge", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `<html><head><title>Just a moment...</title></head><body><div class="cf-turnstile">Checking your browser</div></body></html>`)
+	})
+	mux.HandleFunc("/json-err", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		io.WriteString(w, `{"error":"rate_limit_exceeded","detail":"`+strings.Repeat("x", 300)+`"}`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	cfg := &httpConfig{BaseURL: srv.URL}
+
+	for _, ep := range []string{"/html-ct", "/html-body-only"} {
+		_, _, err := cfg.do(context.Background(), "GET", srv.URL+ep, nil, nil)
+		if err == nil {
+			t.Fatalf("%s: expected error", ep)
+		}
+		msg := err.Error()
+		if strings.Contains(msg, "<html") || strings.Contains(msg, "<script") || strings.Contains(msg, "<!DOCTYPE") {
+			t.Errorf("%s: leaked raw HTML into error: %q", ep, msg)
+		}
+		if !strings.Contains(msg, "站点返回错误或拦截页面，请检查网络/代理或站点镜像地址") {
+			t.Errorf("%s: expected clean friendly HTML error hint, got %q", ep, msg)
+		}
+	}
+
+	_, _, err := cfg.do(context.Background(), "GET", srv.URL+"/challenge", nil, nil)
+	if !errors.Is(err, ErrChallengeRequired) {
+		t.Errorf("/challenge: expected ErrChallengeRequired, got %v", err)
+	}
+	if err != nil && (strings.Contains(err.Error(), "<html") || strings.Contains(err.Error(), "<div")) {
+		t.Errorf("/challenge: leaked raw HTML into error: %q", err.Error())
+	}
+
+	_, _, err = cfg.do(context.Background(), "GET", srv.URL+"/json-err", nil, nil)
+	if err == nil {
+		t.Fatal("/json-err: expected error")
+	}
+	if !strings.Contains(err.Error(), "rate_limit_exceeded") || !strings.HasSuffix(err.Error(), "...") {
+		t.Errorf("/json-err: expected truncated JSON summary, got %q", err.Error())
+	}
+	if len([]rune(err.Error())) > 280 {
+		t.Errorf("/json-err: error message too long (%d runes): %q", len([]rune(err.Error())), err.Error())
 	}
 }

@@ -61,7 +61,7 @@ var defaultBuiltinProviderIDs = []string{
 var defaultQualityOrder = []string{"8K", "4K", "2K", "1080P", "720P", "SD"}
 
 var defaultSubtitleOnlineProviders = []string{
-	"subtitlecat", "assrt", "subhd", "zimuku", "github", "local_dir", "opensubtitles",
+	"subtitlecat", "xunlei", "github", "local_dir",
 }
 
 // ProviderConfig configures an individual metadata scraper provider.
@@ -322,78 +322,60 @@ type CustomSubtitleSource struct {
 
 // SubtitleConfig configures local subtitle pairing and online subtitle backfill.
 type SubtitleConfig struct {
-	Enabled             bool                   `json:"enabled"`
-	MatchLocal          bool                   `json:"match_local"`
-	OnlineEnabled       bool                   `json:"online_enabled"`
-	OnlineProviders     []string               `json:"online_providers"`
-	OpenSubtitlesAPIKey string                 `json:"opensubtitles_api_key"`
-	OpenSubtitlesUser   string                 `json:"opensubtitles_username"`
-	OpenSubtitlesPass   string                 `json:"opensubtitles_password"`
-	AssrtToken          string                 `json:"assrt_token"`
-	GitHubToken         string                 `json:"github_token"`
-	GitHubRepos         []string               `json:"github_repos"`
-	GitHubRawBaseURL    string                 `json:"github_raw_base_url"`
-	LocalDirs           []string               `json:"local_dirs"`
-	SubtitleCatBaseURL  string                 `json:"subtitlecat_base_url"`
-	SubHDBaseURL        string                 `json:"subhd_base_url"`
-	ZimukuBaseURL       string                 `json:"zimuku_base_url"`
-	CustomSources       []CustomSubtitleSource `json:"custom_sources"`
-	PreferredLangs      []string               `json:"preferred_langs"`
-	AutoBackfill        bool                   `json:"auto_backfill"`
-	AutoTranslate       bool                   `json:"auto_translate"`
-	TranslateMode       string                 `json:"translate_mode"`
+	Enabled            bool                   `json:"enabled"`
+	MatchLocal         bool                   `json:"match_local"`
+	OnlineEnabled      bool                   `json:"online_enabled"`
+	OnlineProviders    []string               `json:"online_providers"`
+	GitHubToken        string                 `json:"github_token"`
+	GitHubRepos        []string               `json:"github_repos"`
+	GitHubRawBaseURL   string                 `json:"github_raw_base_url"`
+	LocalDirs          []string               `json:"local_dirs"`
+	SubtitleCatBaseURL string                 `json:"subtitlecat_base_url"`
+	XunleiBaseURL      string                 `json:"xunlei_base_url"`
+	CustomSources      []CustomSubtitleSource `json:"custom_sources"`
+	PreferredLangs     []string               `json:"preferred_langs"`
+	AutoBackfill       bool                   `json:"auto_backfill"`
+	AutoTranslate      bool                   `json:"auto_translate"`
+	TranslateMode      string                 `json:"translate_mode"`
 }
 
 // PublicSubtitleConfig is the API-safe view of SubtitleConfig with secrets masked.
 type PublicSubtitleConfig struct {
-	Enabled                   bool                   `json:"enabled"`
-	MatchLocal                bool                   `json:"match_local"`
-	OnlineEnabled             bool                   `json:"online_enabled"`
-	OnlineProviders           []string               `json:"online_providers"`
-	OpenSubtitlesAPIKeySet    bool                   `json:"opensubtitles_api_key_set"`
-	OpenSubtitlesAPIKeyMasked string                 `json:"opensubtitles_api_key_masked"`
-	OpenSubtitlesUser         string                 `json:"opensubtitles_username"`
-	OpenSubtitlesPassSet      bool                   `json:"opensubtitles_password_set"`
-	OpenSubtitlesPassMasked   string                 `json:"opensubtitles_password_masked"`
-	AssrtTokenSet             bool                   `json:"assrt_token_set"`
-	AssrtTokenMasked          string                 `json:"assrt_token_masked"`
-	GitHubTokenSet            bool                   `json:"github_token_set"`
-	GitHubTokenMasked         string                 `json:"github_token_masked"`
-	GitHubRepos               []string               `json:"github_repos"`
-	GitHubRawBaseURL          string                 `json:"github_raw_base_url"`
-	LocalDirs                 []string               `json:"local_dirs"`
-	SubtitleCatBaseURL        string                 `json:"subtitlecat_base_url"`
-	SubHDBaseURL              string                 `json:"subhd_base_url"`
-	ZimukuBaseURL             string                 `json:"zimuku_base_url"`
-	CustomSources             []CustomSubtitleSource `json:"custom_sources"`
-	PreferredLangs            []string               `json:"preferred_langs"`
-	AutoBackfill              bool                   `json:"auto_backfill"`
-	AutoTranslate             bool                   `json:"auto_translate"`
-	TranslateMode             string                 `json:"translate_mode"`
+	Enabled            bool                   `json:"enabled"`
+	MatchLocal         bool                   `json:"match_local"`
+	OnlineEnabled      bool                   `json:"online_enabled"`
+	OnlineProviders    []string               `json:"online_providers"`
+	GitHubTokenSet     bool                   `json:"github_token_set"`
+	GitHubTokenMasked  string                 `json:"github_token_masked"`
+	GitHubRepos        []string               `json:"github_repos"`
+	GitHubRawBaseURL   string                 `json:"github_raw_base_url"`
+	LocalDirs          []string               `json:"local_dirs"`
+	SubtitleCatBaseURL string                 `json:"subtitlecat_base_url"`
+	XunleiBaseURL      string                 `json:"xunlei_base_url"`
+	CustomSources      []CustomSubtitleSource `json:"custom_sources"`
+	PreferredLangs     []string               `json:"preferred_langs"`
+	AutoBackfill       bool                   `json:"auto_backfill"`
+	AutoTranslate      bool                   `json:"auto_translate"`
+	TranslateMode      string                 `json:"translate_mode"`
 }
 
 // SubtitleConfigPatch represents a partial update payload for SubtitleConfig.
 type SubtitleConfigPatch struct {
-	Enabled             *bool                   `json:"enabled"`
-	MatchLocal          *bool                   `json:"match_local"`
-	OnlineEnabled       *bool                   `json:"online_enabled"`
-	OnlineProviders     *[]string               `json:"online_providers"`
-	OpenSubtitlesAPIKey *string                 `json:"opensubtitles_api_key"`
-	OpenSubtitlesUser   *string                 `json:"opensubtitles_username"`
-	OpenSubtitlesPass   *string                 `json:"opensubtitles_password"`
-	AssrtToken          *string                 `json:"assrt_token"`
-	GitHubToken         *string                 `json:"github_token"`
-	GitHubRepos         *[]string               `json:"github_repos"`
-	GitHubRawBaseURL    *string                 `json:"github_raw_base_url"`
-	LocalDirs           *[]string               `json:"local_dirs"`
-	SubtitleCatBaseURL  *string                 `json:"subtitlecat_base_url"`
-	SubHDBaseURL        *string                 `json:"subhd_base_url"`
-	ZimukuBaseURL       *string                 `json:"zimuku_base_url"`
-	CustomSources       *[]CustomSubtitleSource `json:"custom_sources"`
-	PreferredLangs      *[]string               `json:"preferred_langs"`
-	AutoBackfill        *bool                   `json:"auto_backfill"`
-	AutoTranslate       *bool                   `json:"auto_translate"`
-	TranslateMode       *string                 `json:"translate_mode"`
+	Enabled            *bool                   `json:"enabled"`
+	MatchLocal         *bool                   `json:"match_local"`
+	OnlineEnabled      *bool                   `json:"online_enabled"`
+	OnlineProviders    *[]string               `json:"online_providers"`
+	GitHubToken        *string                 `json:"github_token"`
+	GitHubRepos        *[]string               `json:"github_repos"`
+	GitHubRawBaseURL   *string                 `json:"github_raw_base_url"`
+	LocalDirs          *[]string               `json:"local_dirs"`
+	SubtitleCatBaseURL *string                 `json:"subtitlecat_base_url"`
+	XunleiBaseURL      *string                 `json:"xunlei_base_url"`
+	CustomSources      *[]CustomSubtitleSource `json:"custom_sources"`
+	PreferredLangs     *[]string               `json:"preferred_langs"`
+	AutoBackfill       *bool                   `json:"auto_backfill"`
+	AutoTranslate      *bool                   `json:"auto_translate"`
+	TranslateMode      *string                 `json:"translate_mode"`
 }
 
 // ReplacementConfig configures media upgrade/replacement and recycle retention rules.
@@ -1347,9 +1329,6 @@ func (s SubtitleConfig) clone() SubtitleConfig {
 }
 
 func (s *SubtitleConfig) redact() {
-	s.OpenSubtitlesAPIKey = ""
-	s.OpenSubtitlesPass = ""
-	s.AssrtToken = ""
 	s.GitHubToken = ""
 	for i := range s.CustomSources {
 		s.CustomSources[i].Headers = redactSensitiveMap(s.CustomSources[i].Headers)
@@ -1382,50 +1361,76 @@ func normalizeSubtitleTranslateMode(raw string) string {
 	}
 }
 
+func isDeprecatedSubtitleProvider(id string) bool {
+	switch id {
+	case "opensubtitles", "assrt", "subhd", "zimuku":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeSubtitleOnlineProviders(in []string) []string {
+	if in == nil {
+		return slices.Clone(defaultSubtitleOnlineProviders)
+	}
+	cleaned := cleanLowerStringSlice(in)
+	out := make([]string, 0, len(cleaned)+1)
+	hadDeprecated := false
+	hasXunlei := false
+	for _, p := range cleaned {
+		if isDeprecatedSubtitleProvider(p) {
+			hadDeprecated = true
+			continue
+		}
+		if p == "xunlei" {
+			hasXunlei = true
+		}
+		out = append(out, p)
+	}
+	if hadDeprecated && !hasXunlei {
+		inserted := false
+		for i, p := range out {
+			if p == "subtitlecat" {
+				out = slices.Insert(out, i+1, "xunlei")
+				inserted = true
+				break
+			}
+		}
+		if !inserted {
+			out = slices.Insert(out, 0, "xunlei")
+		}
+	}
+	return out
+}
+
 func (s SubtitleConfig) toPublic() PublicSubtitleConfig {
 	return PublicSubtitleConfig{
-		Enabled:                   s.Enabled,
-		MatchLocal:                s.MatchLocal,
-		OnlineEnabled:             s.OnlineEnabled,
-		OnlineProviders:           nonNilStringSlice(s.OnlineProviders),
-		OpenSubtitlesAPIKeySet:    strings.TrimSpace(s.OpenSubtitlesAPIKey) != "",
-		OpenSubtitlesAPIKeyMasked: MaskSecret(s.OpenSubtitlesAPIKey),
-		OpenSubtitlesUser:         s.OpenSubtitlesUser,
-		OpenSubtitlesPassSet:      strings.TrimSpace(s.OpenSubtitlesPass) != "",
-		OpenSubtitlesPassMasked:   MaskSecret(s.OpenSubtitlesPass),
-		AssrtTokenSet:             strings.TrimSpace(s.AssrtToken) != "",
-		AssrtTokenMasked:          MaskSecret(s.AssrtToken),
-		GitHubTokenSet:            strings.TrimSpace(s.GitHubToken) != "",
-		GitHubTokenMasked:         MaskSecret(s.GitHubToken),
-		GitHubRepos:               nonNilStringSlice(s.GitHubRepos),
-		GitHubRawBaseURL:          s.GitHubRawBaseURL,
-		LocalDirs:                 nonNilStringSlice(s.LocalDirs),
-		SubtitleCatBaseURL:        s.SubtitleCatBaseURL,
-		SubHDBaseURL:              s.SubHDBaseURL,
-		ZimukuBaseURL:             s.ZimukuBaseURL,
-		CustomSources:             nonNilCustomSubtitleSources(s.CustomSources),
-		PreferredLangs:            nonNilStringSlice(s.PreferredLangs),
-		AutoBackfill:              s.AutoBackfill,
-		AutoTranslate:             s.AutoTranslate,
-		TranslateMode:             normalizeSubtitleTranslateMode(s.TranslateMode),
+		Enabled:            s.Enabled,
+		MatchLocal:         s.MatchLocal,
+		OnlineEnabled:      s.OnlineEnabled,
+		OnlineProviders:    nonNilStringSlice(s.OnlineProviders),
+		GitHubTokenSet:     strings.TrimSpace(s.GitHubToken) != "",
+		GitHubTokenMasked:  MaskSecret(s.GitHubToken),
+		GitHubRepos:        nonNilStringSlice(s.GitHubRepos),
+		GitHubRawBaseURL:   s.GitHubRawBaseURL,
+		LocalDirs:          nonNilStringSlice(s.LocalDirs),
+		SubtitleCatBaseURL: s.SubtitleCatBaseURL,
+		XunleiBaseURL:      s.XunleiBaseURL,
+		CustomSources:      nonNilCustomSubtitleSources(s.CustomSources),
+		PreferredLangs:     nonNilStringSlice(s.PreferredLangs),
+		AutoBackfill:       s.AutoBackfill,
+		AutoTranslate:      s.AutoTranslate,
+		TranslateMode:      normalizeSubtitleTranslateMode(s.TranslateMode),
 	}
 }
 
 func (s *SubtitleConfig) normalize() {
-	s.OpenSubtitlesAPIKey = normalizeSecretValue(s.OpenSubtitlesAPIKey)
-	s.OpenSubtitlesUser = strings.TrimSpace(s.OpenSubtitlesUser)
-	s.OpenSubtitlesPass = normalizeSecretValue(s.OpenSubtitlesPass)
-	s.AssrtToken = normalizeSecretValue(s.AssrtToken)
 	s.GitHubToken = normalizeSecretValue(s.GitHubToken)
 	s.GitHubRawBaseURL = strings.TrimRight(strings.TrimSpace(s.GitHubRawBaseURL), "/")
 	s.SubtitleCatBaseURL = strings.TrimRight(strings.TrimSpace(s.SubtitleCatBaseURL), "/")
-	s.SubHDBaseURL = strings.TrimRight(strings.TrimSpace(s.SubHDBaseURL), "/")
-	s.ZimukuBaseURL = strings.TrimRight(strings.TrimSpace(s.ZimukuBaseURL), "/")
-	if s.OnlineProviders == nil {
-		s.OnlineProviders = slices.Clone(defaultSubtitleOnlineProviders)
-	} else {
-		s.OnlineProviders = cleanLowerStringSlice(s.OnlineProviders)
-	}
+	s.XunleiBaseURL = strings.TrimRight(strings.TrimSpace(s.XunleiBaseURL), "/")
+	s.OnlineProviders = normalizeSubtitleOnlineProviders(s.OnlineProviders)
 	if s.GitHubRepos == nil {
 		s.GitHubRepos = []string{}
 	} else {
@@ -1493,14 +1498,8 @@ func (s *SubtitleConfig) applyPatch(p SubtitleConfigPatch) {
 		s.OnlineEnabled = *p.OnlineEnabled
 	}
 	if p.OnlineProviders != nil {
-		s.OnlineProviders = cleanLowerStringSlice(*p.OnlineProviders)
+		s.OnlineProviders = normalizeSubtitleOnlineProviders(*p.OnlineProviders)
 	}
-	applySecretPatch(&s.OpenSubtitlesAPIKey, p.OpenSubtitlesAPIKey)
-	if p.OpenSubtitlesUser != nil {
-		s.OpenSubtitlesUser = *p.OpenSubtitlesUser
-	}
-	applySecretPatch(&s.OpenSubtitlesPass, p.OpenSubtitlesPass)
-	applySecretPatch(&s.AssrtToken, p.AssrtToken)
 	applySecretPatch(&s.GitHubToken, p.GitHubToken)
 	if p.GitHubRepos != nil {
 		s.GitHubRepos = cleanStringSlice(*p.GitHubRepos)
@@ -1514,11 +1513,8 @@ func (s *SubtitleConfig) applyPatch(p SubtitleConfigPatch) {
 	if p.SubtitleCatBaseURL != nil {
 		s.SubtitleCatBaseURL = *p.SubtitleCatBaseURL
 	}
-	if p.SubHDBaseURL != nil {
-		s.SubHDBaseURL = *p.SubHDBaseURL
-	}
-	if p.ZimukuBaseURL != nil {
-		s.ZimukuBaseURL = *p.ZimukuBaseURL
+	if p.XunleiBaseURL != nil {
+		s.XunleiBaseURL = *p.XunleiBaseURL
 	}
 	if p.CustomSources != nil {
 		prevByID := make(map[string]CustomSubtitleSource, len(s.CustomSources))

@@ -70,30 +70,14 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   enabled: true,
   match_local: true,
   online_enabled: false,
-  online_providers: [
-    'subtitlecat',
-    'assrt',
-    'subhd',
-    'zimuku',
-    'github',
-    'local_dir',
-    'opensubtitles',
-  ],
-  opensubtitles_api_key_set: false,
-  opensubtitles_api_key_masked: '',
-  opensubtitles_username: '',
-  opensubtitles_password_set: false,
-  opensubtitles_password_masked: '',
-  assrt_token_set: false,
-  assrt_token_masked: '',
+  online_providers: ['subtitlecat', 'xunlei', 'github', 'local_dir'],
   github_token_set: false,
   github_token_masked: '',
   github_repos: [],
   github_raw_base_url: '',
   local_dirs: [],
   subtitlecat_base_url: '',
-  subhd_base_url: '',
-  zimuku_base_url: '',
+  xunlei_base_url: '',
   custom_sources: [],
   preferred_langs: ['zh-Hans', 'zh-Hant', 'zh', 'ja', 'en'],
   auto_backfill: false,
@@ -144,13 +128,10 @@ function normalizeHexInput(raw: string | undefined): string {
   return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : '#10B981';
 }
 const SUBTITLE_PROVIDER_PRESETS = [
-  { id: 'subtitlecat', label: 'SubtitleCat（日区主力）', group: '日区高命中' },
-  { id: 'assrt', label: '伪射手 Assrt', group: '中文社区' },
-  { id: 'subhd', label: 'SubHD 字幕站', group: '中文社区' },
-  { id: 'zimuku', label: 'Zimuku 字幕库', group: '中文社区' },
-  { id: 'github', label: 'GitHub 日区字幕仓', group: '开源 / 离线库' },
-  { id: 'local_dir', label: '本地/NAS 字幕库', group: '开源 / 离线库' },
-  { id: 'opensubtitles', label: 'OpenSubtitles', group: '通用国际' },
+  { id: 'subtitlecat', label: 'SubtitleCat（日区主力）', group: '日区主力' },
+  { id: 'xunlei', label: '迅雷云字幕（日区主力）', group: '日区主力' },
+  { id: 'github', label: 'GitHub 字幕仓', group: '仓库与离线' },
+  { id: 'local_dir', label: '本地 / NAS 字幕库', group: '仓库与离线' },
 ] as const;
 
 export interface MediaCoverSectionProps {
@@ -169,14 +150,8 @@ export interface MediaArtworkSectionProps {
 
 export interface MediaSubtitleSectionProps {
   config: PublicAppConfig;
-  opensubtitlesApiKeyInput: string;
-  opensubtitlesPasswordInput?: string;
-  assrtTokenInput?: string;
   githubTokenInput?: string;
   onChange: (next: PublicAppConfig) => void;
-  onOpensubtitlesApiKeyChange: (val: string) => void;
-  onOpensubtitlesPasswordChange?: (val: string) => void;
-  onAssrtTokenChange?: (val: string) => void;
   onGithubTokenChange?: (val: string) => void;
   onNavigate?: (page: NavPage, subTab?: string) => void;
 }
@@ -591,14 +566,8 @@ export function MediaArtworkSection({
 
 export function MediaSubtitleSection({
   config,
-  opensubtitlesApiKeyInput,
-  opensubtitlesPasswordInput = '',
-  assrtTokenInput = '',
   githubTokenInput = '',
   onChange,
-  onOpensubtitlesApiKeyChange,
-  onOpensubtitlesPasswordChange,
-  onAssrtTokenChange,
   onGithubTokenChange,
   onNavigate,
 }: MediaSubtitleSectionProps) {
@@ -759,7 +728,7 @@ export function MediaSubtitleSection({
         <div className="field-span-2">
           <Field
             label="在线字幕源"
-            hint="日区主力：SubtitleCat；中文社区：伪射手 / SubHD / Zimuku；开源离线库：GitHub 字幕仓 / 本地目录；国际通用：OpenSubtitles。"
+            hint="日区主力：SubtitleCat / 迅雷云字幕；仓库与离线：GitHub 字幕仓 / 本地字幕库。"
           >
             <div className="u-flex u-wrap u-gap-2">
               {SUBTITLE_PROVIDER_PRESETS.map((p) => {
@@ -860,136 +829,10 @@ export function MediaSubtitleSection({
           </Field>
         </div>
 
-        {/* 凭据与站点镜像配置（折叠面板） */}
+        {/* 站点镜像地址（可选） */}
         <details className="field-span-2 setup-fold">
-          <summary>凭据与站点镜像（Assrt / OpenSubtitles / 自定义域名）</summary>
+          <summary>站点镜像地址（可选）</summary>
           <div className="field-grid">
-            <div className="field-span-2">
-              <Field
-                label="伪射手 Assrt API Token"
-                htmlFor="cfg-sub-assrt-token"
-                extra={
-                  <SecretStatusExtra
-                    isSet={Boolean(sub.assrt_token_set)}
-                    masked={sub.assrt_token_masked}
-                    inputValue={assrtTokenInput}
-                    onStageClear={() =>
-                      onAssrtTokenChange?.(CLEAR_SECRET_SENTINEL)
-                    }
-                    onUndoClear={() => onAssrtTokenChange?.('')}
-                  />
-                }
-              >
-                <TextInput
-                  id="cfg-sub-assrt-token"
-                  type="password"
-                  mono
-                  value={
-                    assrtTokenInput === CLEAR_SECRET_SENTINEL
-                      ? ''
-                      : assrtTokenInput
-                  }
-                  onChange={(e) => onAssrtTokenChange?.(e.target.value)}
-                  placeholder={
-                    assrtTokenInput === CLEAR_SECRET_SENTINEL
-                      ? '保存后清空，输入新值可替换'
-                      : sub.assrt_token_set
-                        ? '留空保持不变'
-                        : '输入伪射手 Assrt API Token'
-                  }
-                />
-              </Field>
-            </div>
-
-            <div className="field-span-2">
-              <Field
-                label="OpenSubtitles API Key"
-                htmlFor="cfg-sub-os-key"
-                extra={
-                  <SecretStatusExtra
-                    isSet={sub.opensubtitles_api_key_set}
-                    masked={sub.opensubtitles_api_key_masked}
-                    inputValue={opensubtitlesApiKeyInput}
-                    onStageClear={() =>
-                      onOpensubtitlesApiKeyChange(CLEAR_SECRET_SENTINEL)
-                    }
-                    onUndoClear={() => onOpensubtitlesApiKeyChange('')}
-                  />
-                }
-              >
-                <TextInput
-                  id="cfg-sub-os-key"
-                  type="password"
-                  mono
-                  value={
-                    opensubtitlesApiKeyInput === CLEAR_SECRET_SENTINEL
-                      ? ''
-                      : opensubtitlesApiKeyInput
-                  }
-                  onChange={(e) => onOpensubtitlesApiKeyChange(e.target.value)}
-                  placeholder={
-                    opensubtitlesApiKeyInput === CLEAR_SECRET_SENTINEL
-                      ? '保存后清空，输入新值可替换'
-                      : sub.opensubtitles_api_key_set
-                        ? '留空保持不变'
-                        : '输入 OpenSubtitles API Key'
-                  }
-                />
-              </Field>
-            </div>
-
-            <Field
-              label="OpenSubtitles 用户名"
-              htmlFor="cfg-sub-os-user"
-              hint="可选，登录账号可提升每日下载额度。"
-            >
-              <TextInput
-                id="cfg-sub-os-user"
-                type="text"
-                mono
-                value={sub.opensubtitles_username ?? ''}
-                onChange={(e) =>
-                  updateSub({ opensubtitles_username: e.target.value })
-                }
-                placeholder="OpenSubtitles 用户名"
-              />
-            </Field>
-
-            <Field
-              label="OpenSubtitles 密码"
-              htmlFor="cfg-sub-os-pass"
-              extra={
-                <SecretStatusExtra
-                  isSet={Boolean(sub.opensubtitles_password_set)}
-                  masked={sub.opensubtitles_password_masked}
-                  inputValue={opensubtitlesPasswordInput}
-                  onStageClear={() =>
-                    onOpensubtitlesPasswordChange?.(CLEAR_SECRET_SENTINEL)
-                  }
-                  onUndoClear={() => onOpensubtitlesPasswordChange?.('')}
-                />
-              }
-            >
-              <TextInput
-                id="cfg-sub-os-pass"
-                type="password"
-                mono
-                value={
-                  opensubtitlesPasswordInput === CLEAR_SECRET_SENTINEL
-                    ? ''
-                    : opensubtitlesPasswordInput
-                }
-                onChange={(e) => onOpensubtitlesPasswordChange?.(e.target.value)}
-                placeholder={
-                  opensubtitlesPasswordInput === CLEAR_SECRET_SENTINEL
-                    ? '保存后清空，输入新值可替换'
-                    : sub.opensubtitles_password_set
-                      ? '留空保持不变'
-                      : '输入 OpenSubtitles 密码'
-                }
-              />
-            </Field>
-
             <Field
               label="SubtitleCat 镜像地址"
               htmlFor="cfg-sub-cat-url"
@@ -1008,38 +851,21 @@ export function MediaSubtitleSection({
             </Field>
 
             <Field
-              label="SubHD 镜像地址"
-              htmlFor="cfg-sub-subhd-url"
-              hint="留空使用官方默认域名。"
+              label="迅雷云字幕接口地址"
+              htmlFor="cfg-sub-xunlei-url"
+              hint="留空使用官方默认接口。"
             >
               <TextInput
-                id="cfg-sub-subhd-url"
+                id="cfg-sub-xunlei-url"
                 type="text"
                 mono
-                value={sub.subhd_base_url ?? ''}
-                onChange={(e) => updateSub({ subhd_base_url: e.target.value })}
-                placeholder="https://subhd.tv"
+                value={sub.xunlei_base_url ?? ''}
+                onChange={(e) =>
+                  updateSub({ xunlei_base_url: e.target.value })
+                }
+                placeholder="留空默认 https://api-shoulei-ssl.xunlei.com"
               />
             </Field>
-
-            <div className="field-span-2">
-              <Field
-                label="Zimuku 镜像地址"
-                htmlFor="cfg-sub-zimuku-url"
-                hint="留空使用官方默认域名。"
-              >
-                <TextInput
-                  id="cfg-sub-zimuku-url"
-                  type="text"
-                  mono
-                  value={sub.zimuku_base_url ?? ''}
-                  onChange={(e) =>
-                    updateSub({ zimuku_base_url: e.target.value })
-                  }
-                  placeholder="https://zimuku.org"
-                />
-              </Field>
-            </div>
           </div>
         </details>
 
@@ -1473,17 +1299,11 @@ export function MediaAiSection({
 export function MediaSection({
   config,
   capturePercentsText,
-  opensubtitlesApiKeyInput,
-  opensubtitlesPasswordInput,
-  assrtTokenInput,
   githubTokenInput,
   aiApiKeyInput,
   ffmpegAvailable,
   onChange,
   onCapturePercentsChange,
-  onOpensubtitlesApiKeyChange,
-  onOpensubtitlesPasswordChange,
-  onAssrtTokenChange,
   onGithubTokenChange,
   onAiApiKeyChange,
   onNavigate,
@@ -1495,14 +1315,8 @@ export function MediaSection({
       <Divider />
       <MediaSubtitleSection
         config={config}
-        opensubtitlesApiKeyInput={opensubtitlesApiKeyInput}
-        opensubtitlesPasswordInput={opensubtitlesPasswordInput}
-        assrtTokenInput={assrtTokenInput}
         githubTokenInput={githubTokenInput}
         onChange={onChange}
-        onOpensubtitlesApiKeyChange={onOpensubtitlesApiKeyChange}
-        onOpensubtitlesPasswordChange={onOpensubtitlesPasswordChange}
-        onAssrtTokenChange={onAssrtTokenChange}
         onGithubTokenChange={onGithubTokenChange}
         onNavigate={onNavigate}
       />

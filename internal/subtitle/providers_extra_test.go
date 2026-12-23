@@ -167,211 +167,154 @@ func TestSubtitleCatUpgraded(t *testing.T) {
 	}
 }
 
-func TestAssrtProvider(t *testing.T) {
-	zipData := buildTestZip(t, map[string][]byte{
-		"SSIS-001.chs.srt": []byte(sampleSRT),
-	})
-	var srv *httptest.Server
+func TestXunleiProvider(t *testing.T) {
+	var (
+		srv            *httptest.Server
+		searchQueries  []string
+		gotAcceptJSON  atomic.Bool
+		gotBrowserUA   atomic.Bool
+		downloadHits   atomic.Int32
+	)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/sub/search", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("token") != "SECRET" {
-			http.Error(w, "unauthorized", 401)
-			return
+	mux.HandleFunc("/oracle/subtitle", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Accept") == "application/json" {
+			gotAcceptJSON.Store(true)
 		}
-		if r.URL.Query().Get("q") == "SSIS-001" {
-			fmt.Fprint(w, `{"status":0,"sub":{"subs":[
-				{"id":101,"native_name":"SSIS-001 简体中字","videoname":"SSIS-001","subtype":"SRT","down_count":250,"lang":{"desc":"简","langlist":{"langchs":true}}},
-				{"id":102,"native_name":"XYZ-999 其他作品","videoname":"XYZ-999","subtype":"SRT","down_count":999},
-				{"id":103,"native_name":"SSIS-001 打包","videoname":"SSIS-001","subtype":"ASS","down_count":80,"lang":{"desc":"繁"}}
-			]}}`)
-			return
+		if strings.Contains(r.Header.Get("User-Agent"), "Mozilla/5.0") {
+			gotBrowserUA.Store(true)
 		}
-		fmt.Fprint(w, `{"status":0,"sub":{"subs":[]}}`)
-	})
-	mux.HandleFunc("/v1/sub/detail", func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Query().Get("id") {
-		case "101":
-			fmt.Fprintf(w, `{"status":0,"sub":{"subs":[{"id":101,"native_name":"SSIS-001 简体中字","filename":"SSIS-001.zip","url":"%s/files/101.zip","down_count":250,"lang":{"langlist":{"langchs":true}},"filelist":[{"f":"SSIS-001.chs.srt","url":"%s/files/101.srt"}]}]}}`, srv.URL, srv.URL)
-		case "103":
-			fmt.Fprintf(w, `{"status":0,"sub":{"subs":[{"id":103,"native_name":"SSIS-001 打包","filename":"SSIS-001-pack.zip","url":"%s/files/103.zip","down_count":80,"lang":{"desc":"繁体"}}]}}`, srv.URL)
-		case "102":
-			t.Error("must not fetch unrelated detail 102")
-		}
-	})
-	mux.HandleFunc("/files/101.srt", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, sampleSRT) })
-	mux.HandleFunc("/files/103.zip", func(w http.ResponseWriter, r *http.Request) { w.Write(zipData) })
-	srv = httptest.NewServer(mux)
-	defer srv.Close()
-
-	// 无 token 报错
-	if _, err := NewAssrtProvider("", srv.URL+"/v1").Search(context.Background(), Query{Number: "SSIS-001"}); err == nil || !strings.Contains(err.Error(), "token not configured") {
-		t.Fatalf("want token error, got %v", err)
-	}
-
-	p := NewAssrtProvider("SECRET", srv.URL+"/v1")
-	res, err := p.Search(context.Background(), Query{Number: "SSIS-001"})
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if len(res) != 2 {
-		t.Fatalf("want 2 results, got %+v", res)
-	}
-
-	// 通过 Registry.Fetch 验证 zip 自动解压
-	reg := NewRegistry()
-	reg.Register(p)
-	var zipRes Result
-	for _, r := range res {
-		if r.Format == "zip" {
-			zipRes = r
-		}
-	}
-	if zipRes.ID == "" {
-		t.Fatalf("expected zip result in %+v", res)
-	}
-	data, name, err := reg.Fetch(context.Background(), "assrt", zipRes)
-	if err != nil || string(data) != sampleSRT || name != "SSIS-001.chs.srt" {
-		t.Fatalf("Registry.Fetch assrt zip: err=%v name=%q", err, name)
-	}
-}
-
-func TestSubHDProvider(t *testing.T) {
-	var srv *httptest.Server
-	mux := http.NewServeMux()
-	mux.HandleFunc("/search/SSIS-001", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><body>
-			<a href="/a/111">SSIS-001 简繁字幕</a>
-			<a href="/a/222">SSIS-001 直链版</a>
-			<a href="/a/999">XYZ-999 其他</a>
-		</body></html>`)
-	})
-	mux.HandleFunc("/search/CAPTCHA-001", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><body><div class="cf-turnstile">请输入验证码继续</div></body></html>`)
-	})
-	mux.HandleFunc("/a/111", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><body><h1>SSIS-001 简体中文 SRT</h1><p>下载次数: 345</p>
-			<button id="down" data-sid="111" data-dtoken="tok9">下载</button>
-			<script>$.post('/ajax/down_ajax', {sub_id: '111'});</script>
-		</body></html>`)
-	})
-	mux.HandleFunc("/a/222", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><body><h1>SSIS-001 繁体版</h1><a href="/down/SSIS-001.cht.srt">直接下载</a></body></html>`)
-	})
-	mux.HandleFunc("/a/999", func(w http.ResponseWriter, r *http.Request) {
-		t.Error("must not fetch unrelated detail /a/999")
-	})
-	mux.HandleFunc("/ajax/down_ajax", func(w http.ResponseWriter, r *http.Request) {
-		_ = r.ParseForm()
-		switch r.FormValue("sub_id") {
-		case "111":
-			if r.FormValue("dtoken") != "tok9" {
-				http.Error(w, "missing dtoken", 400)
-				return
-			}
-			fmt.Fprintf(w, `{"success":true,"url":"%s/files/111.srt"}`, srv.URL)
-		case "blocked":
-			fmt.Fprint(w, `{"success":false,"pass":false,"msg":"需要验证码验证"}`)
+		name := r.URL.Query().Get("name")
+		searchQueries = append(searchQueries, name)
+		switch name {
+		case "SSIS-001":
+			// 主词返回 0 条，触发番号变体 SSIS001 回退
+			fmt.Fprint(w, `{"code":0,"result":"ok","data":[]}`)
+		case "SSIS001":
+			fmt.Fprintf(w, `{"code":0,"result":"ok","data":[
+				{
+					"gcid":"g1","cid":"c1","url":"%s/dl/c1.srt","ext":"srt",
+					"name":"SSIS-001.chs","simple_name":"SSIS-001 精校中字",
+					"duration":8433000,"languages":["简体"],"score":4.5
+				},
+				{
+					"gcid":"g1dup","cid":"c1","url":"%s/dl/c1-dup.srt","ext":"srt",
+					"name":"SSIS-001.dup.srt","simple_name":"SSIS-001 重复CID",
+					"duration":8433000,"languages":["简体"],"score":1.0
+				},
+				{
+					"gcid":"g2","cid":"c2","url":"%s/dl/c2.ass","ext":"ass",
+					"name":"SSIS-001.bi.ass","simple_name":"SSIS-001 简日双语版",
+					"duration":7200000,"languages":["简体","日语"],"score":99.0
+				},
+				{
+					"gcid":"g3","cid":"c3","url":"%s/dl/c3","ext":"",
+					"name":"SSIS-001 繁体中字","simple_name":"SSIS-001 繁体",
+					"duration":0,"languages":[],"score":0
+				},
+				{
+					"gcid":"g4","cid":"c4","url":"%s/dl/c4.srt","ext":"srt",
+					"name":"SSIS-001 双语字幕.srt","simple_name":"SSIS-001 双语",
+					"duration":3661000,"languages":[],"score":2.0
+				},
+				{
+					"gcid":"g5","cid":"c5","url":"%s/dl/other.srt","ext":"srt",
+					"name":"XYZ-999.chs.srt","simple_name":"XYZ-999 无关番号",
+					"duration":5000000,"languages":["简体"],"score":5.0
+				},
+				{
+					"gcid":"g6","cid":"c6","url":"%s/dl/c6.rar","ext":"rar",
+					"name":"SSIS-001.rar","simple_name":"SSIS-001 RAR包",
+					"duration":5000000,"languages":["简体"],"score":5.0
+				},
+				{
+					"gcid":"g7","cid":"c7","url":"http://127.0.0.1:1/evil.srt","ext":"srt",
+					"name":"SSIS-001.evil.srt","simple_name":"SSIS-001 SSRF",
+					"duration":5000000,"languages":["简体"],"score":5.0
+				},
+				{
+					"gcid":"g8","cid":"c8","url":"%s/dl/c1.srt","ext":"srt",
+					"name":"SSIS-001.url-dup.srt","simple_name":"SSIS-001 重复URL",
+					"duration":5000000,"languages":["简体"],"score":1.0
+				}
+			]}`, srv.URL, srv.URL, srv.URL, srv.URL, srv.URL, srv.URL, srv.URL, srv.URL)
 		default:
-			http.Error(w, "bad", 400)
+			fmt.Fprint(w, `{"code":0,"result":"ok","data":[]}`)
 		}
 	})
-	mux.HandleFunc("/files/111.srt", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, sampleSRT) })
-	mux.HandleFunc("/down/SSIS-001.cht.srt", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, sampleSRT) })
+	mux.HandleFunc("/dl/c1.srt", func(w http.ResponseWriter, r *http.Request) {
+		downloadHits.Add(1)
+		io.WriteString(w, sampleSRT)
+	})
 	srv = httptest.NewServer(mux)
 	defer srv.Close()
 
-	p := NewSubHDProvider(srv.URL)
+	p := NewXunleiProvider(srv.URL)
+	if p.Name() != "xunlei" {
+		t.Fatalf("Name=%q", p.Name())
+	}
+
+	// 空查询报错
+	if _, err := p.Search(context.Background(), Query{}); err == nil {
+		t.Error("empty query must return error")
+	}
+
 	res, err := p.Search(context.Background(), Query{Number: "SSIS-001"})
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	if len(res) != 2 {
-		t.Fatalf("want 2 results, got %+v", res)
+	if !gotAcceptJSON.Load() || !gotBrowserUA.Load() {
+		t.Error("expected Accept: application/json and browser User-Agent")
 	}
+	if !reflect.DeepEqual(searchQueries, []string{"SSIS-001", "SSIS001"}) {
+		t.Errorf("variant fallback queries=%v", searchQueries)
+	}
+	// 期望仅保留 c1, c2, c3, c4（过滤重复 cid/url、无关番号 XYZ-999、不支持扩展名 rar、SSRF 链接）
+	if len(res) != 4 {
+		t.Fatalf("want 4 results, got %d: %+v", len(res), res)
+	}
+	byID := map[string]Result{}
 	for _, r := range res {
-		data, _, derr := p.Download(context.Background(), r)
-		if derr != nil || string(data) != sampleSRT {
-			t.Errorf("Download %s failed: %v", r.ID, derr)
+		byID[r.ID] = r
+	}
+
+	r1 := byID["c1"]
+	if r1.Lang != "zh-Hans" || r1.Filename != "SSIS-001.chs.srt" || r1.Format != "srt" || !strings.HasSuffix(r1.Title, " · 02:20:33") {
+		t.Errorf("unexpected c1: %+v", r1)
+	}
+	r2 := byID["c2"]
+	if r2.Lang != "zh-Hans+ja" || r2.Format != "ass" || !strings.HasSuffix(r2.Title, " · 02:00:00") {
+		t.Errorf("unexpected c2: %+v", r2)
+	}
+	// c2 的 score=99 应截断加权上限 +5，不至于比 c1(4.5) 高出超过 0.5
+	if diff := r2.Score - r1.Score; diff < 0.4 || diff > 0.6 {
+		t.Errorf("expected score bonus cap +5: c1=%v c2=%v diff=%v", r1.Score, r2.Score, diff)
+	}
+	r3 := byID["c3"]
+	if r3.Lang != "zh-Hant" || r3.Format != "srt" || !strings.HasSuffix(r3.Filename, ".srt") || strings.Contains(r3.Title, " · ") {
+		t.Errorf("unexpected c3: %+v", r3)
+	}
+	r4 := byID["c4"]
+	if r4.Lang != "zh" || !strings.HasSuffix(r4.Title, " · 01:01:01") {
+		t.Errorf("unexpected c4: %+v", r4)
+	}
+
+	// 语言过滤
+	jaOnly, err := p.Search(context.Background(), Query{Number: "SSIS-001", Langs: []string{"ja"}})
+	if err != nil || len(jaOnly) != 1 || jaOnly[0].ID != "c2" {
+		t.Errorf("ja lang filter failed: err=%v res=%+v", err, jaOnly)
+	}
+
+	// 直链下载
+	data, fname, err := p.Download(context.Background(), r1)
+	if err != nil || string(data) != sampleSRT || fname != "SSIS-001.chs.srt" || downloadHits.Load() != 1 {
+		t.Fatalf("Download failed: err=%v fname=%q hits=%d", err, fname, downloadHits.Load())
+	}
+
+	// SSRF 拦截
+	for _, bad := range []string{"http://127.0.0.1:1/x.srt", "http://169.254.169.254/latest", "file:///etc/passwd"} {
+		if _, _, err := p.Download(context.Background(), Result{ID: "evil", DownloadURL: bad}); err == nil || !(errors.Is(err, ErrBlockedHost) || errors.Is(err, ErrBadURL)) {
+			t.Errorf("Download SSRF %q not blocked: %v", bad, err)
 		}
-	}
-
-	// 反爬/验证码页直接返回 ErrChallengeRequired
-	if _, err := p.Search(context.Background(), Query{Number: "CAPTCHA-001"}); !errors.Is(err, ErrChallengeRequired) {
-		t.Errorf("want ErrChallengeRequired on search captcha, got %v", err)
-	}
-	// ajax 返回验证码要求时直接报错
-	if _, _, err := p.Download(context.Background(), Result{
-		ID:          "blocked",
-		DownloadURL: srv.URL + "/ajax/down_ajax?sub_id=blocked",
-	}); !errors.Is(err, ErrChallengeRequired) {
-		t.Errorf("want ErrChallengeRequired on ajax captcha, got %v", err)
-	}
-}
-
-func TestZimukuProvider(t *testing.T) {
-	zipData := buildTestZip(t, map[string][]byte{"SSIS-001.chs.ass": []byte(sampleASS)})
-	var gotReferer atomic.Bool
-	mux := http.NewServeMux()
-	mux.HandleFunc("/search", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("q") != "SSIS-001" {
-			http.Error(w, "bad", 400)
-			return
-		}
-		io.WriteString(w, `<html><body>
-			<a href="/detail/5001.html">SSIS-001 简日双语特效字幕</a>
-			<a href="/detail/9999.html">ABC-999 其他</a>
-		</body></html>`)
-	})
-	mux.HandleFunc("/detail/5001.html", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><body>
-			<h1>SSIS-001 简日双语 ASS</h1>
-			<img alt="简体中文" src="/img/cn.png"/>
-			<span>下载次数: 1.5万</span>
-			<a id="down1" href="/dld/5001.html">下载字幕</a>
-		</body></html>`)
-	})
-	mux.HandleFunc("/detail/9999.html", func(w http.ResponseWriter, r *http.Request) {
-		t.Error("must not fetch unrelated detail 9999")
-	})
-	mux.HandleFunc("/dld/5001.html", func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `<html><body>
-			<a href="/download/5001-bad">电信线路1</a>
-			<a href="/download/5001-good">联通高速下载</a>
-		</body></html>`)
-	})
-	mux.HandleFunc("/download/5001-bad", func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "mirror busy", 503)
-	})
-	mux.HandleFunc("/download/5001-good", func(w http.ResponseWriter, r *http.Request) {
-		if strings.Contains(r.Header.Get("Referer"), "/dld/5001.html") {
-			gotReferer.Store(true)
-		}
-		w.Header().Set("Content-Disposition", `attachment; filename="SSIS-001.zip"`)
-		w.Write(zipData)
-	})
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-
-	p := NewZimukuProvider(srv.URL)
-	res, err := p.Search(context.Background(), Query{Number: "SSIS-001"})
-	if err != nil {
-		t.Fatalf("Search: %v", err)
-	}
-	if len(res) != 1 || res[0].Downloads != 15000 || res[0].Lang != "zh-Hans+ja" || res[0].Format != "ass" {
-		t.Fatalf("unexpected zimuku result: %+v", res)
-	}
-
-	reg := NewRegistry()
-	reg.Register(p)
-	data, name, err := reg.Fetch(context.Background(), "zimuku", res[0])
-	if err != nil {
-		t.Fatalf("Fetch zimuku: %v", err)
-	}
-	if !gotReferer.Load() {
-		t.Error("expected Referer header pointing to /dld/5001.html")
-	}
-	if name != "SSIS-001.chs.ass" || string(data) != sampleASS {
-		t.Errorf("got name=%q data=%q", name, string(data))
 	}
 }
 

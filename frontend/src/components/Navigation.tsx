@@ -178,7 +178,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     name: '字幕中心',
     icon: Subtitles,
     keywords:
-      '字幕中心 字幕搜索 日区字幕 中文字幕 SubtitleCat 伪射手 SubHD Zimuku GitHub 翻译 subtitles',
+      '字幕中心 字幕搜索 日区字幕 中文字幕 SubtitleCat 迅雷云字幕 GitHub 本地字幕库 翻译 subtitles',
     defaultTab: 'search',
     tabs: [
       {

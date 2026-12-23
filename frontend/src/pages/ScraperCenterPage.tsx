@@ -63,9 +63,6 @@ interface ScraperSecrets {
   providerSecrets: Record<string, ProviderSecretInputs>;
   tpdbApiKey: string;
   translatorApiKey: string;
-  opensubtitlesApiKey: string;
-  opensubtitlesPassword: string;
-  assrtToken: string;
   githubToken: string;
   openapiWebhookSecret: string;
   aiApiKey: string;
@@ -75,9 +72,6 @@ const EMPTY_SCRAPER_SECRETS: ScraperSecrets = {
   providerSecrets: {},
   tpdbApiKey: '',
   translatorApiKey: '',
-  opensubtitlesApiKey: '',
-  opensubtitlesPassword: '',
-  assrtToken: '',
   githubToken: '',
   openapiWebhookSecret: '',
   aiApiKey: '',
@@ -198,13 +192,11 @@ function buildCenterPatchSnapshot(
       match_local: subtitleCfg.match_local,
       online_enabled: subtitleCfg.online_enabled,
       online_providers: subtitleCfg.online_providers,
-      opensubtitles_username: (subtitleCfg.opensubtitles_username ?? '').trim(),
       github_repos: subtitleCfg.github_repos,
       github_raw_base_url: (subtitleCfg.github_raw_base_url ?? '').trim(),
       local_dirs: subtitleCfg.local_dirs,
       subtitlecat_base_url: (subtitleCfg.subtitlecat_base_url ?? '').trim(),
-      subhd_base_url: (subtitleCfg.subhd_base_url ?? '').trim(),
-      zimuku_base_url: (subtitleCfg.zimuku_base_url ?? '').trim(),
+      xunlei_base_url: (subtitleCfg.xunlei_base_url ?? '').trim(),
       custom_sources: subtitleCfg.custom_sources.map((src) => ({
         ...src,
         id: src.id.trim(),
@@ -248,15 +240,6 @@ function buildCenterPatchSnapshot(
 
   if (secrets.tpdbApiKey.trim() && patch.tpdb) {
     patch.tpdb.api_key = secrets.tpdbApiKey.trim();
-  }
-  if (secrets.opensubtitlesApiKey.trim() && patch.subtitle) {
-    patch.subtitle.opensubtitles_api_key = secrets.opensubtitlesApiKey.trim();
-  }
-  if (secrets.opensubtitlesPassword.trim() && patch.subtitle) {
-    patch.subtitle.opensubtitles_password = secrets.opensubtitlesPassword.trim();
-  }
-  if (secrets.assrtToken.trim() && patch.subtitle) {
-    patch.subtitle.assrt_token = secrets.assrtToken.trim();
   }
   if (secrets.githubToken.trim() && patch.subtitle) {
     patch.subtitle.github_token = secrets.githubToken.trim();
@@ -606,20 +589,8 @@ export function ScraperCenterPage({
                 <Divider />
                 <MediaSubtitleSection
                   config={config}
-                  opensubtitlesApiKeyInput={secrets.opensubtitlesApiKey}
-                  opensubtitlesPasswordInput={secrets.opensubtitlesPassword}
-                  assrtTokenInput={secrets.assrtToken}
                   githubTokenInput={secrets.githubToken}
                   onChange={setConfig}
-                  onOpensubtitlesApiKeyChange={(opensubtitlesApiKey) =>
-                    setSecrets((s) => ({ ...s, opensubtitlesApiKey }))
-                  }
-                  onOpensubtitlesPasswordChange={(opensubtitlesPassword) =>
-                    setSecrets((s) => ({ ...s, opensubtitlesPassword }))
-                  }
-                  onAssrtTokenChange={(assrtToken) =>
-                    setSecrets((s) => ({ ...s, assrtToken }))
-                  }
                   onGithubTokenChange={(githubToken) =>
                     setSecrets((s) => ({ ...s, githubToken }))
                   }

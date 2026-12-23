@@ -364,8 +364,8 @@ func TestV208_IngestSyncsFullCatalogAndIdentity(t *testing.T) {
 
 	subReg := subtitle.NewRegistry()
 	subReg.Register(&mockSubtitleSource{
-		name:    "opensubtitles",
-		results: []subtitle.Result{{Provider: "opensubtitles", ID: "sub1", Lang: "zh-Hans", Filename: "SSIS-001.zh.srt", Score: 10}},
+		name:    "xunlei",
+		results: []subtitle.Result{{Provider: "xunlei", ID: "sub1", Lang: "zh-Hans", Filename: "SSIS-001.zh.srt", Score: 10}},
 		content: []byte("1\n00:00:01,000 --> 00:00:02,000\n中文字幕\n"),
 		fname:   "SSIS-001.zh.srt",
 	})
@@ -397,7 +397,7 @@ func TestV208_IngestSyncsFullCatalogAndIdentity(t *testing.T) {
 	cfg.Subtitle = config.SubtitleConfig{
 		Enabled:         true,
 		OnlineEnabled:   true,
-		OnlineProviders: []string{"opensubtitles"},
+		OnlineProviders: []string{"xunlei"},
 		PreferredLangs:  []string{"zh-Hans"},
 		AutoBackfill:    true,
 	}

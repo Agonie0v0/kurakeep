@@ -1176,21 +1176,13 @@ export interface SubtitleConfig {
   match_local: boolean;
   online_enabled: boolean;
   online_providers: string[];
-  opensubtitles_api_key_set: boolean;
-  opensubtitles_api_key_masked: string;
-  opensubtitles_username?: string;
-  opensubtitles_password_set?: boolean;
-  opensubtitles_password_masked?: string;
-  assrt_token_set?: boolean;
-  assrt_token_masked?: string;
   github_token_set?: boolean;
   github_token_masked?: string;
   github_repos?: string[];
   github_raw_base_url?: string;
   local_dirs?: string[];
   subtitlecat_base_url?: string;
-  subhd_base_url?: string;
-  zimuku_base_url?: string;
+  xunlei_base_url?: string;
   custom_sources?: CustomSubtitleSource[];
   preferred_langs: string[];
   auto_backfill: boolean;
@@ -1205,17 +1197,12 @@ export interface SubtitleConfigPatch {
   match_local?: boolean;
   online_enabled?: boolean;
   online_providers?: string[];
-  opensubtitles_api_key?: string;
-  opensubtitles_username?: string;
-  opensubtitles_password?: string;
-  assrt_token?: string;
   github_token?: string;
   github_repos?: string[];
   github_raw_base_url?: string;
   local_dirs?: string[];
   subtitlecat_base_url?: string;
-  subhd_base_url?: string;
-  zimuku_base_url?: string;
+  xunlei_base_url?: string;
   custom_sources?: CustomSubtitleSource[];
   preferred_langs?: string[];
   auto_backfill?: boolean;
@@ -2417,7 +2404,7 @@ export interface SubtitleDownloadOptions {
 export interface SubtitleProviderInfo {
   id: string;
   name: string;
-  category: string; // 'jp_primary' | 'cn_community' | 'archive' | 'general' | 'custom'
+  category: string; // 'jp_primary' | 'archive' | 'custom'
   enabled: boolean;
   configured: boolean;
   requires_key: boolean;
