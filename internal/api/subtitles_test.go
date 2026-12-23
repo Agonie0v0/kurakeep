@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -492,5 +493,386 @@ func TestBuildSubtitleRegistryGatesAndCaching(t *testing.T) {
 	}
 	if len(names) != 5 {
 		t.Fatalf("BuildSubtitleRegistry(forceOnline=true) expected 5 providers, got %v", names)
+	}
+}
+
+func setupSubtitleBackfillEnv(t *testing.T, subRegFactory func(config.AppConfig) *subtitle.Registry, translatorEnabled bool) (*testEnv, *library.Service, string, string) {
+	t.Helper()
+	localRoot := t.TempDir()
+	strmRoot := t.TempDir()
+
+	var translateHits atomic.Int32
+	trSrv := startMockSubtitleTranslatorServer(t, &translateHits)
+
+	dataDir := t.TempDir()
+	database, err := db.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	eng := engine.New(database, engine.NewHub(), engine.WithOpDelayOverride(0, 0))
+	libSvc := library.New(database, eng.CoverService(), storage.NewClientFromConfig, library.Options{
+		DataDir:          dataDir,
+		SubtitleRegistry: subRegFactory,
+	})
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"), WithLibraryService(libSvc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Close)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	jar, _ := cookiejar.New(nil)
+	env := &testEnv{
+		db:     database,
+		srv:    srv,
+		httpTS: ts,
+		client: &http.Client{Jar: jar, Timeout: 10 * time.Second},
+	}
+	env.login(t, "secret")
+
+	configureStorage(t, env, map[string]any{
+		"backend":    "local",
+		"local_root": localRoot,
+		"engine": map[string]any{
+			"op_delay_min_sec": 0,
+			"op_delay_max_sec": 0,
+		},
+		"strm": map[string]any{
+			"enabled":     true,
+			"output_root": strmRoot,
+		},
+		"translator": map[string]any{
+			"enabled":  translatorEnabled,
+			"provider": "openai",
+			"base_url": trSrv.URL,
+			"api_key":  "sk-sub-backfill-test",
+			"model":    "gpt-4o-mini",
+		},
+		"subtitle": map[string]any{
+			"enabled":        true,
+			"online_enabled": true,
+			"auto_translate": translatorEnabled,
+			"translate_mode": "zh-Hans",
+		},
+	})
+	return env, libSvc, localRoot, strmRoot
+}
+
+func seedLocalMediaRoot(t *testing.T, env *testEnv, name, categoryID, rootDir string) db.LibraryRoot {
+	t.Helper()
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/media/roots", map[string]any{
+		"name":        name,
+		"category_id": categoryID,
+		"backend":     "local",
+		"root_kind":   "library",
+		"root_path":   rootDir,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("create root %q status=%d body=%s", name, resp.StatusCode, raw)
+	}
+	var root db.LibraryRoot
+	if err := json.Unmarshal(raw, &root); err != nil {
+		t.Fatalf("unmarshal root: %v", err)
+	}
+	if resp, raw := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/media/roots/%d/scan", root.ID), nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("scan root %d status=%d body=%s", root.ID, resp.StatusCode, raw)
+	}
+	return root
+}
+
+func TestSubtitleBackfillAll_SuccessSyncStrmAndZeroMissing(t *testing.T) {
+	subRegFactory := func(config.AppConfig) *subtitle.Registry {
+		reg := subtitle.NewRegistry()
+		reg.Register(stubSubtitleCenterProvider{name: "mocksub"})
+		return reg
+	}
+	env, libSvc, localRoot, strmRoot := setupSubtitleBackfillEnv(t, subRegFactory, true)
+
+	// Root 1 (jav): 3 missing (direct zh, ja->auto-translate, not_found) + 1 already has subtitle (must be excluded).
+	javDir := filepath.Join(localRoot, "jav_lib")
+	for _, num := range []string{"SSIS-001", "ABP-200", "NONE-999", "HAS-001"} {
+		dir := filepath.Join(javDir, num)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, num+".mp4"), []byte("video-payload-123456"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(
+		filepath.Join(javDir, "HAS-001", "HAS-001.zh-Hans.srt"),
+		[]byte("1\n00:00:01,000 --> 00:00:02,000\n已有字幕\n"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Root 2 (uncensored): 1 missing item to verify sync_strm=false and 0-missing 200 response.
+	uncDir := filepath.Join(localRoot, "unc_lib")
+	if err := os.MkdirAll(filepath.Join(uncDir, "SSIS-001"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uncDir, "SSIS-001", "SSIS-001.mp4"), []byte("video-payload-123456"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rootJav := seedLocalMediaRoot(t, env, "JAV Root", "jav", javDir)
+	rootUnc := seedLocalMediaRoot(t, env, "UNC Root", "uncensored", uncDir)
+
+	itemsJav, _, err := libSvc.ListItems(context.Background(), db.MediaFilter{RootID: rootJav.ID, Page: 1, PageSize: 20})
+	if err != nil || len(itemsJav) != 4 {
+		t.Fatalf("ListItems(jav) len=%d err=%v", len(itemsJav), err)
+	}
+	for _, it := range itemsJav {
+		if strings.EqualFold(it.Number, "HAS-001") && !it.HasSubtitle {
+			t.Fatalf("expected HAS-001 scanned with HasSubtitle=true")
+		}
+	}
+
+	// 1. Backfill category_id="jav" with auto_translate=true and sync_strm=true.
+	syncTrue := true
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/subtitles/backfill-all/start", map[string]any{
+		"category_id":    "jav",
+		"auto_translate": true,
+		"translate_mode": "zh-Hans",
+		"sync_strm":      syncTrue,
+		"interval_ms":    -1,
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /api/subtitles/backfill-all/start status=%d body=%s", resp.StatusCode, raw)
+	}
+	var startSnap engine.BgTaskSnapshot
+	if err := json.Unmarshal(raw, &startSnap); err != nil {
+		t.Fatalf("unmarshal startSnap: %v", err)
+	}
+	if startSnap.Kind != engine.BgKindSubtitleBackfill || startSnap.Total != 3 || !startSnap.Running {
+		t.Fatalf("expected running subtitle_backfill with Total=3 (excluding HAS-001), got %+v", startSnap)
+	}
+
+	doneSnap := waitBgTaskDone(t, env, engine.BgKindSubtitleBackfill)
+	if doneSnap.Status != engine.BgTaskDone || doneSnap.Total != 3 || doneSnap.Done != 3 {
+		t.Fatalf("unexpected doneSnap lifecycle: %+v", doneSnap)
+	}
+	if doneSnap.Succeeded != 2 || doneSnap.Skipped != 0 || doneSnap.Failed != 0 {
+		t.Fatalf("unexpected doneSnap counts: %+v", doneSnap)
+	}
+	if got := doneSnap.Meta["not_found"]; got != float64(1) {
+		t.Fatalf("expected meta.not_found=1, got %#v (meta=%+v)", got, doneSnap.Meta)
+	}
+	if got := doneSnap.Meta["translated"]; got != float64(1) {
+		t.Fatalf("expected meta.translated=1, got %#v (meta=%+v)", got, doneSnap.Meta)
+	}
+	if got := doneSnap.Meta["strm_synced"]; got != float64(2) {
+		t.Fatalf("expected meta.strm_synced=2, got %#v (meta=%+v)", got, doneSnap.Meta)
+	}
+
+	// Verify local files + STRM mirror files for SSIS-001 (direct zh) and ABP-200 (translated ja->zh-Hans).
+	savedCfg, _ := env.db.LoadConfig(context.Background())
+	javStrmBase := filepath.Join(strmRoot, strm.CategorySubdirName(savedCfg, "jav"))
+
+	ssisLocal := filepath.Join(javDir, "SSIS-001", "SSIS-001.zh-Hans.srt")
+	ssisBytes, err := os.ReadFile(ssisLocal)
+	if err != nil || !strings.Contains(string(ssisBytes), "压缩包内简体中文字幕第一行") {
+		t.Fatalf("expected direct zh subtitle for SSIS-001, err=%v content=%q", err, string(ssisBytes))
+	}
+	ssisStrm := filepath.Join(javStrmBase, "SSIS-001", "SSIS-001.zh-Hans.srt")
+	ssisStrmBytes, err := os.ReadFile(ssisStrm)
+	if err != nil || !bytes.Equal(ssisBytes, ssisStrmBytes) {
+		t.Fatalf("expected SSIS-001 subtitle mirrored to STRM (%s), err=%v", ssisStrm, err)
+	}
+
+	abpLocal := filepath.Join(javDir, "ABP-200", "ABP-200.zh-Hans.srt")
+	abpBytes, err := os.ReadFile(abpLocal)
+	if err != nil || !strings.Contains(string(abpBytes), "早上好") {
+		t.Fatalf("expected translated subtitle for ABP-200, err=%v content=%q", err, string(abpBytes))
+	}
+	abpStrm := filepath.Join(javStrmBase, "ABP-200", "ABP-200.zh-Hans.srt")
+	abpStrmBytes, err := os.ReadFile(abpStrm)
+	if err != nil || !bytes.Equal(abpBytes, abpStrmBytes) {
+		t.Fatalf("expected ABP-200 subtitle mirrored to STRM (%s), err=%v", abpStrm, err)
+	}
+
+	// 2. Backfill rootUnc with sync_strm=false -> local subtitle written, STRM not synced.
+	syncFalse := false
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/subtitles/backfill-all/start", map[string]any{
+		"root_id":     rootUnc.ID,
+		"sync_strm":   syncFalse,
+		"interval_ms": -1,
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("backfill rootUnc status=%d body=%s", resp.StatusCode, raw)
+	}
+	uncDone := waitBgTaskDone(t, env, engine.BgKindSubtitleBackfill)
+	if uncDone.Status != engine.BgTaskDone || uncDone.Succeeded != 1 || uncDone.Meta["strm_synced"] != float64(0) {
+		t.Fatalf("expected rootUnc succeeded=1 with strm_synced=0, got %+v", uncDone)
+	}
+	if _, err := os.Stat(filepath.Join(uncDir, "SSIS-001", "SSIS-001.zh-Hans.srt")); err != nil {
+		t.Fatalf("expected local subtitle in rootUnc: %v", err)
+	}
+	uncStrm := filepath.Join(strmRoot, strm.CategorySubdirName(savedCfg, "uncensored"), "SSIS-001", "SSIS-001.zh-Hans.srt")
+	if _, err := os.Stat(uncStrm); !os.IsNotExist(err) {
+		t.Fatalf("expected no STRM mirror when sync_strm=false, stat err=%v", err)
+	}
+
+	// 3. Re-running on rootUnc now has 0 missing subtitle items -> 200 OK with status=="done".
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/subtitles/backfill-all/start", map[string]any{
+		"root_id":     rootUnc.ID,
+		"interval_ms": -1,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("0-missing backfill status=%d, want 200; body=%s", resp.StatusCode, raw)
+	}
+	var emptySnap engine.BgTaskSnapshot
+	if err := json.Unmarshal(raw, &emptySnap); err != nil {
+		t.Fatalf("unmarshal emptySnap: %v", err)
+	}
+	if emptySnap.Kind != engine.BgKindSubtitleBackfill || emptySnap.Status != engine.BgTaskDone || emptySnap.Total != 0 || emptySnap.Running {
+		t.Fatalf("unexpected 0-missing snapshot: %+v", emptySnap)
+	}
+}
+
+func TestSubtitleBackfillAll_ValidationAndTranslatorDisabled(t *testing.T) {
+	subRegFactory := func(config.AppConfig) *subtitle.Registry {
+		reg := subtitle.NewRegistry()
+		reg.Register(stubSubtitleCenterProvider{name: "mocksub"})
+		return reg
+	}
+	env, _, localRoot, _ := setupSubtitleBackfillEnv(t, subRegFactory, false)
+
+	abpDir := filepath.Join(localRoot, "ABP-200")
+	if err := os.MkdirAll(abpDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(abpDir, "ABP-200.mp4"), []byte("video-payload-123456"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	seedLocalMediaRoot(t, env, "Validation Root", "jav", localRoot)
+
+	// 1. Translator disabled + auto_translate=true -> 400 Bad Request.
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/subtitles/backfill-all/start", map[string]any{
+		"auto_translate": true,
+		"translate_mode": "zh-Hans",
+		"interval_ms":    -1,
+	})
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(raw), "尚未启用翻译器") {
+		t.Fatalf("expected 400 when translator disabled with auto_translate=true, got status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 2. Invalid translate_mode -> 400 Bad Request.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/subtitles/backfill-all/start", map[string]any{
+		"translate_mode": "invalid-mode",
+		"interval_ms":    -1,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid translate_mode, got status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 3. auto_translate=false on a JA-only item -> not_found (does not download foreign sub without auto_translate).
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/subtitles/backfill-all/start", map[string]any{
+		"auto_translate": false,
+		"interval_ms":    -1,
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("expected 202 with auto_translate=false, got status=%d body=%s", resp.StatusCode, raw)
+	}
+	doneSnap := waitBgTaskDone(t, env, engine.BgKindSubtitleBackfill)
+	if doneSnap.Status != engine.BgTaskDone || doneSnap.Succeeded != 0 || doneSnap.Failed != 0 || doneSnap.Meta["not_found"] != float64(1) {
+		t.Fatalf("expected JA-only item to be not_found when auto_translate=false, got %+v", doneSnap)
+	}
+}
+
+type blockingSubtitleProvider struct {
+	name    string
+	once    sync.Once
+	started chan struct{}
+}
+
+func (p *blockingSubtitleProvider) Name() string { return p.name }
+
+func (p *blockingSubtitleProvider) Search(ctx context.Context, _ subtitle.Query) ([]subtitle.Result, error) {
+	p.once.Do(func() { close(p.started) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (p *blockingSubtitleProvider) Download(_ context.Context, _ subtitle.Result) ([]byte, string, error) {
+	return nil, "", fmt.Errorf("unexpected download")
+}
+
+func TestSubtitleBackfillAll_ConflictAndCancel(t *testing.T) {
+	prov := &blockingSubtitleProvider{
+		name:    "slowmock",
+		started: make(chan struct{}),
+	}
+	subRegFactory := func(config.AppConfig) *subtitle.Registry {
+		reg := subtitle.NewRegistry()
+		reg.Register(prov)
+		return reg
+	}
+	env, _, localRoot, _ := setupSubtitleBackfillEnv(t, subRegFactory, false)
+
+	for _, num := range []string{"SLOW-001", "SLOW-002", "SLOW-003"} {
+		dir := filepath.Join(localRoot, num)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, num+".mp4"), []byte("video-payload-123456"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedLocalMediaRoot(t, env, "Slow Root", "jav", localRoot)
+
+	// 1. Start task -> 202 Accepted.
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/subtitles/backfill-all/start", map[string]any{
+		"interval_ms": 50,
+	})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("first start status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// Wait until worker is actively inside Search so the background task is guaranteed running.
+	select {
+	case <-prov.started:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for slow subtitle provider to start")
+	}
+
+	// 2. Concurrent duplicate start -> 409 Conflict with running snapshot.
+	conflictResp, conflictRaw := env.doJSON(t, http.MethodPost, "/api/subtitles/backfill-all/start", map[string]any{
+		"interval_ms": 50,
+	})
+	if conflictResp.StatusCode != http.StatusConflict {
+		t.Fatalf("duplicate start status=%d, want 409; body=%s", conflictResp.StatusCode, conflictRaw)
+	}
+	var conflictSnap engine.BgTaskSnapshot
+	if err := json.Unmarshal(conflictRaw, &conflictSnap); err != nil {
+		t.Fatalf("unmarshal conflictSnap: %v", err)
+	}
+	if !conflictSnap.Running || conflictSnap.Kind != engine.BgKindSubtitleBackfill {
+		t.Fatalf("expected running BgKindSubtitleBackfill snapshot on 409, got %+v", conflictSnap)
+	}
+
+	// 3. Cancel via POST /api/tasks/bg/subtitle_backfill/cancel -> graceful cancellation.
+	cancelResp, cancelRaw := env.doJSON(t, http.MethodPost, "/api/tasks/bg/subtitle_backfill/cancel", nil)
+	if cancelResp.StatusCode != http.StatusOK {
+		t.Fatalf("cancel status=%d body=%s", cancelResp.StatusCode, cancelRaw)
+	}
+	var cancelBody struct {
+		OK        bool `json:"ok"`
+		Cancelled bool `json:"cancelled"`
+	}
+	if err := json.Unmarshal(cancelRaw, &cancelBody); err != nil || !cancelBody.OK || !cancelBody.Cancelled {
+		t.Fatalf("expected ok=true cancelled=true from cancel endpoint, body=%s err=%v", cancelRaw, err)
+	}
+
+	doneSnap := waitBgTaskDone(t, env, engine.BgKindSubtitleBackfill)
+	if doneSnap.Running || doneSnap.Status != engine.BgTaskCancelled {
+		t.Fatalf("expected cancelled terminal snapshot, got %+v", doneSnap)
+	}
+	if doneSnap.Done >= doneSnap.Total || !strings.Contains(doneSnap.Message, "已取消") {
+		t.Fatalf("expected partial progress and cancelled message, got %+v", doneSnap)
 	}
 }

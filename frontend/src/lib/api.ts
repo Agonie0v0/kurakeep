@@ -137,6 +137,7 @@ import type {
   StrmSyncResult,
   StrmTestPlayRequest,
   StrmTestPlayResponse,
+  SubtitleBackfillAllRequest,
   SubtitleBatchMatchRequest,
   SubtitleBatchMatchResponse,
   SubtitleDownloadOptions,
@@ -1240,6 +1241,11 @@ export const api = {
       },
       { timeoutMs: 300_000 },
     ),
+  startSubtitleBackfillAll: (payload?: SubtitleBackfillAllRequest) =>
+    request<BgTaskSnapshot>('/api/subtitles/backfill-all/start', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
   getBackfillSummary: (params?: { root_id?: number; category_id?: string }) => {
     const sp = new URLSearchParams();
     if (params?.root_id) sp.set('root_id', String(params.root_id));
@@ -1701,3 +1707,4 @@ export const searchSubtitles = api.searchSubtitles;
 export const previewOnlineSubtitle = api.previewOnlineSubtitle;
 export const downloadSubtitleFile = api.downloadSubtitleFile;
 export const batchMatchSubtitles = api.batchMatchSubtitles;
+export const startSubtitleBackfillAll = api.startSubtitleBackfillAll;

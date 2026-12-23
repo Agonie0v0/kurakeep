@@ -20,6 +20,7 @@ import {
   FileText,
   FolderInput,
   Globe,
+  Info,
   KeyRound,
   Languages,
   Loader2,
@@ -31,6 +32,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { InlineTaskProgress, useBgTask } from '../components/InlineTaskProgress';
 import { useToast } from '../components/Toast';
 import {
   Badge,
@@ -52,14 +54,17 @@ import {
   TableWrap,
   type BadgeVariant,
 } from '../components/ui';
-import { api } from '../lib/api';
+import { ApiError, api } from '../lib/api';
 import { useCategories } from '../lib/categories';
 import { formatBytes } from '../lib/format';
 import type {
+  BgTaskSnapshot,
   CategoryConfig,
   MediaItem,
+  MediaRoot,
   NavPage,
   OverwritePolicy,
+  SubtitleBackfillAllRequest,
   SubtitleBatchMatchItemResult,
   SubtitleMatchedMedia,
   SubtitleOnlinePreview,
@@ -215,6 +220,16 @@ function isTimingLine(line: string): boolean {
   );
 }
 
+function readMetaNumber(meta: Record<string, unknown> | undefined, key: string): number {
+  const val = meta?.[key];
+  return typeof val === 'number' && Number.isFinite(val) && val > 0 ? val : 0;
+}
+
+function readMetaString(meta: Record<string, unknown> | undefined, key: string): string {
+  const val = meta?.[key];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
 interface TranslateMenuState {
   result: SubtitleSearchResult;
   top: number;
@@ -228,6 +243,48 @@ export function SubtitlesPage({
 }: SubtitlesPageProps) {
   const toast = useToast();
   const { categories, getMeta: getCategoryMeta } = useCategories();
+
+  // ---- 全库缺失字幕后台补全任务（跨 Tab / 刷新自动恢复） ----
+  const loadMissingItemsRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const backfillAllTask = useBgTask('subtitle_backfill', {
+    onFinished: (snap) => {
+      const translated = readMetaNumber(snap.meta, 'translated');
+      const notFound = readMetaNumber(snap.meta, 'not_found');
+      const strmSynced = readMetaNumber(snap.meta, 'strm_synced');
+      const metaParts = [
+        translated > 0 ? `机翻 ${translated} 部` : '',
+        notFound > 0 ? `未找到 ${notFound} 部` : '',
+        strmSynced > 0 ? `同步 STRM ${strmSynced} 部` : '',
+      ].filter(Boolean);
+      const errDetail = snap.errors?.slice(0, 2).join('；') || '';
+      const detail = [...metaParts, errDetail].filter(Boolean).join(' · ') || undefined;
+
+      if (snap.status === 'failed') {
+        toast.error('全库字幕补全失败', snap.message || detail);
+      } else if (snap.status === 'cancelled') {
+        toast.warning(
+          snap.message || `全库字幕补全已停止：成功 ${snap.succeeded} / ${snap.total}`,
+          detail,
+        );
+      } else if (snap.failed > 0 && snap.succeeded === 0) {
+        toast.error(snap.message || `全库字幕补全失败（${snap.failed} 部）`, detail);
+      } else if (snap.failed > 0) {
+        toast.warning(
+          snap.message ||
+            `全库字幕补全完成：成功 ${snap.succeeded} / ${snap.total}，失败 ${snap.failed}`,
+          detail,
+        );
+      } else {
+        toast.success(
+          snap.message || `全库字幕补全完成：成功 ${snap.succeeded} / ${snap.total}`,
+          detail,
+        );
+      }
+
+      setSelectedMissingIds(new Set());
+      void loadMissingItemsRef.current();
+    },
+  });
 
   // ---- 数据源与翻译器状态 ----
   const [providersInfo, setProvidersInfo] = useState<SubtitleProvidersResponse | null>(null);
@@ -648,11 +705,238 @@ export function SubtitlesPage({
   );
 
   // 初始预加载一次缺字幕总数（便于 Tab badge 显示），且切换筛选/页码时刷新
+  loadMissingItemsRef.current = () => loadMissingItems();
+
   useEffect(() => {
     const controller = new AbortController();
     void loadMissingItems(controller.signal);
     return () => controller.abort();
   }, [loadMissingItems]);
+
+  // ---- 一键补全全部缺失字幕弹窗状态 ----
+  const [backfillModalOpen, setBackfillModalOpen] = useState(false);
+  const [mediaRoots, setMediaRoots] = useState<MediaRoot[]>([]);
+  const [bfRootsLoading, setBfRootsLoading] = useState(false);
+  const [bfCountsLoading, setBfCountsLoading] = useState(false);
+  const [bfAllMissingCount, setBfAllMissingCount] = useState<number | null>(null);
+  const [bfCatMissingCount, setBfCatMissingCount] = useState<number | null>(null);
+  const [bfScope, setBfScope] = useState<'all' | 'category'>('all');
+  const [bfRootId, setBfRootId] = useState<number>(0);
+  const [bfProviders, setBfProviders] = useState<string[]>([]);
+  const bfProvidersTouchedRef = useRef(false);
+  const [bfAutoTranslate, setBfAutoTranslate] = useState(false);
+  const [bfTranslateMode, setBfTranslateMode] =
+    useState<Exclude<SubtitleTranslateMode, ''>>('zh-Hans');
+  const [bfSyncStrm, setBfSyncStrm] = useState(true);
+  const [bfSubmitting, setBfSubmitting] = useState(false);
+
+  const openBackfillModal = useCallback(() => {
+    setBfScope('all');
+    setBfRootId(0);
+    bfProvidersTouchedRef.current = false;
+    setBfProviders(
+      (providersInfo?.providers ?? []).filter((p) => p.enabled).map((p) => p.id),
+    );
+    const canTranslate = Boolean(providersInfo?.translator_enabled);
+    setBfAutoTranslate(canTranslate && Boolean(providersInfo?.auto_translate));
+    const defMode = providersInfo?.translate_mode;
+    setBfTranslateMode(
+      defMode === 'zh-Hans' || defMode === 'zh-Hant' || defMode === 'bilingual'
+        ? defMode
+        : 'zh-Hans',
+    );
+    setBfSyncStrm(true);
+    setBackfillModalOpen(true);
+    if (!providersInfo && !providersLoading) {
+      void loadProviders();
+    }
+  }, [loadProviders, providersInfo, providersLoading]);
+
+  // 如果打开弹窗时 providersInfo 尚未就绪，加载完成后自动补齐默认源勾选
+  useEffect(() => {
+    if (!backfillModalOpen || !providersInfo || bfProvidersTouchedRef.current) return;
+    setBfProviders(providersInfo.providers.filter((p) => p.enabled).map((p) => p.id));
+    if (!providersInfo.translator_enabled) {
+      setBfAutoTranslate(false);
+    }
+  }, [backfillModalOpen, providersInfo]);
+
+  // 刷新页面恢复带 root_id 的后台任务时，静默加载目录名以便展示
+  const activeTaskMetaRootId = readMetaNumber(backfillAllTask.task?.meta, 'root_id');
+  useEffect(() => {
+    if (activeTaskMetaRootId <= 0 || mediaRoots.length > 0) return;
+    let cancelled = false;
+    void api
+      .listMediaRoots()
+      .then((res) => {
+        if (!cancelled) setMediaRoots(Array.isArray(res.items) ? res.items : []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTaskMetaRootId, mediaRoots.length]);
+
+  // 打开弹窗时拉取索引目录列表
+  useEffect(() => {
+    if (!backfillModalOpen) return;
+    let cancelled = false;
+    setBfRootsLoading(true);
+    void api
+      .listMediaRoots()
+      .then((res) => {
+        if (!cancelled) {
+          setMediaRoots(Array.isArray(res.items) ? res.items : []);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setBfRootsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [backfillModalOpen]);
+
+  // 打开弹窗或切换索引目录时，并行统计精准缺字幕数（口径与后端 ListAllMissingSubtitleItems 一致）
+  useEffect(() => {
+    if (!backfillModalOpen) return;
+    const controller = new AbortController();
+    setBfCountsLoading(true);
+    const rootFilter = bfRootId > 0 ? bfRootId : undefined;
+    const allPromise = api.listMediaItems(
+      {
+        has_subtitle: false,
+        root_id: rootFilter,
+        page: 1,
+        page_size: 1,
+      },
+      controller.signal,
+    );
+    const catPromise = missingCategory
+      ? api.listMediaItems(
+          {
+            has_subtitle: false,
+            category_id: missingCategory,
+            root_id: rootFilter,
+            page: 1,
+            page_size: 1,
+          },
+          controller.signal,
+        )
+      : Promise.resolve(null);
+
+    void Promise.all([allPromise, catPromise])
+      .then(([allRes, catRes]) => {
+        if (controller.signal.aborted) return;
+        setBfAllMissingCount(typeof allRes.total === 'number' ? allRes.total : 0);
+        setBfCatMissingCount(
+          catRes && typeof catRes.total === 'number' ? catRes.total : null,
+        );
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setBfAllMissingCount(null);
+        setBfCatMissingCount(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBfCountsLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [backfillModalOpen, bfRootId, missingCategory]);
+
+  const toggleBfProvider = (id: string) => {
+    bfProvidersTouchedRef.current = true;
+    setBfProviders((prev) =>
+      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
+    );
+  };
+
+  const handleStartBackfillAll = async () => {
+    if (bfSubmitting || backfillAllTask.running) return;
+    const allRegisteredProviders = providersInfo?.providers ?? [];
+    if (allRegisteredProviders.length > 0 && bfProviders.length === 0) {
+      toast.warning('请至少勾选一个参与补全的字幕源');
+      return;
+    }
+
+    const canTranslate = Boolean(providersInfo?.translator_enabled);
+    const useAutoTranslate = canTranslate && bfAutoTranslate;
+    const payload: SubtitleBackfillAllRequest = {
+      category_id: bfScope === 'category' && missingCategory ? missingCategory : '',
+      ...(bfRootId > 0 ? { root_id: bfRootId } : {}),
+      ...(bfProviders.length > 0 ? { providers: bfProviders } : {}),
+      auto_translate: useAutoTranslate,
+      translate_mode: useAutoTranslate ? bfTranslateMode : '',
+      overwrite_policy: 'fill_missing',
+      sync_strm: bfSyncStrm,
+    };
+
+    setBfSubmitting(true);
+    try {
+      const snap = await api.startSubtitleBackfillAll(payload);
+      setBackfillModalOpen(false);
+      if (snap.total === 0 && !snap.running) {
+        toast.info(snap.message || '当前范围没有缺失字幕的作品');
+        return;
+      }
+      backfillAllTask.adopt(snap);
+      toast.success('已启动全库缺失字幕补全任务');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setBackfillModalOpen(false);
+        const data = err.data;
+        if (data && typeof data === 'object' && 'kind' in data && 'status' in data) {
+          backfillAllTask.adopt(data as BgTaskSnapshot);
+        }
+        void backfillAllTask.refresh();
+        toast.info('全库字幕补全任务正在运行中');
+        return;
+      }
+      toast.error(
+        '启动全库字幕补全失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setBfSubmitting(false);
+    }
+  };
+
+  const backfillTaskMeta = useMemo(() => {
+    const task = backfillAllTask.task;
+    if (!task || task.status === 'idle') return null;
+    const meta = task.meta;
+    const translated = readMetaNumber(meta, 'translated');
+    const notFound = readMetaNumber(meta, 'not_found');
+    const strmSynced = readMetaNumber(meta, 'strm_synced');
+    const metaCategoryId = readMetaString(meta, 'category_id');
+    const metaRootId = readMetaNumber(meta, 'root_id');
+    const rootName =
+      metaRootId > 0
+        ? mediaRoots.find((r) => r.id === metaRootId)?.name || `索引目录 #${metaRootId}`
+        : '';
+    return {
+      translated,
+      notFound,
+      strmSynced,
+      scopeLabel: metaCategoryId ? getCategoryMeta(metaCategoryId).name : '全媒体库',
+      rootName,
+      hasStats:
+        translated > 0 ||
+        notFound > 0 ||
+        strmSynced > 0 ||
+        task.succeeded > 0 ||
+        Boolean(metaCategoryId) ||
+        metaRootId > 0,
+    };
+  }, [backfillAllTask.task, getCategoryMeta, mediaRoots]);
+
+  const missingCategoryName = missingCategory
+    ? getCategoryMeta(missingCategory).name
+    : '';
+  const selectedBackfillCount =
+    bfScope === 'category' && missingCategory ? bfCatMissingCount : bfAllMissingCount;
 
   const missingTotalPages = Math.max(1, Math.ceil(missingTotal / missingPageSize));
 
@@ -842,9 +1126,66 @@ export function SubtitlesPage({
               <Settings2 size={14} aria-hidden="true" />
               字幕源设置
             </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={backfillAllTask.running}
+              disabled={backfillAllTask.running}
+              onClick={openBackfillModal}
+              data-testid="subtitles-backfill-all-btn"
+            >
+              {!backfillAllTask.running ? <Sparkles size={14} aria-hidden="true" /> : null}
+              {backfillAllTask.running ? '全库补全中…' : '一键补全全部缺失'}
+            </Button>
           </InlineRow>
         }
       />
+
+      {/* 全库缺失字幕补全后台任务进度横幅 */}
+      {backfillAllTask.task && backfillAllTask.task.status !== 'idle' ? (
+        <div className="sub-bg-task-banner" data-testid="subtitles-backfill-progress">
+          <InlineTaskProgress
+            task={backfillAllTask.task}
+            cancelling={backfillAllTask.cancelling}
+            onCancel={() => void backfillAllTask.cancel()}
+            onDismiss={() => void backfillAllTask.dismiss()}
+            unitLabel="部"
+            extraActions={
+              !backfillAllTask.running ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void loadMissingItems()}
+                >
+                  <RefreshCw size={13} aria-hidden="true" />
+                  刷新缺字幕列表
+                </Button>
+              ) : undefined
+            }
+          />
+          {backfillTaskMeta && backfillTaskMeta.hasStats ? (
+            <div className="sub-bg-task-meta" data-testid="subtitles-backfill-meta">
+              <span className="t-meta">补全范围：</span>
+              <Badge variant="neutral">{backfillTaskMeta.scopeLabel}</Badge>
+              {backfillTaskMeta.rootName ? (
+                <Badge variant="neutral">{backfillTaskMeta.rootName}</Badge>
+              ) : null}
+              {backfillAllTask.task.succeeded > 0 ? (
+                <Badge variant="ok">已补全 {backfillAllTask.task.succeeded} 部</Badge>
+              ) : null}
+              {backfillTaskMeta.translated > 0 ? (
+                <Badge variant="brand">机翻 {backfillTaskMeta.translated} 部</Badge>
+              ) : null}
+              {backfillTaskMeta.notFound > 0 ? (
+                <Badge variant="warn">未找到 {backfillTaskMeta.notFound} 部</Badge>
+              ) : null}
+              {backfillTaskMeta.strmSynced > 0 ? (
+                <Badge variant="ok">同步 STRM {backfillTaskMeta.strmSynced} 部</Badge>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       <SectionTabs<SubtitleTabId>
         id="subtitles"
@@ -1531,6 +1872,20 @@ export function SubtitlesPage({
                     <RefreshCw size={13} aria-hidden="true" />
                     刷新
                   </Button>
+
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={backfillAllTask.running}
+                    disabled={backfillAllTask.running}
+                    onClick={openBackfillModal}
+                    data-testid="subtitles-missing-backfill-all-btn"
+                  >
+                    {!backfillAllTask.running ? (
+                      <Sparkles size={13} aria-hidden="true" />
+                    ) : null}
+                    {backfillAllTask.running ? '全库补全中…' : '一键补全全部缺失'}
+                  </Button>
                 </>
               }
             />
@@ -1615,14 +1970,16 @@ export function SubtitlesPage({
 
                 <Button
                   size="sm"
-                  variant="primary"
+                  variant="secondary"
                   loading={batchRunning}
                   disabled={selectedMissingIds.size === 0 || batchRunning}
                   onClick={() => void handleBatchMatch()}
                   data-testid="subtitles-batch-match-btn"
                 >
                   {!batchRunning ? <Wand2 size={14} aria-hidden="true" /> : null}
-                  批量匹配中文字幕
+                  {selectedMissingIds.size > 0
+                    ? `批量匹配选中 (${selectedMissingIds.size})`
+                    : '批量匹配选中'}
                 </Button>
               </InlineRow>
             </div>
@@ -2231,6 +2588,296 @@ export function SubtitlesPage({
             document.body,
           )
         : null}
+
+      {/* ==================== 一键补全全部缺失字幕确认弹窗 ==================== */}
+      <Modal
+        open={backfillModalOpen}
+        title="一键补全全部缺失字幕"
+        className="sub-backfill-modal"
+        close={() => {
+          if (!bfSubmitting) setBackfillModalOpen(false);
+        }}
+        heading={
+          <InlineRow gap="2" className="u-min-w-0">
+            <Sparkles size={17} className="u-accent" aria-hidden="true" />
+            <h2 className="trunc">一键补全全部缺失字幕</h2>
+          </InlineRow>
+        }
+        footer={
+          <div className="sub-preview-footer">
+            <span className="t-meta tnum">
+              {bfCountsLoading
+                ? '正在统计缺失字幕数量…'
+                : selectedBackfillCount !== null
+                  ? `当前范围预计处理 ${selectedBackfillCount.toLocaleString('en-US')} 部缺字幕作品`
+                  : '将在后台自动统计并逐部补全'}
+            </span>
+            <InlineRow gap="2" wrap>
+              <Button
+                variant="secondary"
+                disabled={bfSubmitting}
+                onClick={() => setBackfillModalOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                loading={bfSubmitting}
+                disabled={bfSubmitting || backfillAllTask.running}
+                onClick={() => void handleStartBackfillAll()}
+                data-testid="subtitles-bf-submit-btn"
+              >
+                {!bfSubmitting ? <Sparkles size={14} aria-hidden="true" /> : null}
+                立即开始后台补全
+              </Button>
+            </InlineRow>
+          </div>
+        }
+      >
+        <Stack gap="4" data-testid="subtitles-backfill-modal-body">
+          {/* 1. 补全范围 */}
+          <div className="sub-bf-section">
+            <div className="sub-bf-section-head">
+              <span className="sub-bf-section-title">1. 补全范围</span>
+              <span className="t-meta">按与媒体库一致的缺字幕口径实时统计</span>
+            </div>
+            <div className="sub-bf-scope-grid" role="radiogroup" aria-label="补全范围">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={bfScope === 'all'}
+                className={`sub-bf-scope-card${bfScope === 'all' ? ' is-selected' : ''}`}
+                disabled={bfSubmitting}
+                onClick={() => setBfScope('all')}
+                data-testid="subtitles-bf-scope-all"
+              >
+                <div className="sub-bf-scope-top">
+                  <span className="sub-bf-scope-name">全媒体库所有缺字幕</span>
+                  <Badge variant={bfScope === 'all' ? 'brand' : 'neutral'}>
+                    {bfCountsLoading
+                      ? '统计中…'
+                      : bfAllMissingCount !== null
+                        ? `共 ${bfAllMissingCount.toLocaleString('en-US')} 部`
+                        : '—'}
+                  </Badge>
+                </div>
+                <span className="t-meta">覆盖所有分类下缺失字幕的影片</span>
+              </button>
+
+              <button
+                type="button"
+                role="radio"
+                aria-checked={bfScope === 'category'}
+                className={`sub-bf-scope-card${bfScope === 'category' ? ' is-selected' : ''}`}
+                disabled={bfSubmitting || !missingCategory}
+                onClick={() => {
+                  if (missingCategory) setBfScope('category');
+                }}
+                data-testid="subtitles-bf-scope-category"
+              >
+                <div className="sub-bf-scope-top">
+                  <span className="sub-bf-scope-name">
+                    {missingCategory
+                      ? `仅${missingCategoryName}缺字幕`
+                      : '仅当前分类缺字幕'}
+                  </span>
+                  <Badge
+                    variant={
+                      !missingCategory
+                        ? 'neutral'
+                        : bfScope === 'category'
+                          ? 'brand'
+                          : 'neutral'
+                    }
+                  >
+                    {!missingCategory
+                      ? '当前已在全部'
+                      : bfCountsLoading
+                        ? '统计中…'
+                        : bfCatMissingCount !== null
+                          ? `共 ${bfCatMissingCount.toLocaleString('en-US')} 部`
+                          : '—'}
+                  </Badge>
+                </div>
+                <span className="t-meta">
+                  {missingCategory
+                    ? `仅处理「${missingCategoryName}」分类中的缺失作品`
+                    : '当前列表未限定分类，已默认选中全媒体库'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* 2. 索引目录（可选） */}
+          <div className="sub-bf-section">
+            <label className="sub-bf-section-title" htmlFor="sub-bf-root-select">
+              2. 索引目录（可选）
+            </label>
+            <select
+              id="sub-bf-root-select"
+              className="input u-w-full"
+              value={bfRootId}
+              disabled={bfSubmitting || bfRootsLoading}
+              onChange={(e) => setBfRootId(Number(e.target.value) || 0)}
+              data-testid="subtitles-bf-root-select"
+            >
+              <option value={0}>
+                全部索引目录{mediaRoots.length > 0 ? ` (${mediaRoots.length})` : ''}
+              </option>
+              {mediaRoots.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} [{r.backend}]
+                  {r.root_path ? ` · ${r.root_path}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* 3. 参与字幕源 */}
+          <div className="sub-bf-section">
+            <div className="sub-bf-section-head">
+              <span className="sub-bf-section-title">3. 参与字幕源</span>
+              {providersInfo && providersInfo.providers.length > 0 ? (
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={bfSubmitting}
+                  onClick={() => {
+                    bfProvidersTouchedRef.current = true;
+                    setBfProviders(
+                      providersInfo.providers.filter((p) => p.enabled).map((p) => p.id),
+                    );
+                  }}
+                >
+                  恢复全部已启用源
+                </button>
+              ) : null}
+            </div>
+            <div className="sub-chip-list" data-testid="subtitles-bf-providers">
+              {(providersInfo?.providers ?? []).length === 0 ? (
+                <span className="t-meta">将使用系统当前启用的全部字幕源</span>
+              ) : (
+                (providersInfo?.providers ?? []).map((p) => {
+                  const active = bfProviders.includes(p.id);
+                  const ready = p.enabled && (!p.requires_key || p.configured);
+                  const dotClass = ready
+                    ? 'is-ready'
+                    : p.enabled
+                      ? 'is-warn'
+                      : 'is-off';
+                  return (
+                    <Chip
+                      key={p.id}
+                      active={active}
+                      className={!p.enabled ? 'is-dimmed' : undefined}
+                      disabled={bfSubmitting}
+                      title={
+                        ready
+                          ? `${p.name}（已就绪）`
+                          : p.enabled
+                            ? `${p.name}（需要配置凭据）`
+                            : `${p.name}（未启用）`
+                      }
+                      onClick={() => toggleBfProvider(p.id)}
+                    >
+                      <span className={`sub-provider-dot ${dotClass}`} aria-hidden="true" />
+                      {p.name}
+                    </Chip>
+                  );
+                })
+              )}
+            </div>
+            {providersInfo && !providersInfo.online_enabled ? (
+              <div className="sub-bf-inline-hint">
+                <AlertTriangle size={13} className="u-warn" aria-hidden="true" />
+                <span>在线字幕搜索尚未开启，可能仅会命中本地字幕库。</span>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => {
+                    setBackfillModalOpen(false);
+                    onNavigate('scraper', 'media');
+                  }}
+                >
+                  前往开启 →
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {/* 4. 翻译兜底与交付 */}
+          <div className="sub-bf-section">
+            <span className="sub-bf-section-title">4. 翻译兜底与交付</span>
+            <div className="sub-bf-options-box">
+              <div className="sub-bf-option-item">
+                <label className="kk-check-label">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(providersInfo?.translator_enabled && bfAutoTranslate)}
+                    disabled={bfSubmitting || !providersInfo?.translator_enabled}
+                    onChange={(e) => setBfAutoTranslate(e.target.checked)}
+                    data-testid="subtitles-bf-auto-translate"
+                  />
+                  <span>找不到现成中字时，自动机翻日/英字幕</span>
+                </label>
+
+                {providersInfo && !providersInfo.translator_enabled ? (
+                  <div className="sub-bf-inline-hint">
+                    <span>需先在刮削中心启用翻译器</span>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        setBackfillModalOpen(false);
+                        onNavigate('scraper', 'translate');
+                      }}
+                    >
+                      前往刮削中心启用 →
+                    </button>
+                  </div>
+                ) : null}
+
+                {providersInfo?.translator_enabled && bfAutoTranslate ? (
+                  <div className="sub-bf-translate-modes">
+                    <span className="t-meta">输出模式：</span>
+                    <div className="sub-chip-list">
+                      {TRANSLATE_MODE_OPTIONS.map((opt) => (
+                        <Chip
+                          key={opt.value}
+                          active={bfTranslateMode === opt.value}
+                          disabled={bfSubmitting}
+                          onClick={() => setBfTranslateMode(opt.value)}
+                        >
+                          {opt.label}
+                        </Chip>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              <label className="kk-check-label">
+                <input
+                  type="checkbox"
+                  checked={bfSyncStrm}
+                  disabled={bfSubmitting}
+                  onChange={(e) => setBfSyncStrm(e.target.checked)}
+                  data-testid="subtitles-bf-sync-strm"
+                />
+                <span>补全后同步写入本地 STRM 目录</span>
+              </label>
+            </div>
+          </div>
+
+          {/* 底部温和说明 */}
+          <div className="sub-bf-note" role="note">
+            <Info size={14} className="u-accent" aria-hidden="true" />
+            <span>
+              后台按顺序逐部补全（每部间隔 400ms 防上游限流），关闭页面不会中断，可随时取消。
+            </span>
+          </div>
+        </Stack>
+      </Modal>
 
       {/* ==================== 在线字幕预览模态框 ==================== */}
       <Modal

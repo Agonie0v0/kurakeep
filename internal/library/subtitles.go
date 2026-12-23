@@ -155,6 +155,28 @@ type SubtitleBatchMatchRequest struct {
 	OverwritePolicy string   `json:"overwrite_policy"`
 }
 
+// SubtitleBackfillAllRequest configures full-library async missing subtitle backfill.
+type SubtitleBackfillAllRequest struct {
+	CategoryID      string   `json:"category_id"`
+	RootID          int64    `json:"root_id"`
+	Providers       []string `json:"providers"`
+	Langs           []string `json:"langs"`
+	AutoTranslate   bool     `json:"auto_translate"`
+	TranslateMode   string   `json:"translate_mode"`
+	OverwritePolicy string   `json:"overwrite_policy"`
+	SyncStrm        *bool    `json:"sync_strm"`
+	IntervalMS      int      `json:"interval_ms,omitempty"` // 默认 400ms，测试可设 <0 跳过等待或显式传值
+}
+
+type subtitleMatchOptions struct {
+	Providers       []string
+	Langs           []string
+	AutoTranslate   bool
+	TranslateMode   string
+	OverwritePolicy string
+	SyncStrm        *bool
+}
+
 // SubtitleBatchMatchItemResult records the outcome of matching a single library item.
 type SubtitleBatchMatchItemResult struct {
 	ItemID     int64  `json:"item_id"`
@@ -380,6 +402,55 @@ func ensureFallbackForeignLangs(langs []string) []string {
 		out = append(out, "en")
 	}
 	return out
+}
+
+func dedupeStringsFold(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, s := range in {
+		t := strings.TrimSpace(s)
+		if t == "" {
+			continue
+		}
+		k := strings.ToLower(t)
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, t)
+	}
+	return out
+}
+
+func pickMatchedSubtitleCandidate(cands []subtitle.Result, canAutoTranslate bool, translateMode string) (subtitle.Result, string, bool) {
+	if len(cands) == 0 {
+		return subtitle.Result{}, subtitle.TranslateModeNone, false
+	}
+	bestZhIdx := -1
+	for i, c := range cands {
+		if isChineseSubtitleLang(c.Lang) {
+			if bestZhIdx < 0 || c.Score > cands[bestZhIdx].Score {
+				bestZhIdx = i
+			}
+		}
+	}
+	if bestZhIdx >= 0 {
+		return cands[bestZhIdx], subtitle.TranslateModeNone, true
+	}
+	if !canAutoTranslate {
+		return subtitle.Result{}, subtitle.TranslateModeNone, false
+	}
+	bestIdx := 0
+	for i := 1; i < len(cands); i++ {
+		if cands[i].Score > cands[bestIdx].Score {
+			bestIdx = i
+		}
+	}
+	mode := strings.TrimSpace(translateMode)
+	if mode == "" {
+		mode = subtitle.TranslateModeZhHans
+	}
+	return cands[bestIdx], mode, true
 }
 
 func pickBestSubtitleCandidate(cands []subtitle.Result, autoTranslate bool, translateMode string) (subtitle.Result, string) {
@@ -824,6 +895,211 @@ func (s *Service) DownloadSubtitleBytes(ctx context.Context, res subtitle.Result
 	return utf8Data, sanitizeDownloadFilename(stem + ext), nil
 }
 
+// CheckTranslatorEnabled reports whether the global translator is currently enabled.
+func (s *Service) CheckTranslatorEnabled(ctx context.Context) (bool, error) {
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return false, err
+	}
+	return cfg.Translator.Enabled, nil
+}
+
+// ListAllMissingSubtitleItems paginates through all media items that currently have no subtitles.
+func (s *Service) ListAllMissingSubtitleItems(ctx context.Context, rootID int64, categoryID string) ([]db.MediaItem, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("database is nil")
+	}
+	const (
+		pageSize = 200
+		maxItems = 100000
+	)
+	hasSub := false
+	cat := strings.TrimSpace(categoryID)
+	seen := make(map[int64]bool)
+	out := make([]db.MediaItem, 0)
+
+	for page := 1; len(out) < maxItems; page++ {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		batch, total, err := s.db.QueryMediaItems(ctx, db.MediaFilter{
+			RootID:      rootID,
+			CategoryID:  cat,
+			HasSubtitle: &hasSub,
+			Page:        page,
+			PageSize:    pageSize,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for _, it := range batch {
+			if it.ID <= 0 || seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+			out = append(out, it)
+			if len(out) >= maxItems {
+				break
+			}
+		}
+		if len(batch) < pageSize || (total > 0 && page*pageSize >= total) {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) matchSingleMediaSubtitle(ctx context.Context, cfg config.AppConfig, item db.MediaItem, opts subtitleMatchOptions) SubtitleBatchMatchItemResult {
+	itemTitle := firstNonEmpty(item.Title, item.OriginalTitle)
+	itemNumber := firstNonEmpty(item.Number, item.OriginalNumber)
+
+	policy := strings.TrimSpace(opts.OverwritePolicy)
+	if policy == "" {
+		policy = config.OverwriteFillMissing
+	}
+	if item.HasSubtitle && storage.NormalizeOverwritePolicy(policy) == storage.OverwriteFillMissing {
+		return SubtitleBatchMatchItemResult{
+			ItemID: item.ID,
+			Number: itemNumber,
+			Title:  itemTitle,
+			Status: "skipped",
+		}
+	}
+	if itemNumber == "" && itemTitle == "" {
+		return SubtitleBatchMatchItemResult{
+			ItemID: item.ID,
+			Number: itemNumber,
+			Title:  itemTitle,
+			Status: "skipped",
+		}
+	}
+
+	trMode, trErr := normalizeTranslateModeArg(opts.TranslateMode)
+	if trErr != nil {
+		return SubtitleBatchMatchItemResult{
+			ItemID: item.ID,
+			Number: itemNumber,
+			Title:  itemTitle,
+			Status: "failed",
+			Error:  trErr.Error(),
+		}
+	}
+	canAutoTranslate := opts.AutoTranslate && cfg.Translator.Enabled
+	if canAutoTranslate && trMode == subtitle.TranslateModeNone {
+		trMode = firstNonEmpty(cfg.Subtitle.TranslateMode, subtitle.TranslateModeZhHans)
+	}
+
+	searchLangs := dedupeStringsFold(opts.Langs)
+	if len(searchLangs) == 0 {
+		searchLangs = []string{"zh-Hans", "zh-Hant", "zh"}
+	}
+	if opts.AutoTranslate {
+		searchLangs = ensureFallbackForeignLangs(searchLangs)
+	}
+
+	cands, _, sErr := s.SearchOnlineSubtitles(ctx, item.ID, SubtitleSearchQuery{
+		Number:    itemNumber,
+		Title:     firstNonEmpty(item.OriginalTitle, item.Title),
+		Langs:     searchLangs,
+		Providers: opts.Providers,
+		Year:      item.Year,
+	})
+	if sErr != nil {
+		return SubtitleBatchMatchItemResult{
+			ItemID: item.ID,
+			Number: itemNumber,
+			Title:  itemTitle,
+			Status: "failed",
+			Error:  sErr.Error(),
+		}
+	}
+
+	picked, dlTrMode, ok := pickMatchedSubtitleCandidate(cands, canAutoTranslate, trMode)
+	if !ok {
+		return SubtitleBatchMatchItemResult{
+			ItemID: item.ID,
+			Number: itemNumber,
+			Title:  itemTitle,
+			Status: "not_found",
+		}
+	}
+
+	syncStrm := opts.SyncStrm
+	if syncStrm == nil {
+		v := true
+		syncStrm = &v
+	}
+
+	view, dErr := s.DownloadSubtitle(ctx, item.ID, picked, SubtitleDownloadOptions{
+		OverwritePolicy: policy,
+		TranslateMode:   dlTrMode,
+		SyncStrm:        syncStrm,
+	})
+	if dErr != nil {
+		status := "failed"
+		if errors.Is(dErr, storage.ErrAlreadyExists) {
+			status = "skipped"
+		}
+		return SubtitleBatchMatchItemResult{
+			ItemID:   item.ID,
+			Number:   itemNumber,
+			Title:    itemTitle,
+			Status:   status,
+			Provider: picked.Provider,
+			Lang:     picked.Lang,
+			Error:    dErr.Error(),
+		}
+	}
+
+	return SubtitleBatchMatchItemResult{
+		ItemID:     item.ID,
+		Number:     itemNumber,
+		Title:      itemTitle,
+		Status:     "ok",
+		FileName:   view.FileName,
+		Provider:   picked.Provider,
+		Lang:       view.Lang,
+		Translated: view.Translated,
+		StrmSynced: view.StrmSynced,
+	}
+}
+
+// BackfillMissingSubtitleItem searches and downloads a subtitle for a single missing-subtitle library item.
+func (s *Service) BackfillMissingSubtitleItem(ctx context.Context, item db.MediaItem, req SubtitleBackfillAllRequest) SubtitleBatchMatchItemResult {
+	itemTitle := firstNonEmpty(item.Title, item.OriginalTitle)
+	itemNumber := firstNonEmpty(item.Number, item.OriginalNumber)
+	if ctx.Err() != nil {
+		return SubtitleBatchMatchItemResult{
+			ItemID: item.ID,
+			Number: itemNumber,
+			Title:  itemTitle,
+			Status: "failed",
+			Error:  ctx.Err().Error(),
+		}
+	}
+	cfg, err := s.loadConfig(ctx)
+	if err != nil {
+		return SubtitleBatchMatchItemResult{
+			ItemID: item.ID,
+			Number: itemNumber,
+			Title:  itemTitle,
+			Status: "failed",
+			Error:  err.Error(),
+		}
+	}
+	return s.matchSingleMediaSubtitle(ctx, cfg, item, subtitleMatchOptions{
+		Providers:       req.Providers,
+		Langs:           req.Langs,
+		AutoTranslate:   req.AutoTranslate,
+		TranslateMode:   req.TranslateMode,
+		OverwritePolicy: req.OverwritePolicy,
+		SyncStrm:        req.SyncStrm,
+	})
+}
+
 // BatchMatchSubtitles searches and downloads subtitles for up to 30 media items sequentially.
 func (s *Service) BatchMatchSubtitles(ctx context.Context, req SubtitleBatchMatchRequest) (*SubtitleBatchMatchResponse, error) {
 	itemIDs := make([]int64, 0, len(req.ItemIDs))
@@ -850,10 +1126,14 @@ func (s *Service) BatchMatchSubtitles(ctx context.Context, req SubtitleBatchMatc
 	if err != nil {
 		return nil, err
 	}
-	if req.AutoTranslate && trMode == subtitle.TranslateModeNone {
-		trMode = firstNonEmpty(cfg.Subtitle.TranslateMode, subtitle.TranslateModeZhHans)
+
+	opts := subtitleMatchOptions{
+		Providers:       req.Providers,
+		Langs:           req.Langs,
+		AutoTranslate:   req.AutoTranslate,
+		TranslateMode:   trMode,
+		OverwritePolicy: req.OverwritePolicy,
 	}
-	canAutoTranslate := req.AutoTranslate && cfg.Translator.Enabled
 
 	resp := &SubtitleBatchMatchResponse{
 		Total:   len(itemIDs),
@@ -874,90 +1154,16 @@ func (s *Service) BatchMatchSubtitles(ctx context.Context, req SubtitleBatchMatc
 			})
 			continue
 		}
-		itemTitle := firstNonEmpty(it.Title, it.OriginalTitle)
-		itemNumber := firstNonEmpty(it.Number, it.OriginalNumber)
-
-		searchLangs := slices.Clone(req.Langs)
-		if len(searchLangs) == 0 {
-			searchLangs = slices.Clone(cfg.Subtitle.PreferredLangs)
-		}
-		if canAutoTranslate {
-			searchLangs = ensureFallbackForeignLangs(searchLangs)
-		}
-
-		cands, _, sErr := s.SearchOnlineSubtitles(ctx, itemID, SubtitleSearchQuery{
-			Number:    itemNumber,
-			Title:     firstNonEmpty(it.OriginalTitle, it.Title),
-			Langs:     searchLangs,
-			Providers: req.Providers,
-			Year:      it.Year,
-		})
-		if sErr != nil {
-			resp.Failed++
-			resp.Results = append(resp.Results, SubtitleBatchMatchItemResult{
-				ItemID: itemID,
-				Number: itemNumber,
-				Title:  itemTitle,
-				Status: "failed",
-				Error:  sErr.Error(),
-			})
-			continue
-		}
-		if len(cands) == 0 {
+		res := s.matchSingleMediaSubtitle(ctx, cfg, *it, opts)
+		switch res.Status {
+		case "ok":
+			resp.Succeeded++
+		case "not_found", "skipped":
 			resp.Skipped++
-			resp.Results = append(resp.Results, SubtitleBatchMatchItemResult{
-				ItemID: itemID,
-				Number: itemNumber,
-				Title:  itemTitle,
-				Status: "not_found",
-			})
-			continue
+		default:
+			resp.Failed++
 		}
-
-		chosen, dlTrMode := pickBestSubtitleCandidate(cands, canAutoTranslate, trMode)
-		view, dErr := s.DownloadSubtitle(ctx, itemID, chosen, SubtitleDownloadOptions{
-			OverwritePolicy: req.OverwritePolicy,
-			TranslateMode:   dlTrMode,
-		})
-		if dErr != nil {
-			if errors.Is(dErr, storage.ErrAlreadyExists) {
-				resp.Skipped++
-				resp.Results = append(resp.Results, SubtitleBatchMatchItemResult{
-					ItemID:   itemID,
-					Number:   itemNumber,
-					Title:    itemTitle,
-					Status:   "skipped",
-					Provider: chosen.Provider,
-					Lang:     chosen.Lang,
-					Error:    dErr.Error(),
-				})
-			} else {
-				resp.Failed++
-				resp.Results = append(resp.Results, SubtitleBatchMatchItemResult{
-					ItemID:   itemID,
-					Number:   itemNumber,
-					Title:    itemTitle,
-					Status:   "failed",
-					Provider: chosen.Provider,
-					Lang:     chosen.Lang,
-					Error:    dErr.Error(),
-				})
-			}
-			continue
-		}
-
-		resp.Succeeded++
-		resp.Results = append(resp.Results, SubtitleBatchMatchItemResult{
-			ItemID:     itemID,
-			Number:     itemNumber,
-			Title:      itemTitle,
-			Status:     "ok",
-			FileName:   view.FileName,
-			Provider:   chosen.Provider,
-			Lang:       view.Lang,
-			Translated: view.Translated,
-			StrmSynced: view.StrmSynced,
-		})
+		resp.Results = append(resp.Results, res)
 	}
 
 	return resp, nil

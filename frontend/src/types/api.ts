@@ -1708,7 +1708,8 @@ export type BgTaskKind =
   | 'review_approve'
   | 'media_purge'
   | 'media_rescrape'
-  | 'media_probe';
+  | 'media_probe'
+  | 'subtitle_backfill';
 
 export type BgTaskStatus = 'idle' | 'running' | 'done' | 'cancelled' | 'failed';
 
@@ -2478,6 +2479,17 @@ export interface SubtitleBatchMatchResponse {
   failed: number;
   skipped: number;
   results: SubtitleBatchMatchItemResult[];
+}
+
+export interface SubtitleBackfillAllRequest {
+  category_id?: string;
+  root_id?: number;
+  providers?: string[];
+  langs?: string[];
+  auto_translate?: boolean;
+  translate_mode?: SubtitleTranslateMode;
+  overwrite_policy?: OverwritePolicy | string;
+  sync_strm?: boolean;
 }
 
 export interface BackfillSummary {

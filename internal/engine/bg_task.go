@@ -24,15 +24,16 @@ const (
 
 // Standard background task kinds shared between backend and frontend pages.
 const (
-	BgKindRewash        = "rewash"
-	BgKindStrmSync      = "strm_sync"
-	BgKindDeadlinks     = "deadlinks"
-	BgKindRollback      = "rollback"
-	BgKindInboxOrganize = "inbox_organize"
-	BgKindReviewApprove = "review_approve"
-	BgKindMediaPurge    = "media_purge"
-	BgKindMediaRescrape = "media_rescrape"
-	BgKindMediaProbe    = "media_probe"
+	BgKindRewash           = "rewash"
+	BgKindStrmSync         = "strm_sync"
+	BgKindDeadlinks        = "deadlinks"
+	BgKindRollback         = "rollback"
+	BgKindInboxOrganize    = "inbox_organize"
+	BgKindReviewApprove    = "review_approve"
+	BgKindMediaPurge       = "media_purge"
+	BgKindMediaRescrape    = "media_rescrape"
+	BgKindMediaProbe       = "media_probe"
+	BgKindSubtitleBackfill = "subtitle_backfill"
 )
 
 const maxBgTaskErrors = 50

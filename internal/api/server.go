@@ -816,6 +816,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/subtitles/preview", s.handlePreviewOnlineSubtitle)
 			priv.Post("/subtitles/download-file", s.handleDownloadSubtitleFile)
 			priv.Post("/subtitles/batch-match", s.handleBatchMatchSubtitles)
+			priv.Post("/subtitles/backfill-all/start", s.handleStartSubtitleBackfillAll)
 
 			priv.Get("/media/backfill/summary", s.handleBackfillSummary)
 			priv.Post("/media/backfill/run", s.handleBackfillRun)
