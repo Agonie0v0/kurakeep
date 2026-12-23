@@ -543,11 +543,16 @@ func (c *Cd2Client) Delete(ctx context.Context, ids []string, pacer *Pacer, what
 
 // GetDownloadSource resolves either a local FUSE path (when LocalMountPrefix matches) or CD2 download URL + headers.
 func (c *Cd2Client) GetDownloadSource(ctx context.Context, fileID string, opts DownloadOptions) (*DownloadSource, error) {
+	primary, _, err := c.getDownloadSourcePair(ctx, fileID, opts)
+	return primary, err
+}
+
+func (c *Cd2Client) getDownloadSourcePair(ctx context.Context, fileID string, opts DownloadOptions) (primary *DownloadSource, fallback *DownloadSource, err error) {
 	if err := checkContextCanceled(ctx); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if c == nil || c.conn == nil {
-		return nil, &StopRunError{Message: "CloudDrive2 客户端未初始化"}
+		return nil, nil, &StopRunError{Message: "CloudDrive2 客户端未初始化"}
 	}
 	filePath := cleanCD2Path(fileID)
 	if prefix := strings.TrimSpace(opts.LocalMountPrefix); prefix != "" && filePath != "/" {
@@ -556,42 +561,42 @@ func (c *Cd2Client) GetDownloadSource(ctx context.Context, fileID string, opts D
 		if _, lstatErr := os.Lstat(candidatePath); lstatErr == nil {
 			realPrefix, pErr := filepath.EvalSymlinks(prefix)
 			if pErr != nil {
-				return nil, fmt.Errorf("解析本地挂载根目录失败: %w", pErr)
+				return nil, nil, fmt.Errorf("解析本地挂载根目录失败: %w", pErr)
 			}
 			realPrefix, pErr = filepath.Abs(realPrefix)
 			if pErr != nil {
-				return nil, fmt.Errorf("规范化本地挂载根目录失败: %w", pErr)
+				return nil, nil, fmt.Errorf("规范化本地挂载根目录失败: %w", pErr)
 			}
 			realTarget, tErr := filepath.EvalSymlinks(candidatePath)
 			if tErr != nil {
 				if !errors.Is(tErr, os.ErrNotExist) {
-					return nil, fmt.Errorf("解析本地挂载文件路径失败 (%s): %w", filePath, tErr)
+					return nil, nil, fmt.Errorf("解析本地挂载文件路径失败 (%s): %w", filePath, tErr)
 				}
 			} else {
 				realTarget, tErr = filepath.Abs(realTarget)
 				if tErr != nil {
-					return nil, fmt.Errorf("规范化本地挂载文件路径失败 (%s): %w", filePath, tErr)
+					return nil, nil, fmt.Errorf("规范化本地挂载文件路径失败 (%s): %w", filePath, tErr)
 				}
 				if !isPathStrictlyInside(realPrefix, realTarget) {
-					return nil, fmt.Errorf("拒绝访问本地挂载目录越界路径: %s", filePath)
+					return nil, nil, fmt.Errorf("拒绝访问本地挂载目录越界路径: %s", filePath)
 				}
 				st, statErr := os.Stat(realTarget)
 				if statErr == nil {
 					if st.IsDir() {
-						return nil, fmt.Errorf("目标路径是目录，无法作为文件读取: %s", filePath)
+						return nil, nil, fmt.Errorf("目标路径是目录，无法作为文件读取: %s", filePath)
 					}
 					info, findErr := c.FindFileInfo(ctx, filePath)
 					if findErr != nil {
-						return nil, findErr
+						return nil, nil, findErr
 					}
 					if info == nil || info.IsDir {
-						return nil, fmt.Errorf("CD2 目标路径不是有效文件: %s", filePath)
+						return nil, nil, fmt.Errorf("CD2 目标路径不是有效文件: %s", filePath)
 					}
-					return &DownloadSource{LocalPath: realTarget}, nil
+					return &DownloadSource{LocalPath: realTarget}, nil, nil
 				}
 			}
 		} else if !errors.Is(lstatErr, os.ErrNotExist) {
-			return nil, fmt.Errorf("检查本地挂载文件路径失败 (%s): %w", filePath, lstatErr)
+			return nil, nil, fmt.Errorf("检查本地挂载文件路径失败 (%s): %w", filePath, lstatErr)
 		}
 	}
 
@@ -605,24 +610,33 @@ func (c *Cd2Client) GetDownloadSource(ctx context.Context, fileID string, opts D
 	}
 	var resp downloadUrlPathInfo
 	if err := c.conn.Invoke(callCtx, cd2MethodGetDownloadUrlPath, &req, &resp); err != nil {
-		return nil, wrapCloudOpError("CD2 获取下载直链失败: "+filePath, err)
+		return nil, nil, wrapCloudOpError("CD2 获取下载直链失败: "+filePath, err)
 	}
 
-	headers := make(map[string]string, len(resp.AdditionalHeaders)+2)
+	baseHeaders := make(map[string]string, len(resp.AdditionalHeaders)+2)
 	for k, v := range resp.AdditionalHeaders {
-		headers[k] = v
+		baseHeaders[k] = v
 	}
 	if resp.UserAgent != "" {
-		headers["User-Agent"] = resp.UserAgent
+		baseHeaders["User-Agent"] = resp.UserAgent
 	}
 
-	var resolvedURL string
-	usedCD2Proxy := false
-	switch {
-	case strings.TrimSpace(resp.DirectURL) != "":
-		resolvedURL = strings.TrimSpace(resp.DirectURL)
-	case strings.TrimSpace(resp.DownloadURLPath) != "":
-		dlPath := strings.TrimSpace(resp.DownloadURLPath)
+	cloneHeaders := func() map[string]string {
+		h := make(map[string]string, len(baseHeaders)+1)
+		for k, v := range baseHeaders {
+			h[k] = v
+		}
+		return h
+	}
+
+	buildProxySource := func(rawPath string) *DownloadSource {
+		dlPath := strings.TrimSpace(rawPath)
+		if dlPath == "" {
+			return nil
+		}
+		headers := cloneHeaders()
+		var resolvedURL string
+		usedCD2Proxy := false
 		if strings.HasPrefix(dlPath, "http://") || strings.HasPrefix(dlPath, "https://") {
 			resolvedURL = dlPath
 		} else {
@@ -640,27 +654,41 @@ func (c *Cd2Client) GetDownloadSource(ctx context.Context, fileID string, opts D
 			resolvedURL = base + dlPath
 			usedCD2Proxy = true
 		}
-	default:
-		return nil, fmt.Errorf("CD2 未返回可用下载直链: %s", filePath)
-	}
-
-	if usedCD2Proxy && c.token != "" {
-		hasAuth := false
-		for k := range headers {
-			if strings.EqualFold(k, "authorization") {
-				hasAuth = true
-				break
+		if usedCD2Proxy && c.token != "" {
+			hasAuth := false
+			for k := range headers {
+				if strings.EqualFold(k, "authorization") {
+					hasAuth = true
+					break
+				}
+			}
+			if !hasAuth {
+				headers["Authorization"] = "Bearer " + c.token
 			}
 		}
-		if !hasAuth {
-			headers["Authorization"] = "Bearer " + c.token
+		return &DownloadSource{
+			URL:     resolvedURL,
+			Headers: headers,
 		}
 	}
 
-	return &DownloadSource{
-		URL:     resolvedURL,
-		Headers: headers,
-	}, nil
+	directURL := strings.TrimSpace(resp.DirectURL)
+	proxyPath := strings.TrimSpace(resp.DownloadURLPath)
+	switch {
+	case directURL != "":
+		primary = &DownloadSource{
+			URL:     directURL,
+			Headers: cloneHeaders(),
+		}
+		if proxyPath != "" {
+			fallback = buildProxySource(proxyPath)
+		}
+		return primary, fallback, nil
+	case proxyPath != "":
+		return buildProxySource(proxyPath), nil, nil
+	default:
+		return nil, nil, fmt.Errorf("CD2 未返回可用下载直链: %s", filePath)
+	}
 }
 
 // DownloadBytes fetches file bytes up to maxBytes from local mount or CD2 download URL.
@@ -668,7 +696,7 @@ func (c *Cd2Client) DownloadBytes(ctx context.Context, fileID string, maxBytes i
 	if maxBytes <= 0 {
 		maxBytes = 16 << 20
 	}
-	src, err := c.GetDownloadSource(ctx, fileID, opts)
+	src, fallback, err := c.getDownloadSourcePair(ctx, fileID, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -687,7 +715,15 @@ func (c *Cd2Client) DownloadBytes(ctx context.Context, fileID string, maxBytes i
 		}
 		return data, nil
 	}
-	return fetchBytesWithHeaders(ctx, src.URL, src.Headers, maxBytes)
+	data, err := fetchBytesWithHeaders(ctx, src.URL, src.Headers, maxBytes)
+	if err != nil && fallback != nil && strings.TrimSpace(fallback.URL) != "" && (ctx == nil || ctx.Err() == nil) {
+		fbData, fbErr := fetchBytesWithHeaders(ctx, fallback.URL, fallback.Headers, maxBytes)
+		if fbErr == nil {
+			return fbData, nil
+		}
+		return nil, fmt.Errorf("直链下载失败 (%v); CD2 本地代理回退失败: %w", err, fbErr)
+	}
+	return data, err
 }
 
 // UploadFile creates and uploads a small file under parentDirID via CD2 CreateFile + WriteToFile.

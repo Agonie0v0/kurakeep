@@ -583,20 +583,22 @@ export function BackfillView({
                         <td className="tnum mono">
                           {j.attempts} / {j.max_attempts}
                         </td>
-                        <td className="t-meta" style={{ maxWidth: '16rem' }}>
+                        <td className="t-meta" style={{ maxWidth: '18rem', overflow: 'hidden' }}>
                           {j.error_msg ? (
-                            <span className="u-inline-flex u-items-center u-gap-1">
-                              <AlertTriangle size={12} aria-hidden="true" />
-                              <span className="trunc" title={j.error_msg}>
+                            <div className="u-flex u-items-center u-gap-1 u-min-w-0" style={{ maxWidth: '100%' }}>
+                              <AlertTriangle size={12} className="u-shrink-0 u-danger" aria-hidden="true" />
+                              <span className="trunc u-min-w-0" title={j.error_msg}>
                                 {j.error_msg}
                               </span>
-                            </span>
+                            </div>
                           ) : (
                             '—'
                           )}
                         </td>
-                        <td className="t-meta mono tnum">{formatTimestamp(j.updated_at)}</td>
-                        <td>
+                        <td className="t-meta mono tnum" style={{ whiteSpace: 'nowrap' }}>
+                          {formatTimestamp(j.updated_at)}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
                           <InlineRow gap="1">
                             {parsed ? (
                               <Button
@@ -648,7 +650,7 @@ export function BackfillView({
                                 ))}
                               </InlineRow>
                               {Object.entries(parsed.errors).map(([stepName, msg]) => (
-                                <div key={stepName} className="mono">
+                                <div key={stepName} className="mono u-break-word">
                                   {stepName}: {msg}
                                 </div>
                               ))}

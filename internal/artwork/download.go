@@ -25,9 +25,10 @@ import (
 )
 
 const (
-	maxImageSide   = 12000
-	maxImagePixels = 64_000_000
-	maxRedirects   = 5
+	maxImageSide            = 12000
+	maxImagePixels          = 64_000_000
+	maxRedirects            = 5
+	artworkBrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 var lookupArtworkIP = net.DefaultResolver.LookupIPAddr
@@ -188,7 +189,7 @@ func (d *Downloader) allowed(host, port string) bool {
 
 var blockedPrefixes = func() []netip.Prefix {
 	var out []netip.Prefix
-	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4"} {
+	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "240.0.0.0/4"} {
 		out = append(out, netip.MustParsePrefix(s))
 	}
 	return out
@@ -321,6 +322,31 @@ func (d *Downloader) checkURL(ctx context.Context, u *url.URL) error {
 	return nil
 }
 
+func artworkRefererForURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case strings.Contains(host, "javbus"):
+		return "https://www.javbus.com/"
+	case strings.Contains(host, "jdbstatic"), strings.Contains(host, "javdb"):
+		return "https://javdb.com/"
+	case strings.Contains(host, "dmm.co.jp"), strings.Contains(host, "dmm.com"):
+		return "https://www.dmm.co.jp/"
+	case strings.Contains(host, "mgstage"):
+		return "https://www.mgstage.com/"
+	case strings.Contains(host, "avbase"):
+		return "https://www.avbase.net/"
+	case strings.Contains(host, "fc2.com"):
+		return "https://adult.contents.fc2.com/"
+	case u.Scheme != "" && u.Host != "":
+		return u.Scheme + "://" + u.Host + "/"
+	default:
+		return ""
+	}
+}
+
 func (d *Downloader) get(ctx context.Context, rawURL string, timeout time.Duration) (*http.Response, context.CancelFunc, error) {
 	if d.proxyErr != nil {
 		return nil, nil, d.proxyErr
@@ -339,7 +365,11 @@ func (d *Downloader) get(ctx context.Context, rawURL string, timeout time.Durati
 		cancel()
 		return nil, nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; kurakeep-artwork/1.0)")
+	req.Header.Set("User-Agent", artworkBrowserUserAgent)
+	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+	if ref := artworkRefererForURL(u); ref != "" {
+		req.Header.Set("Referer", ref)
+	}
 	client := http.Client{}
 	if d.Client != nil {
 		client = *d.Client

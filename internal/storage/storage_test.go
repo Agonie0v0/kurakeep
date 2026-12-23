@@ -1751,3 +1751,96 @@ func TestCd2BatchMoveMixedParentsSplitsBySourceParent(t *testing.T) {
 		t.Fatalf("expected 1 MoveFile RPC for same-parent batch, got %+v", sameMoved)
 	}
 }
+
+func TestCd2ClientDownloadBytesDirectURLFallbackToProxy(t *testing.T) {
+	var (
+		mu          sync.Mutex
+		directHits  int
+		directAuth  string
+		proxyHits   int
+		proxyAuth   string
+		proxyCustom string
+		proxyUA     string
+	)
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		directHits++
+		directAuth = r.Header.Get("Authorization")
+		mu.Unlock()
+		http.Error(w, "115 direct link expired", http.StatusForbidden)
+	}))
+	defer directSrv.Close()
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		proxyHits++
+		proxyAuth = r.Header.Get("Authorization")
+		proxyCustom = r.Header.Get("X-Custom")
+		proxyUA = r.Header.Get("User-Agent")
+		mu.Unlock()
+		if r.URL.Path != "/static/http/poster.jpg" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer secret-cd2-tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte("cd2-proxy-fallback-bytes"))
+	}))
+	defer proxySrv.Close()
+
+	srv := &mockCD2Server{
+		expectedAuth: "secret-cd2-tok",
+		downloadInfo: map[string]downloadUrlPathInfo{
+			"/115/Work/poster.jpg": {
+				DirectURL:         directSrv.URL + "/expired-direct/poster.jpg",
+				DownloadURLPath:   "/static/http/poster.jpg",
+				UserAgent:         "KuraKeepTest/2.0",
+				AdditionalHeaders: map[string]string{"X-Custom": "yes"},
+			},
+		},
+	}
+	addr := startMockCD2Server(t, srv)
+	client, err := NewCd2Client(addr, "secret-cd2-tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer client.Close()
+
+	ctx := t.Context()
+	opts := DownloadOptions{Cd2HttpBaseURL: proxySrv.URL}
+
+	// GetDownloadSource must preserve existing behavior: return DirectURL without leaking CD2 Authorization.
+	src, err := client.GetDownloadSource(ctx, "/115/Work/poster.jpg", opts)
+	if err != nil {
+		t.Fatalf("GetDownloadSource error = %v", err)
+	}
+	if src.URL != directSrv.URL+"/expired-direct/poster.jpg" {
+		t.Fatalf("GetDownloadSource URL = %q, want direct URL", src.URL)
+	}
+	if src.Headers["Authorization"] != "" {
+		t.Fatalf("GetDownloadSource leaked Authorization header onto DirectURL: %q", src.Headers["Authorization"])
+	}
+
+	// DownloadBytes must try DirectURL first (403) and automatically fall back to CD2 HTTP proxy with Authorization.
+	data, err := client.DownloadBytes(ctx, "/115/Work/poster.jpg", 1024, opts)
+	if err != nil {
+		t.Fatalf("DownloadBytes error = %v", err)
+	}
+	if string(data) != "cd2-proxy-fallback-bytes" {
+		t.Fatalf("DownloadBytes = %q, want cd2-proxy-fallback-bytes", string(data))
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if directHits != 1 || proxyHits != 1 {
+		t.Fatalf("hits mismatch: direct=%d proxy=%d, want 1 and 1", directHits, proxyHits)
+	}
+	if directAuth != "" {
+		t.Fatalf("direct request should not include CD2 Authorization, got %q", directAuth)
+	}
+	if proxyAuth != "Bearer secret-cd2-tok" || proxyCustom != "yes" || proxyUA != "KuraKeepTest/2.0" {
+		t.Fatalf("proxy headers mismatch: auth=%q custom=%q ua=%q", proxyAuth, proxyCustom, proxyUA)
+	}
+}

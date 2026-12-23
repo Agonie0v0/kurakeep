@@ -508,6 +508,37 @@ func (s *Service) fetchRemoteArtworkImages(ctx context.Context, cfg config.AppCo
 	if mv == nil || fetcher == nil {
 		return nil, nil, "", "", nil
 	}
+
+	var (
+		fallbackInit bool
+		fallbackEng  *scraper.Engine
+		fallbackErr  error
+	)
+	downloadOne := func(u string) (image.Image, error) {
+		img, _, err := fetcher.DownloadImage(ctx, u)
+		if err == nil {
+			return img, nil
+		}
+		if ctx.Err() == nil && !s.customImages && strings.TrimSpace(cfg.Scraper.ProxyURL) == "" && s.opts.ScraperFactory != nil {
+			if !fallbackInit {
+				fallbackInit = true
+				fallbackEng, fallbackErr = s.opts.ScraperFactory(cfg)
+			}
+			if fallbackErr == nil && fallbackEng != nil {
+				raw, _, ferr := fallbackEng.FetchImage(ctx, u)
+				if ferr == nil {
+					decoded, derr := artwork.DecodeImage(raw)
+					if derr == nil {
+						return decoded, nil
+					}
+					return nil, fmt.Errorf("%v (fallback decode: %v)", err, derr)
+				}
+				return nil, fmt.Errorf("%v (fallback: %v)", err, ferr)
+			}
+		}
+		return nil, err
+	}
+
 	var posterCands []string
 	if preferHD {
 		posterCands = uniqueStrings([]string{mv.HDPosterURL, mv.PosterURL, mv.BigCoverURL, mv.CoverURL, mv.BigThumbURL, mv.ThumbURL})
@@ -515,7 +546,7 @@ func (s *Service) fetchRemoteArtworkImages(ctx context.Context, cfg config.AppCo
 		posterCands = uniqueStrings([]string{mv.PosterURL, mv.HDPosterURL, mv.CoverURL, mv.BigCoverURL, mv.ThumbURL, mv.BigThumbURL})
 	}
 	for _, u := range posterCands {
-		img, _, err := fetcher.DownloadImage(ctx, u)
+		img, err := downloadOne(u)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("download poster %s: %v", u, err))
 			continue
@@ -531,7 +562,7 @@ func (s *Service) fetchRemoteArtworkImages(ctx context.Context, cfg config.AppCo
 			fanartURL = u
 			break
 		}
-		img, _, err := fetcher.DownloadImage(ctx, u)
+		img, err := downloadOne(u)
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("download fanart %s: %v", u, err))
 			continue

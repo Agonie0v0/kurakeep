@@ -1,13 +1,11 @@
 package library
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"slices"
 	"strings"
 
@@ -333,11 +331,13 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 	opts := artworkOptsForItem(art, ic.item)
 
 	var (
-		posterImg  image.Image
-		fanartImg  image.Image
-		posterURL  string
-		fanartURL  string
-		imgFetched bool
+		posterImg        image.Image
+		fanartImg        image.Image
+		posterURL        string
+		fanartURL        string
+		imgWarnings      []string
+		localFallbackErr error
+		imgFetched       bool
 	)
 	ensureImages := func() {
 		if imgFetched {
@@ -345,26 +345,49 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		}
 		imgFetched = true
 		if canScrape || strings.TrimSpace(mv.PosterURL) != "" || strings.TrimSpace(mv.CoverURL) != "" || strings.TrimSpace(mv.ThumbURL) != "" {
-			posterImg, fanartImg, posterURL, fanartURL, _ = s.fetchRemoteArtworkImages(ctx, ic.cfg, mv, art.PreferHDPoster)
+			posterImg, fanartImg, posterURL, fanartURL, imgWarnings = s.fetchRemoteArtworkImages(ctx, ic.cfg, mv, art.PreferHDPoster)
 		}
 		// Fallback to existing local/cached poster or fanart so clean-pipeline items (or items
 		// that already have poster/fanart on disk) can derive missing thumb/poster/fanart offline.
+		recordLocalErr := func(kind string, err error) {
+			if err == nil {
+				return
+			}
+			if localFallbackErr == nil || errors.Is(localFallbackErr, ErrNotFound) || !errors.Is(err, ErrNotFound) {
+				localFallbackErr = fmt.Errorf("local %s: %w", kind, err)
+			}
+		}
 		if posterImg == nil {
-			if b, _, gerr := s.GetArtworkBytes(ctx, ic.item.ID, "poster"); gerr == nil && len(b) > 0 {
-				if decoded, _, derr := image.Decode(bytes.NewReader(b)); derr == nil {
+			b, _, gerr := s.GetArtworkBytes(ctx, ic.item.ID, "poster")
+			if gerr != nil {
+				recordLocalErr("poster", gerr)
+			} else if len(b) > 0 {
+				if decoded, derr := artwork.DecodeImage(b); derr == nil {
 					posterImg = decoded
+				} else {
+					recordLocalErr("poster", derr)
 				}
 			}
 		}
 		if fanartImg == nil {
 			for _, fallbackKind := range []string{"fanart", "thumb"} {
-				if b, _, gerr := s.GetArtworkBytes(ctx, ic.item.ID, fallbackKind); gerr == nil && len(b) > 0 {
-					if decoded, _, derr := image.Decode(bytes.NewReader(b)); derr == nil {
+				b, _, gerr := s.GetArtworkBytes(ctx, ic.item.ID, fallbackKind)
+				if gerr != nil {
+					recordLocalErr(fallbackKind, gerr)
+					continue
+				}
+				if len(b) > 0 {
+					if decoded, derr := artwork.DecodeImage(b); derr == nil {
 						fanartImg = decoded
 						break
+					} else {
+						recordLocalErr(fallbackKind, derr)
 					}
 				}
 			}
+		}
+		if posterImg != nil || fanartImg != nil {
+			localFallbackErr = nil
 		}
 	}
 
@@ -402,11 +425,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		case "poster":
 			ensureImages()
 			if posterImg == nil && fanartImg == nil {
-				if !canScrape {
-					stepErr = fmt.Errorf("非刮削分类且本地尚无可用封面图，请先抽帧或上传封面")
-				} else {
-					stepErr = fmt.Errorf("no poster image URL or download failed")
-				}
+				stepErr = formatArtworkMissingErr("poster", canScrape, imgWarnings, localFallbackErr)
 			} else {
 				rendered, rerr := artwork.RenderArtwork(posterImg, fanartImg, opts)
 				if rerr != nil {
@@ -426,11 +445,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		case "thumb":
 			ensureImages()
 			if posterImg == nil && fanartImg == nil {
-				if !canScrape {
-					stepErr = fmt.Errorf("非刮削分类且本地尚无可用封面图，请先抽帧或上传封面")
-				} else {
-					stepErr = fmt.Errorf("no thumb image URL or download failed")
-				}
+				stepErr = formatArtworkMissingErr("thumb", canScrape, imgWarnings, localFallbackErr)
 			} else {
 				rendered, rerr := artwork.RenderArtwork(posterImg, fanartImg, opts)
 				if rerr != nil {
@@ -449,11 +464,7 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		case "fanart":
 			ensureImages()
 			if posterImg == nil && fanartImg == nil {
-				if !canScrape {
-					stepErr = fmt.Errorf("非刮削分类且本地尚无可用封面图，请先抽帧或上传封面")
-				} else {
-					stepErr = fmt.Errorf("no fanart image URL or download failed")
-				}
+				stepErr = formatArtworkMissingErr("fanart", canScrape, imgWarnings, localFallbackErr)
 			} else {
 				rendered, rerr := artwork.RenderArtwork(posterImg, fanartImg, opts)
 				if rerr != nil {
@@ -629,6 +640,68 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 		}
 	}
 	s.persistJobState(ctx, job.ID, status, lastStep, strings.Join(failedSteps, ","), strings.Join(errMsgs, "; "), tracesRaw, state)
+}
+
+func formatArtworkMissingErr(kind string, canScrape bool, remoteWarnings []string, localErr error) error {
+	const maxErrRunes = 240
+	hasLocalCause := localErr != nil && !errors.Is(localErr, ErrNotFound)
+	if !canScrape {
+		base := "非刮削分类且本地尚无可用封面图，请先抽帧或上传封面"
+		if hasLocalCause {
+			return fmt.Errorf("%s", truncateRunes(base+" ("+strings.TrimSpace(localErr.Error())+")", maxErrRunes))
+		}
+		return fmt.Errorf("%s", base)
+	}
+
+	prefix := fmt.Sprintf("no %s image URL or download failed", kind)
+	reasons := make([]string, 0, 2)
+	seen := make(map[string]bool, 2)
+	addReason := func(raw string) {
+		if len(reasons) >= 2 {
+			return
+		}
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			return
+		}
+		dedup := s
+		for _, p := range []string{"download poster ", "download fanart "} {
+			if strings.HasPrefix(dedup, p) {
+				dedup = strings.TrimSpace(strings.TrimPrefix(dedup, p))
+				break
+			}
+		}
+		key := strings.ToLower(dedup)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		reasons = append(reasons, s)
+	}
+	for _, w := range remoteWarnings {
+		addReason(w)
+	}
+	if hasLocalCause {
+		addReason(localErr.Error())
+	}
+	if len(reasons) == 0 {
+		return fmt.Errorf("%s", prefix)
+	}
+	return fmt.Errorf("%s", truncateRunes(prefix+": "+strings.Join(reasons, "; "), maxErrRunes))
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes <= 3 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-3]) + "..."
 }
 
 func (s *Service) persistJobState(ctx context.Context, jobID int64, status, step, failedStep, errMsg, tracesJSON string, state *jobStepState) {

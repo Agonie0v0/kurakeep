@@ -282,12 +282,16 @@ func TestDownloadTrailer(t *testing.T) {
 }
 
 func TestBlockedIP(t *testing.T) {
-	for _, s := range []string{"127.0.0.1", "10.0.0.1", "172.16.5.5", "192.168.0.1", "169.254.1.1", "0.0.0.0", "::", "::1", "fe80::1", "fc00::1", "224.0.0.1", "ff02::1", "100.64.0.1"} {
+	for _, s := range []string{
+		"127.0.0.1", "10.0.0.1", "10.0.0.5", "172.16.5.5", "192.168.0.1", "192.168.1.1",
+		"169.254.1.1", "169.254.169.254", "0.0.0.0", "::", "::1", "fe80::1", "fc00::1",
+		"224.0.0.1", "ff02::1", "100.64.0.1", "192.0.0.1", "240.0.0.1",
+	} {
 		if !blockedIP(mustIP(s)) {
 			t.Errorf("%s should be blocked", s)
 		}
 	}
-	for _, s := range []string{"8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"} {
+	for _, s := range []string{"8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "198.18.0.12", "198.19.255.254"} {
 		if blockedIP(mustIP(s)) {
 			t.Errorf("%s should be allowed", s)
 		}
@@ -296,11 +300,74 @@ func TestBlockedIP(t *testing.T) {
 	_ = image.Pt
 }
 
+func TestArtworkRefererForURL(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"https://www.javbus.com/pics/cover/abc_b.jpg", "https://www.javbus.com/"},
+		{"https://img.javbus.org/cover/1.jpg", "https://www.javbus.com/"},
+		{"https://c0.jdbstatic.com/covers/ab/abc.jpg", "https://javdb.com/"},
+		{"https://javdb.com/assets/poster.jpg", "https://javdb.com/"},
+		{"https://pics.dmm.co.jp/mono/movie/adult/abc/abcpl.jpg", "https://www.dmm.co.jp/"},
+		{"https://pics.dmm.com/mono/movie/abc.jpg", "https://www.dmm.co.jp/"},
+		{"https://image.mgstage.com/images/test/abc.jpg", "https://www.mgstage.com/"},
+		{"https://img.avbase.net/cover/abc.jpg", "https://www.avbase.net/"},
+		{"https://storage.contents.fc2.com/file/abc.jpg", "https://adult.contents.fc2.com/"},
+		{"https://cdn.example.com/posters/1.jpg", "https://cdn.example.com/"},
+		{"http://img.example.org:8080/a.jpg", "http://img.example.org:8080/"},
+	}
+	for _, tc := range cases {
+		u, err := url.Parse(tc.raw)
+		if err != nil {
+			t.Fatalf("parse %q: %v", tc.raw, err)
+		}
+		if got := artworkRefererForURL(u); got != tc.want {
+			t.Errorf("artworkRefererForURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+	if got := artworkRefererForURL(nil); got != "" {
+		t.Errorf("artworkRefererForURL(nil) = %q, want empty", got)
+	}
+}
+
+func TestDownloadImageRequestHeaders(t *testing.T) {
+	data := pngBytes(t, 40, 40)
+	var gotUA, gotAccept, gotReferer string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUA = r.Header.Get("User-Agent")
+		gotAccept = r.Header.Get("Accept")
+		gotReferer = r.Header.Get("Referer")
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+
+	if _, _, err := testDownloader(srv).DownloadImage(context.Background(), srv.URL+"/cover.png"); err != nil {
+		t.Fatalf("DownloadImage failed: %v", err)
+	}
+	if gotUA != artworkBrowserUserAgent {
+		t.Errorf("User-Agent = %q, want %q", gotUA, artworkBrowserUserAgent)
+	}
+	wantAccept := "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+	if gotAccept != wantAccept {
+		t.Errorf("Accept = %q, want %q", gotAccept, wantAccept)
+	}
+	wantReferer := srv.URL + "/"
+	if gotReferer != wantReferer {
+		t.Errorf("Referer = %q, want %q", gotReferer, wantReferer)
+	}
+}
+
 func TestNewDownloaderWithProxyAndSSRF(t *testing.T) {
 	imgBytes := pngBytes(t, 40, 40)
 	var sawProxyHit atomic.Int32
+	var lastUA, lastAccept, lastReferer string
 	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sawProxyHit.Add(1)
+		lastUA = r.Header.Get("User-Agent")
+		lastAccept = r.Header.Get("Accept")
+		lastReferer = r.Header.Get("Referer")
 		if strings.Contains(r.URL.Path, "redirect-private") {
 			http.Redirect(w, r, "http://10.0.0.1/secret.png", http.StatusFound)
 			return
@@ -316,6 +383,8 @@ func TestNewDownloaderWithProxyAndSSRF(t *testing.T) {
 		switch host {
 		case "cdn.public.example":
 			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+		case "c0.jdbstatic.com":
+			return []net.IPAddr{{IP: net.ParseIP("198.18.0.12")}}, nil
 		case "rebind.public.example":
 			return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
 		default:
@@ -329,11 +398,34 @@ func TestNewDownloaderWithProxyAndSSRF(t *testing.T) {
 		t.Fatalf("proxied public download failed: err=%v hits=%d", err, sawProxyHit.Load())
 	}
 
+	// Fake-IP (198.18.0.0/15) 经代理下载不应被 SSRF 误拦，且携带浏览器 UA 与站点 Referer
+	img, raw, err = dl.DownloadImage(context.Background(), "http://c0.jdbstatic.com/covers/ab/abc.png")
+	if err != nil || img == nil || len(raw) == 0 || sawProxyHit.Load() != 2 {
+		t.Fatalf("proxied fake-ip download failed: err=%v hits=%d", err, sawProxyHit.Load())
+	}
+	if lastUA != artworkBrowserUserAgent {
+		t.Errorf("proxied User-Agent = %q, want %q", lastUA, artworkBrowserUserAgent)
+	}
+	if lastAccept != "image/avif,image/webp,image/apng,image/*,*/*;q=0.8" {
+		t.Errorf("proxied Accept = %q", lastAccept)
+	}
+	if lastReferer != "https://javdb.com/" {
+		t.Errorf("proxied Referer = %q, want %q", lastReferer, "https://javdb.com/")
+	}
+
 	for _, bad := range []string{
 		"http://127.0.0.1/a.png",
 		"http://localhost/a.png",
 		"http://svc.internal/a.png",
 		"http://10.0.0.5/a.png",
+		"http://192.168.1.1/a.png",
+		"http://172.16.5.5/a.png",
+		"http://169.254.169.254/latest",
+		"http://100.64.0.1/a.png",
+		"http://0.0.0.0/a.png",
+		"http://[::1]/a.png",
+		"http://[fe80::1]/a.png",
+		"http://[fc00::1]/a.png",
 		"http://rebind.public.example/a.png",
 		"http://cdn.public.example/redirect-private",
 	} {
