@@ -7,6 +7,10 @@
   min-width: 0;
 }
 
+.sub-page.is-dirty {
+  padding-bottom: 4.75rem;
+}
+
 /* ---- 搜索表单区域 ---- */
 .sub-search-form {
   display: grid;

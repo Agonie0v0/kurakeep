@@ -1973,3 +1973,57 @@ func TestSubtitleConfigExtendedFieldsAndSecretsLifecycle(t *testing.T) {
 		t.Fatalf("nil OnlineProviders did not fall back to defaults: got %v", nilProv.Subtitle.OnlineProviders)
 	}
 }
+
+func TestSubtitleSkipHardcodedSubDefaultAndPatch(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Subtitle.SkipHardcodedSub {
+		t.Fatal("expected DefaultSubtitleConfig().SkipHardcodedSub to be false")
+	}
+	pub := cfg.ToPublic()
+	if pub.Subtitle.SkipHardcodedSub {
+		t.Fatal("expected PublicSubtitleConfig.SkipHardcodedSub default false")
+	}
+	rawPub, err := json.Marshal(pub.Subtitle)
+	if err != nil {
+		t.Fatalf("marshal PublicSubtitleConfig: %v", err)
+	}
+	if !strings.Contains(string(rawPub), `"skip_hardcoded_sub":false`) {
+		t.Fatalf("expected skip_hardcoded_sub:false in public JSON: %s", rawPub)
+	}
+
+	// Patch to true via JSON.
+	var pTrue AppConfigPatch
+	if err := json.Unmarshal([]byte(`{"subtitle":{"skip_hardcoded_sub":true}}`), &pTrue); err != nil {
+		t.Fatalf("unmarshal patch true: %v", err)
+	}
+	cfg.ApplyUpdate(pTrue)
+	if !cfg.Subtitle.SkipHardcodedSub || !cfg.ToPublic().Subtitle.SkipHardcodedSub || !cfg.Clone().Subtitle.SkipHardcodedSub {
+		t.Fatalf("expected SkipHardcodedSub=true across config/public/clone: %+v", cfg.Subtitle)
+	}
+
+	// Partial patch omitting skip_hardcoded_sub must preserve true.
+	autoBackfill := true
+	cfg.ApplyUpdate(AppConfigPatch{
+		Subtitle: &SubtitleConfigPatch{AutoBackfill: &autoBackfill},
+	})
+	if !cfg.Subtitle.SkipHardcodedSub || !cfg.Subtitle.AutoBackfill {
+		t.Fatalf("partial subtitle patch altered SkipHardcodedSub: %+v", cfg.Subtitle)
+	}
+
+	// Export + Import round-trip preserves SkipHardcodedSub=true.
+	imported := DefaultConfig()
+	imported.ImportFromConfig(cfg.SanitizeForExport(false))
+	if !imported.Subtitle.SkipHardcodedSub {
+		t.Fatalf("ImportFromConfig dropped SkipHardcodedSub: %+v", imported.Subtitle)
+	}
+
+	// Patch back to false via JSON.
+	var pFalse AppConfigPatch
+	if err := json.Unmarshal([]byte(`{"subtitle":{"skip_hardcoded_sub":false}}`), &pFalse); err != nil {
+		t.Fatalf("unmarshal patch false: %v", err)
+	}
+	cfg.ApplyUpdate(pFalse)
+	if cfg.Subtitle.SkipHardcodedSub || cfg.ToPublic().Subtitle.SkipHardcodedSub {
+		t.Fatalf("expected SkipHardcodedSub=false after patch: %+v", cfg.Subtitle)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -907,122 +908,143 @@ func (e *Engine) executeScrapeAssetDelivery(
 	// 1. Optional online subtitle download (before artwork watermark so SUB badge reflects downloaded subtitle).
 	hasSub := st.HasLocalSub || st.Parsed.HasChineseSub
 	if onlineSubEnabled && !st.HasLocalSub && !st.CompletedSteps["subtitle"] && (st.Number != "" || st.Movie != nil) {
-		reg := e.buildSubtitleRegistry(cfg)
-		qTitle := ""
-		if st.Movie != nil {
-			qTitle = firstNonEmpty(st.Movie.Title, st.Movie.OriginalTitle)
-		}
-		searchLangs := slices.Clone(cfg.Subtitle.PreferredLangs)
-		canAutoTranslate := cfg.Subtitle.AutoTranslate && cfg.Translator.Enabled
-		if canAutoTranslate {
-			hasJa, hasEn := false, false
-			for _, l := range searchLangs {
-				low := strings.ToLower(strings.TrimSpace(l))
-				if low == "ja" || low == "jp" {
-					hasJa = true
+		if cfg.Subtitle.SkipHardcodedSub && st.Parsed.HasChineseSub {
+			e.logf("INFO", "subtitle", runID, "%s: 已开启跳过硬字幕开关且文件含中字标识，跳过在线字幕搜索", st.RelDir)
+			st.CompletedSteps["subtitle"] = true
+		} else {
+			reg := e.buildSubtitleRegistry(cfg)
+			qTitle := ""
+			if st.Movie != nil {
+				qTitle = firstNonEmpty(st.Movie.Title, st.Movie.OriginalTitle)
+			}
+			searchLangs := slices.Clone(cfg.Subtitle.PreferredLangs)
+			canAutoTranslate := cfg.Subtitle.AutoTranslate && cfg.Translator.Enabled
+			if canAutoTranslate {
+				hasJa, hasEn := false, false
+				for _, l := range searchLangs {
+					low := strings.ToLower(strings.TrimSpace(l))
+					if low == "ja" || low == "jp" {
+						hasJa = true
+					}
+					if low == "en" {
+						hasEn = true
+					}
 				}
-				if low == "en" {
-					hasEn = true
+				if !hasJa {
+					searchLangs = append(searchLangs, "ja")
 				}
-			}
-			if !hasJa {
-				searchLangs = append(searchLangs, "ja")
-			}
-			if !hasEn {
-				searchLangs = append(searchLangs, "en")
-			}
-		}
-		res, _ := reg.SearchAll(ctx, subtitle.Query{
-			Number: st.Number,
-			Title:  qTitle,
-			Langs:  searchLangs,
-			Part:   st.Parsed.Part,
-		})
-		if len(res) > 0 {
-			chosen := res[0]
-			for _, cand := range res {
-				if norm, _ := subtitle.NormalizeLang(cand.Lang); strings.HasPrefix(strings.ToLower(norm), "zh") {
-					chosen = cand
-					break
+				if !hasEn {
+					searchLangs = append(searchLangs, "en")
 				}
 			}
-			rawSub, subName, fErr := reg.FetchWithHint(ctx, chosen.Provider, chosen, subtitle.ExtractHint{
+			res, _ := reg.SearchAll(ctx, subtitle.Query{
 				Number: st.Number,
+				Title:  qTitle,
+				Langs:  searchLangs,
 				Part:   st.Parsed.Part,
-				Langs:  cfg.Subtitle.PreferredLangs,
 			})
-			if fErr != nil {
-				recordFailure("subtitle", fErr)
-			} else {
-				utf8Sub, _, cErr := subtitle.ConvertToUTF8(rawSub)
-				if cErr == nil && len(utf8Sub) > 0 {
-					rawSub = utf8Sub
-				}
-				ext := filepathExtLower(subName)
-				switch ext {
-				case ".srt", ".ass", ".ssa", ".vtt":
-				default:
-					ext = ".srt"
-				}
-				stem := strings.TrimSuffix(st.PrimaryVideoName, filepathExtLower(st.PrimaryVideoName))
-				if stem == "" {
-					stem = firstNonEmpty(st.Number, "movie")
-				}
-				normLang, _ := subtitle.NormalizeLang(chosen.Lang)
-				if normLang == "" {
-					normLang = subtitle.ParseSubtitleFile(firstNonEmpty(subName, chosen.Filename)).Lang
-				}
-				isZh := false
-				for _, part := range strings.Split(strings.ToLower(normLang), "+") {
-					if p := strings.TrimSpace(part); p == "zh" || strings.HasPrefix(p, "zh-") || strings.HasPrefix(p, "zh_") {
-						isZh = true
+			if len(res) > 0 {
+				var chosen subtitle.Result
+				foundZh := false
+				for _, cand := range res {
+					if isChineseSubtitleCandidate(cand) {
+						chosen = cand
+						foundZh = true
 						break
 					}
 				}
-				if !isZh && canAutoTranslate {
-					trMode := strings.TrimSpace(cfg.Subtitle.TranslateMode)
-					if trMode == "" {
-						trMode = subtitle.TranslateModeZhHans
+				if !foundZh {
+					if canAutoTranslate {
+						chosen = res[0]
+					} else {
+						e.logf("INFO", "subtitle", runID, "%s: 未检索到中文字幕且未开启自动机翻，跳过外语字幕", st.RelDir)
+						st.CompletedSteps["subtitle"] = true
 					}
-					if tr := library.BuildSubtitleTranslator(cfg, trMode); tr != nil {
-						trBytes, trLang, trErr := subtitle.TranslateSubtitle(ctx, rawSub, tr, subtitle.TranslateOptions{Mode: trMode})
-						if trErr != nil {
-							e.logf("WARN", "subtitle", runID, "%s: 自动翻译在线字幕失败，回退原字幕: %v", st.RelDir, trErr)
-						} else if len(trBytes) > 0 {
-							rawSub = trBytes
-							if trLang != "" {
-								normLang = trLang
+				}
+				if foundZh || canAutoTranslate {
+					rawSub, subName, fErr := reg.FetchWithHint(ctx, chosen.Provider, chosen, subtitle.ExtractHint{
+						Number: st.Number,
+						Part:   st.Parsed.Part,
+						Langs:  cfg.Subtitle.PreferredLangs,
+					})
+					if fErr != nil {
+						recordFailure("subtitle", fErr)
+					} else {
+						utf8Sub, _, cErr := subtitle.ConvertToUTF8(rawSub)
+						if cErr == nil && len(utf8Sub) > 0 {
+							rawSub = utf8Sub
+						}
+						ext := filepathExtLower(firstNonEmpty(subName, chosen.Filename))
+						switch ext {
+						case ".srt", ".ass", ".ssa", ".vtt":
+						default:
+							ext = ".srt"
+						}
+						stem := strings.TrimSuffix(st.PrimaryVideoName, filepathExtLower(st.PrimaryVideoName))
+						if stem == "" {
+							stem = firstNonEmpty(st.Number, "movie")
+						}
+						normLang, _ := subtitle.NormalizeLang(chosen.Lang)
+						if normLang == "" && subName != "" {
+							normLang = subtitle.ParseSubtitleFile(subName).Lang
+						}
+						if normLang == "" && chosen.Filename != "" {
+							normLang = subtitle.ParseSubtitleFile(chosen.Filename).Lang
+						}
+						isZh := isChineseSubtitleLangCode(normLang)
+						if !isZh && canAutoTranslate {
+							trMode := strings.TrimSpace(cfg.Subtitle.TranslateMode)
+							if trMode == "" {
+								trMode = subtitle.TranslateModeZhHans
 							}
-							isZh = true
+							if tr := library.BuildSubtitleTranslator(cfg, trMode); tr != nil {
+								trBytes, trLang, trErr := subtitle.TranslateSubtitle(ctx, rawSub, tr, subtitle.TranslateOptions{Mode: trMode})
+								if trErr != nil {
+									e.logf("WARN", "subtitle", runID, "%s: 自动翻译在线字幕失败，回退原字幕: %v", st.RelDir, trErr)
+								} else if len(trBytes) > 0 {
+									rawSub = trBytes
+									if trLang != "" {
+										normLang = trLang
+									}
+									isZh = true
+								}
+							}
+						}
+						langSuffix := ""
+						if normLang != "" {
+							langSuffix = "." + normLang
+						}
+						if isZh {
+							hasSub = true
+						}
+						targetSubName := stem + langSuffix + ext
+						if d, ok, fErr := deliverFile("subtitle", targetSubName, rawSub); fErr != nil {
+							fatalErr = fErr
+						} else if ok {
+							st.CompletedSteps["subtitle"] = true
+							if len(d) > 0 && cfg.Strm.Enabled && cfg.Strm.SyncSubtitles && mode == config.ArtworkModeCloud {
+								for _, item := range e.mirrorCloudSubtitleToLocalStrm(ctx, cfg, runID, st, client, targetSubName, rawSub, overwrite) {
+									if !slices.Contains(d, item) {
+										d = append(d, item)
+									}
+								}
+							}
+							if len(d) > 0 {
+								syncedArts = append(syncedArts, ingestedArtifactRecord{
+									Kind:      "subtitle",
+									AssetKey:  path.Base(targetSubName),
+									RelPath:   targetSubName,
+									Provider:  chosen.Provider,
+									Delivered: d,
+									Data:      rawSub,
+								})
+							}
 						}
 					}
 				}
-				langSuffix := ""
-				if normLang != "" {
-					langSuffix = "." + normLang
-				}
-				if isZh {
-					hasSub = true
-				}
-				targetSubName := stem + langSuffix + ext
-				if d, ok, fErr := deliverFile("subtitle", targetSubName, rawSub); fErr != nil {
-					fatalErr = fErr
-				} else if ok {
-					st.CompletedSteps["subtitle"] = true
-					if len(d) > 0 {
-						syncedArts = append(syncedArts, ingestedArtifactRecord{
-							Kind:      "subtitle",
-							AssetKey:  path.Base(targetSubName),
-							RelPath:   targetSubName,
-							Provider:  chosen.Provider,
-							Delivered: d,
-							Data:      rawSub,
-						})
-					}
-				}
+			} else {
+				st.CompletedSteps["subtitle"] = true
 			}
-		} else {
-			st.CompletedSteps["subtitle"] = true
 		}
 	}
 
@@ -1276,6 +1298,99 @@ func (e *Engine) executeScrapeAssetDelivery(
 		}
 	}
 	return fatalErr
+}
+
+func isChineseSubtitleLangCode(lang string) bool {
+	for _, part := range strings.Split(strings.ToLower(lang), "+") {
+		if p := strings.TrimSpace(part); p == "zh" || strings.HasPrefix(p, "zh-") || strings.HasPrefix(p, "zh_") {
+			return true
+		}
+	}
+	return false
+}
+
+func isChineseSubtitleCandidate(cand subtitle.Result) bool {
+	norm, _ := subtitle.NormalizeLang(cand.Lang)
+	if norm == "" {
+		if strings.TrimSpace(cand.Lang) == "" {
+			norm = subtitle.ParseSubtitleFile(cand.Filename).Lang
+		} else {
+			norm = strings.TrimSpace(cand.Lang)
+		}
+	}
+	return isChineseSubtitleLangCode(norm)
+}
+
+func sameLocalFSPath(a, b string) bool {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if ta == "" || tb == "" {
+		return false
+	}
+	aa, errA := filepath.Abs(ta)
+	ab, errB := filepath.Abs(tb)
+	if errA != nil || errB != nil {
+		aa = filepath.Clean(ta)
+		ab = filepath.Clean(tb)
+	} else {
+		aa = filepath.Clean(aa)
+		ab = filepath.Clean(ab)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(aa, ab)
+	}
+	return aa == ab
+}
+
+func (e *Engine) mirrorCloudSubtitleToLocalStrm(
+	ctx context.Context,
+	cfg config.AppConfig,
+	runID int64,
+	st *scrapeJobState,
+	client storage.Client,
+	targetSubName string,
+	rawSub []byte,
+	overwrite string,
+) []string {
+	if e == nil || e.coverSvc == nil || st == nil || len(rawSub) == 0 {
+		return nil
+	}
+	strmRoot := strings.TrimSpace(cfg.EffectiveStrmOutputRoot())
+	strmRelDir := resolveEngineLocalStrmRelDir(cfg, st.CategoryID, st.TargetDir, st.RelDir)
+	if strmRoot == "" || strings.TrimSpace(strmRelDir) == "" {
+		return nil
+	}
+	destDir, err := cover.ResolveLocalStrmDir(strmRoot, strmRelDir)
+	if err != nil {
+		e.logf("WARN", "subtitle", runID, "%s: 本地 STRM 字幕目录解析失败，跳过镜像同步: %v", st.RelDir, err)
+		return nil
+	}
+	if res, ok := client.(storage.OSPathResolver); ok && res != nil {
+		var localTargetDir string
+		if strings.TrimSpace(st.TargetDirID) != "" {
+			if p, okPath := res.ResolveOSPath(st.TargetDirID); okPath {
+				localTargetDir = p
+			}
+		}
+		if localTargetDir == "" && strings.TrimSpace(st.TargetDir) != "" {
+			if p, okPath := res.ResolveOSPath(st.TargetDir); okPath {
+				localTargetDir = p
+			} else {
+				localTargetDir = filepath.FromSlash(st.TargetDir)
+			}
+		}
+		if sameLocalFSPath(destDir, localTargetDir) {
+			return nil
+		}
+	}
+	delivered, warns, _ := e.coverSvc.DeliverArtifact(ctx, strmRoot, "", config.ArtworkModeLocalStrm, strmRelDir, "", targetSubName, rawSub, overwrite, nil, nil)
+	for _, w := range warns {
+		e.logf("WARN", "subtitle", runID, "%s: 镜像同步字幕到本地 STRM 失败: %s", st.RelDir, w)
+	}
+	if len(delivered) > 0 {
+		e.logf("INFO", "subtitle", runID, "%s: 已镜像同步字幕到本地 STRM 目录 (%s)", st.RelDir, filepath.ToSlash(filepath.Join(destDir, targetSubName)))
+	}
+	return delivered
 }
 
 type ingestedArtifactRecord struct {

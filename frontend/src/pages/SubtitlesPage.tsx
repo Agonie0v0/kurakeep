@@ -25,6 +25,8 @@ import {
   Languages,
   Loader2,
   RefreshCw,
+  RotateCcw,
+  Save,
   Search,
   Settings2,
   Sparkles,
@@ -40,6 +42,7 @@ import {
   Callout,
   Chip,
   Cluster,
+  ConfirmDialog,
   EmptyState,
   FilterBar,
   InlineRow,
@@ -56,16 +59,23 @@ import {
 } from '../components/ui';
 import { ApiError, api } from '../lib/api';
 import { useCategories } from '../lib/categories';
+import { changedFields } from '../lib/changedFields';
+import { notifyConfigUpdated, onConfigUpdated } from '../lib/configSync';
 import { formatBytes } from '../lib/format';
 import type {
+  AppConfigPatch,
   BgTaskSnapshot,
   CategoryConfig,
   MediaItem,
   MediaRoot,
   NavPage,
   OverwritePolicy,
+  PublicAppConfig,
+  RegisterDirtyGuard,
   SubtitleBackfillAllRequest,
   SubtitleBatchMatchItemResult,
+  SubtitleConfig,
+  SubtitleConfigPatch,
   SubtitleMatchedMedia,
   SubtitleOnlinePreview,
   SubtitleProviderInfo,
@@ -74,12 +84,74 @@ import type {
   SubtitleTabId,
   SubtitleTranslateMode,
 } from '../types/api';
+import {
+  DEFAULT_SUBTITLE_CONFIG,
+  MediaSubtitleSection,
+} from './settings/MediaSection';
+import './settings/setup.css';
 import '../styles/subtitles.css';
 
 export interface SubtitlesPageProps {
   activeTab: SubtitleTabId;
   onTabChange: (tab: SubtitleTabId) => void;
   onNavigate: (page: NavPage, subTab?: string) => void;
+  onRefreshAll?: () => Promise<void>;
+  registerDirtyGuard?: RegisterDirtyGuard;
+}
+
+function normalizeSubtitleConfig(raw?: Partial<SubtitleConfig>): SubtitleConfig {
+  return {
+    ...DEFAULT_SUBTITLE_CONFIG,
+    ...(raw ?? {}),
+    online_providers: raw?.online_providers ?? DEFAULT_SUBTITLE_CONFIG.online_providers,
+    preferred_langs: raw?.preferred_langs ?? DEFAULT_SUBTITLE_CONFIG.preferred_langs,
+    github_repos: raw?.github_repos ?? [],
+    local_dirs: raw?.local_dirs ?? [],
+    custom_sources: raw?.custom_sources ?? [],
+    auto_translate: Boolean(raw?.auto_translate),
+    translate_mode: raw?.translate_mode || 'zh-Hans',
+    skip_hardcoded_sub: Boolean(raw?.skip_hardcoded_sub),
+  };
+}
+
+function buildSubtitlePatchSnapshot(
+  sub: SubtitleConfig,
+  githubTokenInput = '',
+): SubtitleConfigPatch {
+  const normalized = normalizeSubtitleConfig(sub);
+  const patch: SubtitleConfigPatch = {
+    enabled: normalized.enabled,
+    match_local: normalized.match_local,
+    online_enabled: normalized.online_enabled,
+    online_providers: normalized.online_providers,
+    github_repos: normalized.github_repos,
+    github_raw_base_url: (normalized.github_raw_base_url ?? '').trim(),
+    local_dirs: normalized.local_dirs,
+    subtitlecat_base_url: (normalized.subtitlecat_base_url ?? '').trim(),
+    xunlei_base_url: (normalized.xunlei_base_url ?? '').trim(),
+    custom_sources: (normalized.custom_sources ?? []).map((src) => ({
+      ...src,
+      id: src.id.trim(),
+      name: src.name.trim(),
+      url_template: src.url_template.trim(),
+      list_path: (src.list_path ?? '').trim(),
+      field_id: (src.field_id ?? '').trim(),
+      field_title: (src.field_title ?? '').trim(),
+      field_lang: (src.field_lang ?? '').trim(),
+      field_filename: (src.field_filename ?? '').trim(),
+      field_url: (src.field_url ?? '').trim(),
+      field_downloads: (src.field_downloads ?? '').trim(),
+    })),
+    preferred_langs: normalized.preferred_langs,
+    auto_backfill: normalized.auto_backfill,
+    auto_translate: Boolean(normalized.auto_translate),
+    translate_mode: normalized.translate_mode || 'zh-Hans',
+    skip_hardcoded_sub: Boolean(normalized.skip_hardcoded_sub),
+  };
+  if (githubTokenInput.trim()) {
+    patch.github_token = githubTokenInput.trim();
+  }
+  return patch;
 }
 
 const LANG_OPTIONS: ReadonlyArray<{ code: string; label: string }> = [
@@ -240,6 +312,8 @@ export function SubtitlesPage({
   activeTab,
   onTabChange,
   onNavigate,
+  onRefreshAll,
+  registerDirtyGuard,
 }: SubtitlesPageProps) {
   const toast = useToast();
   const { categories, getMeta: getCategoryMeta } = useCategories();
@@ -319,6 +393,116 @@ export function SubtitlesPage({
   useEffect(() => {
     void loadProviders();
   }, [loadProviders]);
+
+  // ---- Tab 4: 字幕设置生命周期 ----
+  const [configShell, setConfigShell] = useState<PublicAppConfig | null>(null);
+  const [baselineSubtitleConfig, setBaselineSubtitleConfig] =
+    useState<SubtitleConfig | null>(null);
+  const [subtitleDraft, setSubtitleDraft] = useState<SubtitleConfig | null>(null);
+  const [githubTokenInput, setGithubTokenInput] = useState('');
+  const [loadingSubtitleConfig, setLoadingSubtitleConfig] = useState(true);
+  const [savingSubtitleConfig, setSavingSubtitleConfig] = useState(false);
+  const [confirmRefreshConfigOpen, setConfirmRefreshConfigOpen] = useState(false);
+
+  const applySubtitleConfigSnapshot = useCallback((rawCfg: PublicAppConfig) => {
+    const normalizedSub = normalizeSubtitleConfig(rawCfg.subtitle);
+    setConfigShell({ ...rawCfg, subtitle: normalizedSub });
+    setBaselineSubtitleConfig(normalizedSub);
+    setSubtitleDraft(normalizedSub);
+    setGithubTokenInput('');
+  }, []);
+
+  const loadSubtitleConfig = useCallback(async () => {
+    setLoadingSubtitleConfig(true);
+    try {
+      applySubtitleConfigSnapshot(await api.getConfig());
+    } catch (err) {
+      toast.error(
+        '读取字幕设置失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setLoadingSubtitleConfig(false);
+    }
+  }, [applySubtitleConfigSnapshot, toast]);
+
+  useEffect(() => {
+    void loadSubtitleConfig();
+  }, [loadSubtitleConfig]);
+
+  const handleDiscardSubtitleConfig = () => {
+    if (!baselineSubtitleConfig) return;
+    setSubtitleDraft(baselineSubtitleConfig);
+    setGithubTokenInput('');
+  };
+
+  const handleSaveSubtitleConfig = async () => {
+    if (!subtitleDraft || !baselineSubtitleConfig || savingSubtitleConfig) return;
+    const subtitlePatch = changedFields(
+      buildSubtitlePatchSnapshot(baselineSubtitleConfig, ''),
+      buildSubtitlePatchSnapshot(subtitleDraft, githubTokenInput),
+    );
+    if (Object.keys(subtitlePatch).length === 0) {
+      handleDiscardSubtitleConfig();
+      return;
+    }
+    const patch: AppConfigPatch = { subtitle: subtitlePatch };
+    setSavingSubtitleConfig(true);
+    try {
+      applySubtitleConfigSnapshot(await api.updateConfig(patch));
+      notifyConfigUpdated('subtitles-center');
+      await Promise.allSettled([
+        loadProviders(),
+        ...(onRefreshAll ? [onRefreshAll()] : []),
+      ]);
+      toast.success('字幕设置已保存');
+    } catch (err) {
+      toast.error(
+        '保存字幕设置失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setSavingSubtitleConfig(false);
+    }
+  };
+
+  const isSubtitleDirty = Boolean(
+    subtitleDraft &&
+      baselineSubtitleConfig &&
+      JSON.stringify(buildSubtitlePatchSnapshot(subtitleDraft, githubTokenInput)) !==
+        JSON.stringify(buildSubtitlePatchSnapshot(baselineSubtitleConfig, '')),
+  );
+  const isSubtitleDirtyRef = useRef(isSubtitleDirty);
+  isSubtitleDirtyRef.current = isSubtitleDirty;
+  const savingSubtitleRef = useRef(savingSubtitleConfig);
+  savingSubtitleRef.current = savingSubtitleConfig;
+
+  useEffect(() => {
+    if (!registerDirtyGuard) return;
+    return registerDirtyGuard('subtitles', () => isSubtitleDirtyRef.current);
+  }, [registerDirtyGuard]);
+
+  useEffect(() => {
+    return onConfigUpdated((source) => {
+      if (
+        source === 'subtitles-center' ||
+        isSubtitleDirtyRef.current ||
+        savingSubtitleRef.current
+      ) {
+        return;
+      }
+      void loadSubtitleConfig();
+      void loadProviders();
+    });
+  }, [loadProviders, loadSubtitleConfig]);
+
+  const subtitleSectionConfig = useMemo<PublicAppConfig | null>(
+    () =>
+      configShell && subtitleDraft
+        ? { ...configShell, subtitle: subtitleDraft }
+        : null,
+    [configShell, subtitleDraft],
+  );
 
   const providerMap = useMemo(() => {
     const map = new Map<string, SubtitleProviderInfo>();
@@ -1100,7 +1284,10 @@ export function SubtitlesPage({
     : undefined;
 
   return (
-    <div className="sub-page" data-testid="subtitles-page">
+    <div
+      className={`sub-page${isSubtitleDirty ? ' is-dirty' : ''}`}
+      data-testid="subtitles-page"
+    >
       <PageHeader
         title="字幕中心"
         meta={headerMeta}
@@ -1118,14 +1305,30 @@ export function SubtitlesPage({
                 </Badge>
               </>
             ) : null}
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => onNavigate('scraper', 'media')}
-            >
-              <Settings2 size={14} aria-hidden="true" />
-              字幕源设置
-            </Button>
+            {activeTab === 'settings' ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                loading={loadingSubtitleConfig}
+                disabled={savingSubtitleConfig}
+                onClick={() => {
+                  if (isSubtitleDirty) setConfirmRefreshConfigOpen(true);
+                  else void loadSubtitleConfig();
+                }}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                刷新配置
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => onTabChange('settings')}
+              >
+                <Settings2 size={14} aria-hidden="true" />
+                字幕设置
+              </Button>
+            )}
             <Button
               size="sm"
               variant="primary"
@@ -1207,6 +1410,12 @@ export function SubtitlesPage({
             dot: Boolean(providersInfo && !providersInfo.online_enabled),
             dotTone: 'warn',
           },
+          {
+            id: 'settings',
+            label: '字幕设置',
+            dot: isSubtitleDirty,
+            dotTone: 'warn',
+          },
         ]}
       />
 
@@ -1222,14 +1431,14 @@ export function SubtitlesPage({
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => onNavigate('scraper', 'media')}
+                  onClick={() => onTabChange('settings')}
                 >
                   <Settings2 size={13} aria-hidden="true" />
                   前往开启在线字幕
                 </Button>
               }
             >
-              请先在「刮削中心 → 输出与水印」的字幕配置中启用在线字幕搜索，并按需配置数据源密钥。
+              请先在「字幕设置」页签中启用在线字幕搜索，并按需配置数据源与凭据。
             </Callout>
           ) : null}
 
@@ -2307,7 +2516,7 @@ export function SubtitlesPage({
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => onNavigate('scraper', 'media')}
+                  onClick={() => onTabChange('settings')}
                 >
                   <Settings2 size={13} aria-hidden="true" />
                   前往配置字幕源与密钥
@@ -2424,12 +2633,12 @@ export function SubtitlesPage({
               <EmptyState
                 icon={<Globe size={22} />}
                 title="暂无已注册字幕数据源"
-                description="请检查后端配置或前往「刮削中心 → 输出与水印」添加内置/自定义字幕源。"
+                description="请检查后端配置或前往「字幕设置」添加内置/自定义字幕源。"
                 actions={
                   <Button
                     size="sm"
                     variant="primary"
-                    onClick={() => onNavigate('scraper', 'media')}
+                    onClick={() => onTabChange('settings')}
                   >
                     前往配置字幕源
                   </Button>
@@ -2487,7 +2696,7 @@ export function SubtitlesPage({
                           <Button
                             size="sm"
                             variant="secondary"
-                            onClick={() => onNavigate('scraper', 'media')}
+                            onClick={() => onTabChange('settings')}
                           >
                             <Settings2 size={13} aria-hidden="true" />
                             去启用 / 配置密钥
@@ -2500,6 +2709,40 @@ export function SubtitlesPage({
               </div>
             )}
           </Panel>
+        </Stack>
+      ) : null}
+
+      {/* ==================== Tab 4: 字幕设置 ==================== */}
+      {activeTab === 'settings' ? (
+        <Stack gap="4" data-testid="subtitles-panel-settings">
+          {subtitleSectionConfig ? (
+            <Panel>
+              <MediaSubtitleSection
+                config={subtitleSectionConfig}
+                githubTokenInput={githubTokenInput}
+                onChange={(next) =>
+                  setSubtitleDraft(normalizeSubtitleConfig(next.subtitle))
+                }
+                onGithubTokenChange={setGithubTokenInput}
+                onNavigate={onNavigate}
+                hideCenterLink
+              />
+            </Panel>
+          ) : loadingSubtitleConfig ? (
+            <Panel>
+              <Skeleton size="title" width="sm" />
+              <Skeleton size="tall" />
+            </Panel>
+          ) : (
+            <Panel>
+              <div className="opt-row">
+                <span className="t-meta">字幕设置尚未加载</span>
+                <Button size="sm" onClick={() => void loadSubtitleConfig()}>
+                  重新加载
+                </Button>
+              </div>
+            </Panel>
+          )}
         </Stack>
       ) : null}
 
@@ -2796,7 +3039,7 @@ export function SubtitlesPage({
                   className="text-button"
                   onClick={() => {
                     setBackfillModalOpen(false);
-                    onNavigate('scraper', 'media');
+                    onTabChange('settings');
                   }}
                 >
                   前往开启 →
@@ -3018,6 +3261,56 @@ export function SubtitlesPage({
           </Stack>
         ) : null}
       </Modal>
+
+      {isSubtitleDirty ? (
+        <div className="kk-dirty-bar" role="region" aria-label="字幕设置未保存更改">
+          <span className="kk-dirty-bar-text">字幕设置有未保存更改</span>
+          <div className="kk-dirty-bar-actions">
+            {activeTab !== 'settings' ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={savingSubtitleConfig}
+                onClick={() => onTabChange('settings')}
+              >
+                查看设置
+              </Button>
+            ) : null}
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={savingSubtitleConfig}
+              onClick={handleDiscardSubtitleConfig}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              撤销更改
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              loading={savingSubtitleConfig}
+              data-testid="subtitles-settings-save"
+              onClick={() => void handleSaveSubtitleConfig()}
+            >
+              <Save size={14} aria-hidden="true" />
+              保存字幕设置
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      <ConfirmDialog
+        open={confirmRefreshConfigOpen}
+        title="放弃未保存的更改并刷新？"
+        tone="warning"
+        confirmLabel="放弃并刷新"
+        description="刷新配置将从服务端重新读取并覆盖当前未保存的字幕设置草稿。"
+        onCancel={() => setConfirmRefreshConfigOpen(false)}
+        onConfirm={() => {
+          setConfirmRefreshConfigOpen(false);
+          void loadSubtitleConfig();
+        }}
+      />
     </div>
   );
 }

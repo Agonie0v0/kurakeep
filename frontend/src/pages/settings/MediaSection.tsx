@@ -83,6 +83,7 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   auto_backfill: false,
   auto_translate: false,
   translate_mode: 'zh-Hans',
+  skip_hardcoded_sub: false,
 };
 
 export function parseCapturePercents(raw: string): number[] {
@@ -154,6 +155,7 @@ export interface MediaSubtitleSectionProps {
   onChange: (next: PublicAppConfig) => void;
   onGithubTokenChange?: (val: string) => void;
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  hideCenterLink?: boolean;
 }
 
 export interface MediaAiSectionProps {
@@ -558,6 +560,10 @@ export function MediaArtworkSection({
             <RefreshCw size={13} aria-hidden="true" />
             智能洗版
           </Button>
+          <Button size="xs" variant="secondary" onClick={() => onNavigate('subtitles', 'settings')}>
+            <Subtitles size={13} aria-hidden="true" />
+            字幕设置
+          </Button>
         </InlineRow>
       ) : null}
     </Block>
@@ -570,6 +576,7 @@ export function MediaSubtitleSection({
   onChange,
   onGithubTokenChange,
   onNavigate,
+  hideCenterLink = false,
 }: MediaSubtitleSectionProps) {
   const sub: SubtitleConfig = {
     ...DEFAULT_SUBTITLE_CONFIG,
@@ -641,7 +648,7 @@ export function MediaSubtitleSection({
     <Block
       title="字幕管理与在线补齐"
       actions={
-        onNavigate ? (
+        onNavigate && !hideCenterLink ? (
           <Button
             size="xs"
             variant="secondary"
@@ -674,10 +681,11 @@ export function MediaSubtitleSection({
           ariaLabel="启用在线字幕搜索"
         />
         <SwitchRow
-          title="补齐时自动下载缺失字幕"
+          title="自动整理入库时自动下载字幕"
+          desc="日区等刮削分类整理入库时自动搜索中文字幕，支持自动打 SUB 角标与同步 STRM。"
           checked={sub.auto_backfill}
           onChange={(v) => updateSub({ auto_backfill: v })}
-          ariaLabel="补齐时自动下载缺失字幕"
+          ariaLabel="自动整理入库时自动下载字幕"
         />
         <SwitchRow
           title="无中字时自动机翻外语字幕"
@@ -685,6 +693,13 @@ export function MediaSubtitleSection({
           checked={Boolean(sub.auto_translate)}
           onChange={(v) => updateSub({ auto_translate: v })}
           ariaLabel="无中字时自动机翻外语字幕"
+        />
+        <SwitchRow
+          title="跳过 -C / -UC 硬字幕影片"
+          desc="关闭时即使文件名带 -C/-UC 仍照常搜索外挂字幕；开启后自动整理入库将跳过已有硬字幕标识的影片。"
+          checked={Boolean(sub.skip_hardcoded_sub)}
+          onChange={(v) => updateSub({ skip_hardcoded_sub: v })}
+          ariaLabel="跳过 -C / -UC 硬字幕影片"
         />
       </div>
 

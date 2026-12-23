@@ -116,6 +116,7 @@ function parseHashRoute(): ResolvedNavRoute {
 const GUARD_LABELS: Record<string, string> = {
   settings: '系统设置',
   scraper: '刮削中心',
+  subtitles: '字幕设置',
   strm: 'STRM 与直链配置',
   organize: '整理中心',
   'organize:article': 'Article 联动',
@@ -835,6 +836,8 @@ function AppContent() {
           activeTab={(route.tab as SubtitleTabId) ?? 'search'}
           onTabChange={(tab) => navigate('subtitles', tab)}
           onNavigate={navigate}
+          onRefreshAll={refreshRuntimeData}
+          registerDirtyGuard={registerDirtyGuard}
         />
       ) : null}
 

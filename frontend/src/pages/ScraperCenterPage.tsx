@@ -26,14 +26,11 @@ import type {
   SystemVersionInfo,
 } from '../types/api';
 import { ScraperSearchLab } from './ScraperLabPage';
-import { Divider } from './settings/fields';
 import {
   DEFAULT_ARTWORK_CONFIG,
-  DEFAULT_SUBTITLE_CONFIG,
   MediaAiSection,
   MediaArtworkSection,
   MediaCoverSection,
-  MediaSubtitleSection,
   parseCapturePercents,
 } from './settings/MediaSection';
 import { DEFAULT_OPENAPI_CONFIG, OpenApiSection } from './settings/OpenApiSection';
@@ -63,7 +60,6 @@ interface ScraperSecrets {
   providerSecrets: Record<string, ProviderSecretInputs>;
   tpdbApiKey: string;
   translatorApiKey: string;
-  githubToken: string;
   openapiWebhookSecret: string;
   aiApiKey: string;
 }
@@ -72,14 +68,13 @@ const EMPTY_SCRAPER_SECRETS: ScraperSecrets = {
   providerSecrets: {},
   tpdbApiKey: '',
   translatorApiKey: '',
-  githubToken: '',
   openapiWebhookSecret: '',
   aiApiKey: '',
 };
 
 type ScraperCenterPatch = Pick<
   AppConfigPatch,
-  'scraper' | 'tpdb' | 'translator' | 'artwork' | 'subtitle' | 'cover' | 'ai' | 'openapi'
+  'scraper' | 'tpdb' | 'translator' | 'artwork' | 'cover' | 'ai' | 'openapi'
 >;
 
 function normalizeScraperConfig(rawCfg: PublicAppConfig): PublicAppConfig {
@@ -114,17 +109,6 @@ function normalizeScraperConfig(rawCfg: PublicAppConfig): PublicAppConfig {
       watermark_custom_rules:
         rawCfg.artwork?.watermark_custom_rules ?? DEFAULT_ARTWORK_CONFIG.watermark_custom_rules,
     },
-    subtitle: {
-      ...DEFAULT_SUBTITLE_CONFIG,
-      ...(rawCfg.subtitle ?? {}),
-      online_providers:
-        rawCfg.subtitle?.online_providers ?? DEFAULT_SUBTITLE_CONFIG.online_providers,
-      preferred_langs:
-        rawCfg.subtitle?.preferred_langs ?? DEFAULT_SUBTITLE_CONFIG.preferred_langs,
-      github_repos: rawCfg.subtitle?.github_repos ?? [],
-      local_dirs: rawCfg.subtitle?.local_dirs ?? [],
-      custom_sources: rawCfg.subtitle?.custom_sources ?? [],
-    },
     openapi: {
       ...DEFAULT_OPENAPI_CONFIG,
       ...(rawCfg.openapi ?? {}),
@@ -155,17 +139,6 @@ function buildCenterPatchSnapshot(
     watermark_custom_rules:
       config.artwork?.watermark_custom_rules ?? DEFAULT_ARTWORK_CONFIG.watermark_custom_rules,
   };
-  const subtitleCfg = {
-    ...DEFAULT_SUBTITLE_CONFIG,
-    ...(config.subtitle ?? {}),
-    online_providers:
-      config.subtitle?.online_providers ?? DEFAULT_SUBTITLE_CONFIG.online_providers,
-    preferred_langs:
-      config.subtitle?.preferred_langs ?? DEFAULT_SUBTITLE_CONFIG.preferred_langs,
-    github_repos: config.subtitle?.github_repos ?? [],
-    local_dirs: config.subtitle?.local_dirs ?? [],
-    custom_sources: config.subtitle?.custom_sources ?? [],
-  };
   const openapiCfg = {
     ...DEFAULT_OPENAPI_CONFIG,
     ...(config.openapi ?? {}),
@@ -187,34 +160,6 @@ function buildCenterPatchSnapshot(
     scraper: buildScraperDraftPatch(scraperCfg, effectiveProviderSecrets),
     translator: buildTranslatorDraftPatch(translatorCfg, secrets.translatorApiKey),
     artwork: artworkCfg,
-    subtitle: {
-      enabled: subtitleCfg.enabled,
-      match_local: subtitleCfg.match_local,
-      online_enabled: subtitleCfg.online_enabled,
-      online_providers: subtitleCfg.online_providers,
-      github_repos: subtitleCfg.github_repos,
-      github_raw_base_url: (subtitleCfg.github_raw_base_url ?? '').trim(),
-      local_dirs: subtitleCfg.local_dirs,
-      subtitlecat_base_url: (subtitleCfg.subtitlecat_base_url ?? '').trim(),
-      xunlei_base_url: (subtitleCfg.xunlei_base_url ?? '').trim(),
-      custom_sources: subtitleCfg.custom_sources.map((src) => ({
-        ...src,
-        id: src.id.trim(),
-        name: src.name.trim(),
-        url_template: src.url_template.trim(),
-        list_path: (src.list_path ?? '').trim(),
-        field_id: (src.field_id ?? '').trim(),
-        field_title: (src.field_title ?? '').trim(),
-        field_lang: (src.field_lang ?? '').trim(),
-        field_filename: (src.field_filename ?? '').trim(),
-        field_url: (src.field_url ?? '').trim(),
-        field_downloads: (src.field_downloads ?? '').trim(),
-      })),
-      preferred_langs: subtitleCfg.preferred_langs,
-      auto_backfill: subtitleCfg.auto_backfill,
-      auto_translate: Boolean(subtitleCfg.auto_translate),
-      translate_mode: subtitleCfg.translate_mode || 'zh-Hans',
-    },
     openapi: {
       enabled: openapiCfg.enabled,
       default_rate_limit_rpm: openapiCfg.default_rate_limit_rpm,
@@ -241,9 +186,6 @@ function buildCenterPatchSnapshot(
   if (secrets.tpdbApiKey.trim() && patch.tpdb) {
     patch.tpdb.api_key = secrets.tpdbApiKey.trim();
   }
-  if (secrets.githubToken.trim() && patch.subtitle) {
-    patch.subtitle.github_token = secrets.githubToken.trim();
-  }
   if (secrets.openapiWebhookSecret.trim() && patch.openapi) {
     patch.openapi.webhook_secret = secrets.openapiWebhookSecret.trim();
   }
@@ -263,7 +205,6 @@ function diffScraperCenterPatch(
     'tpdb',
     'translator',
     'artwork',
-    'subtitle',
     'cover',
     'ai',
     'openapi',
@@ -584,16 +525,6 @@ export function ScraperCenterPage({
                 <MediaArtworkSection
                   config={config}
                   onChange={setConfig}
-                  onNavigate={onNavigate}
-                />
-                <Divider />
-                <MediaSubtitleSection
-                  config={config}
-                  githubTokenInput={secrets.githubToken}
-                  onChange={setConfig}
-                  onGithubTokenChange={(githubToken) =>
-                    setSecrets((s) => ({ ...s, githubToken }))
-                  }
                   onNavigate={onNavigate}
                 />
               </Panel>

@@ -337,6 +337,7 @@ type SubtitleConfig struct {
 	AutoBackfill       bool                   `json:"auto_backfill"`
 	AutoTranslate      bool                   `json:"auto_translate"`
 	TranslateMode      string                 `json:"translate_mode"`
+	SkipHardcodedSub   bool                   `json:"skip_hardcoded_sub"`
 }
 
 // PublicSubtitleConfig is the API-safe view of SubtitleConfig with secrets masked.
@@ -357,6 +358,7 @@ type PublicSubtitleConfig struct {
 	AutoBackfill       bool                   `json:"auto_backfill"`
 	AutoTranslate      bool                   `json:"auto_translate"`
 	TranslateMode      string                 `json:"translate_mode"`
+	SkipHardcodedSub   bool                   `json:"skip_hardcoded_sub"`
 }
 
 // SubtitleConfigPatch represents a partial update payload for SubtitleConfig.
@@ -376,6 +378,7 @@ type SubtitleConfigPatch struct {
 	AutoBackfill       *bool                   `json:"auto_backfill"`
 	AutoTranslate      *bool                   `json:"auto_translate"`
 	TranslateMode      *string                 `json:"translate_mode"`
+	SkipHardcodedSub   *bool                   `json:"skip_hardcoded_sub"`
 }
 
 // ReplacementConfig configures media upgrade/replacement and recycle retention rules.
@@ -523,10 +526,11 @@ func DefaultSubtitleConfig() SubtitleConfig {
 		GitHubRepos:     []string{},
 		LocalDirs:       []string{},
 		CustomSources:   []CustomSubtitleSource{},
-		PreferredLangs:  []string{"zh-Hans", "zh-Hant", "zh", "en"},
-		AutoBackfill:    false,
-		AutoTranslate:   false,
-		TranslateMode:   "zh-Hans",
+		PreferredLangs:   []string{"zh-Hans", "zh-Hant", "zh", "en"},
+		AutoBackfill:     false,
+		AutoTranslate:    false,
+		TranslateMode:    "zh-Hans",
+		SkipHardcodedSub: false,
 	}
 }
 
@@ -1422,6 +1426,7 @@ func (s SubtitleConfig) toPublic() PublicSubtitleConfig {
 		AutoBackfill:       s.AutoBackfill,
 		AutoTranslate:      s.AutoTranslate,
 		TranslateMode:      normalizeSubtitleTranslateMode(s.TranslateMode),
+		SkipHardcodedSub:   s.SkipHardcodedSub,
 	}
 }
 
@@ -1547,6 +1552,9 @@ func (s *SubtitleConfig) applyPatch(p SubtitleConfigPatch) {
 	}
 	if p.TranslateMode != nil {
 		s.TranslateMode = *p.TranslateMode
+	}
+	if p.SkipHardcodedSub != nil {
+		s.SkipHardcodedSub = *p.SkipHardcodedSub
 	}
 }
 

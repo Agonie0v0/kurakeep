@@ -196,6 +196,11 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
         label: '数据源状态',
         keywords: '字幕源 连通性 配置',
       },
+      {
+        id: 'settings',
+        label: '字幕设置',
+        keywords: '字幕设置 自动下载 自动机翻 迅雷 SubtitleCat GitHub 本地字幕库 硬字幕 -C -UC settings',
+      },
     ],
   },
   {
@@ -416,7 +421,7 @@ export interface ResolvedNavRoute {
 const SCRAPER_TABS = new Set<ScraperTabId>(['search', 'sources', 'translate', 'media', 'openapi']);
 const ORGANIZE_TABS = new Set<OrganizeTabId>(['run', 'inbox', 'routes', 'schedule', 'article', 'runs']);
 const LIBRARY_TABS = new Set<LibraryTabId>(['posters', 'roots', 'emby', 'history']);
-const SUBTITLE_TABS = new Set<SubtitleTabId>(['search', 'missing', 'sources']);
+const SUBTITLE_TABS = new Set<SubtitleTabId>(['search', 'missing', 'sources', 'settings']);
 const STRM_TABS = new Set<StrmTabId>(['sync', 'config']);
 const MAINTENANCE_TABS = new Set<MaintenanceTabId>(['backfill', 'replacement', 'cleanup', 'rewash', 'emby']);
 const RULES_TABS = new Set<RulesTabId>(['sandbox', 'words', 'learning', 'blacklist', 'replay']);

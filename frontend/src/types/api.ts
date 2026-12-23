@@ -103,7 +103,7 @@ export type CanonicalNavPage = NavSectionId;
 export type ScraperTabId = 'search' | 'sources' | 'translate' | 'media' | 'openapi';
 export type OrganizeTabId = 'run' | 'inbox' | 'routes' | 'schedule' | 'article' | 'runs';
 export type LibraryTabId = 'posters' | 'roots' | 'emby' | 'history';
-export type SubtitleTabId = 'search' | 'missing' | 'sources';
+export type SubtitleTabId = 'search' | 'missing' | 'sources' | 'settings';
 export type StrmTabId = 'sync' | 'config';
 export type MaintenanceTabId = 'backfill' | 'replacement' | 'cleanup' | 'rewash' | 'emby';
 export type RulesTabId = 'sandbox' | 'words' | 'learning' | 'blacklist' | 'replay';
@@ -1188,6 +1188,7 @@ export interface SubtitleConfig {
   auto_backfill: boolean;
   auto_translate?: boolean;
   translate_mode?: SubtitleTranslateMode;
+  skip_hardcoded_sub?: boolean;
 }
 
 export type PublicSubtitleConfig = SubtitleConfig;
@@ -1208,6 +1209,7 @@ export interface SubtitleConfigPatch {
   auto_backfill?: boolean;
   auto_translate?: boolean;
   translate_mode?: SubtitleTranslateMode;
+  skip_hardcoded_sub?: boolean;
 }
 
 export interface ReplacementConfig {
