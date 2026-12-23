@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Crop,
   Download,
   ExternalLink,
+  Eye,
   FileCode2,
+  FileText,
   FolderSync,
+  Languages,
   Link2,
   Play,
   RefreshCw,
@@ -21,12 +24,15 @@ import {
   Badge,
   Button,
   Callout,
+  Chip,
   Cluster,
   ConfirmDialog,
   InlineRow,
+  Modal,
   Skeleton,
   Stack,
   TableWrap,
+  type BadgeVariant,
 } from '../../components/ui';
 import {
   api,
@@ -46,10 +52,15 @@ import type {
   NFODocumentView,
   ScraperProviderItem,
   SubtitleFileView,
+  SubtitleOnlinePreview,
+  SubtitleProviderInfo,
+  SubtitleProvidersResponse,
   SubtitleSearchResult,
+  SubtitleTranslateMode,
   WatermarkPosition,
   WatermarkStyle,
 } from '../../types/api';
+import '../../styles/subtitles.css';
 import { PosterCropModal } from './PosterCropModal';
 import { SubtitleEditorModal } from './SubtitleEditorModal';
 
@@ -567,6 +578,94 @@ export function ArtworkTabPanel({
 
 /* ==================== 字幕管理标签页（列表 / 编辑 / 在线搜索与下载） ==================== */
 
+function isChineseSubLang(lang?: string): boolean {
+  const clean = (lang || '').trim().toLowerCase();
+  return (
+    clean === 'zh' ||
+    clean.startsWith('zh-') ||
+    clean.startsWith('zh_') ||
+    clean === 'chs' ||
+    clean === 'cht' ||
+    clean === 'cn' ||
+    clean === 'zho' ||
+    clean === 'chi'
+  );
+}
+
+function formatSubLangBadge(lang?: string): { label: string; variant: BadgeVariant } {
+  const raw = (lang || '').trim();
+  const low = raw.toLowerCase();
+  if (!raw) return { label: '未知', variant: 'neutral' };
+  if (low === 'zh-hans' || low === 'zh_cn' || low === 'zh-cn' || low === 'chs' || low === 'sc') {
+    return { label: '简中', variant: 'ok' };
+  }
+  if (low === 'zh-hant' || low === 'zh_tw' || low === 'zh-tw' || low === 'cht' || low === 'tc') {
+    return { label: '繁中', variant: 'ok' };
+  }
+  if (low === 'zh' || low === 'zho' || low === 'chi' || low === 'cn') {
+    return { label: '中文', variant: 'ok' };
+  }
+  if (low === 'ja' || low === 'jp' || low === 'jpn') {
+    return { label: '日语', variant: 'brand' };
+  }
+  if (low === 'en' || low === 'eng') {
+    return { label: '英语', variant: 'neutral' };
+  }
+  if (low === 'ko' || low === 'kor') {
+    return { label: '韩语', variant: 'neutral' };
+  }
+  return { label: raw, variant: 'neutral' };
+}
+
+function subProviderCategoryVariant(category?: string): BadgeVariant {
+  switch ((category || '').trim().toLowerCase()) {
+    case 'jp_primary':
+      return 'coral';
+    case 'cn_community':
+      return 'brand';
+    case 'archive':
+      return 'ok';
+    case 'custom':
+      return 'warn';
+    case 'general':
+    default:
+      return 'neutral';
+  }
+}
+
+function inferSubFormat(result: SubtitleSearchResult): string {
+  const explicit = (result.Format || '').trim().replace(/^\./, '').toUpperCase();
+  if (explicit) return explicit;
+  const name = (result.Filename || '').trim();
+  const dotIdx = name.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < name.length - 1) {
+    const ext = name.slice(dotIdx + 1).toUpperCase();
+    if (ext.length <= 5 && /^[A-Z0-9]+$/.test(ext)) return ext;
+  }
+  return '';
+}
+
+function subTranslateModeLabel(mode?: SubtitleTranslateMode | string): string {
+  switch (mode) {
+    case 'zh-Hans':
+      return '简中';
+    case 'zh-Hant':
+      return '繁中';
+    case 'bilingual':
+      return '双语';
+    default:
+      return '原样';
+  }
+}
+
+function isSubtitleTimingLine(line: string): boolean {
+  const trimmed = line.trim();
+  return (
+    /^\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d{3}/.test(trimmed) ||
+    /^Dialogue:\s/i.test(trimmed)
+  );
+}
+
 export function SubtitlesTabPanel({
   detail,
   onDetailRefresh,
@@ -583,9 +682,33 @@ export function SubtitlesTabPanel({
   const [loading, setLoading] = useState(true);
   const [editingSub, setEditingSub] = useState<SubtitleFileView | null>(null);
 
+  // 数据源与翻译器状态
+  const [providersInfo, setProvidersInfo] = useState<SubtitleProvidersResponse | null>(null);
+  const [selectedProviders, setSelectedProviders] = useState<string[]>([]);
+
+  // 搜索与分段/同步选项
+  const [searchNum, setSearchNum] = useState(item.number || item.original_number || '');
+  const [searchTitle, setSearchTitle] = useState(item.original_title || item.title || '');
+  const [searchLangs, setSearchLangs] = useState('zh-Hans,zh-Hant,zh,ja');
+  const [selectedPart, setSelectedPart] = useState<number>(0);
+  const [syncStrm, setSyncStrm] = useState<boolean>(true);
+  const [searching, setSearching] = useState(false);
+  const [busyKey, setBusyKey] = useState<string>('');
+  const [results, setResults] = useState<SubtitleSearchResult[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
+
+  // 在线预览模态框
+  const [previewTarget, setPreviewTarget] = useState<SubtitleSearchResult | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const [previewData, setPreviewData] = useState<SubtitleOnlinePreview | null>(null);
+  const [previewTranslateMode, setPreviewTranslateMode] =
+    useState<SubtitleTranslateMode>('');
+  const previewSeqRef = useRef(0);
+
   useEffect(() => {
-    onSubtitleEditorOpenChange?.(editingSub !== null);
-  }, [editingSub, onSubtitleEditorOpenChange]);
+    onSubtitleEditorOpenChange?.(editingSub !== null || previewTarget !== null);
+  }, [editingSub, previewTarget, onSubtitleEditorOpenChange]);
 
   useEffect(() => {
     return () => {
@@ -593,13 +716,38 @@ export function SubtitlesTabPanel({
     };
   }, [onSubtitleEditorOpenChange]);
 
-  const [searchNum, setSearchNum] = useState(item.number || item.original_number || '');
-  const [searchTitle, setSearchTitle] = useState(item.original_title || item.title || '');
-  const [searchLangs, setSearchLangs] = useState('zh-Hans,zh-Hant,en');
-  const [searching, setSearching] = useState(false);
-  const [downloadingKey, setDownloadingKey] = useState<string>('');
-  const [results, setResults] = useState<SubtitleSearchResult[]>([]);
-  const [warnings, setWarnings] = useState<string[]>([]);
+  useEffect(() => {
+    let active = true;
+    void api
+      .getSubtitleProviders()
+      .then((res) => {
+        if (active) setProvidersInfo(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const providerMap = useMemo(() => {
+    const map = new Map<string, SubtitleProviderInfo>();
+    for (const p of providersInfo?.providers ?? []) {
+      map.set(p.id.toLowerCase(), p);
+    }
+    return map;
+  }, [providersInfo]);
+
+  const multiPartVideos = useMemo(() => {
+    const partMap = new Map<number, string>();
+    for (const f of detail.files ?? []) {
+      if ((f.kind === 'video' || f.kind === 'strm') && f.part > 0 && !partMap.has(f.part)) {
+        partMap.set(f.part, f.file_name);
+      }
+    }
+    return Array.from(partMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([part, fileName]) => ({ part, fileName }));
+  }, [detail.files]);
 
   const loadSubs = useCallback(async () => {
     setLoading(true);
@@ -614,12 +762,24 @@ export function SubtitlesTabPanel({
   }, [item.id, toast]);
 
   useEffect(() => {
+    previewSeqRef.current += 1;
     setSearchNum(item.number || item.original_number || '');
     setSearchTitle(item.original_title || item.title || '');
+    setSelectedPart(0);
     setResults([]);
     setWarnings([]);
+    setPreviewTarget(null);
+    setPreviewData(null);
+    setPreviewError('');
+    setPreviewTranslateMode('');
     void loadSubs();
   }, [item.id, item.number, item.original_number, item.original_title, item.title, loadSubs]);
+
+  const toggleProviderFilter = (id: string) => {
+    setSelectedProviders((prev) =>
+      prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
+    );
+  };
 
   const handleSearch = async () => {
     setSearching(true);
@@ -633,6 +793,8 @@ export function SubtitlesTabPanel({
         number: searchNum.trim(),
         title: searchTitle.trim(),
         langs,
+        ...(selectedProviders.length > 0 ? { providers: selectedProviders } : {}),
+        ...(selectedPart > 0 ? { part: selectedPart } : {}),
         year: item.year || undefined,
       });
       setResults(res.items ?? []);
@@ -647,23 +809,101 @@ export function SubtitlesTabPanel({
     }
   };
 
-  const handleDownload = async (cand: SubtitleSearchResult) => {
-    const key = `${cand.Provider}:${cand.ID}`;
-    setDownloadingKey(key);
+  const openOnlinePreview = async (cand: SubtitleSearchResult) => {
+    const seq = ++previewSeqRef.current;
+    setPreviewTarget(cand);
+    setPreviewData(null);
+    setPreviewError('');
+    setPreviewLoading(true);
+    setPreviewTranslateMode('');
     try {
-      await api.downloadMediaSubtitle(item.id, {
+      const data = await api.previewOnlineSubtitle({ result: cand, max_lines: 80 });
+      if (seq === previewSeqRef.current) {
+        setPreviewData(data);
+      }
+    } catch (err) {
+      if (seq === previewSeqRef.current) {
+        const msg = err instanceof Error ? err.message : '无法加载在线字幕预览';
+        setPreviewError(msg);
+        toast.error('加载字幕预览失败', msg);
+      }
+    } finally {
+      if (seq === previewSeqRef.current) {
+        setPreviewLoading(false);
+      }
+    }
+  };
+
+  const handleDownloadLocal = async (
+    cand: SubtitleSearchResult,
+    translateMode: SubtitleTranslateMode = '',
+  ) => {
+    const key = `local:${cand.Provider}:${cand.ID || cand.Filename}:${translateMode}`;
+    setBusyKey(key);
+    try {
+      const { filename } = await api.downloadSubtitleFile({
         result: cand,
-        overwrite_policy: 'replace',
+        preferred_filename: item.number || cand.Filename,
+        ...(translateMode ? { translate_mode: translateMode } : {}),
       });
-      toast.success('字幕已下载并应用到媒体目录');
+      toast.success(
+        translateMode
+          ? `已译为${subTranslateModeLabel(translateMode)}并开始下载`
+          : '字幕下载已开始',
+        filename,
+      );
+    } catch (err) {
+      toast.error('下载到本地失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBusyKey('');
+    }
+  };
+
+  const handleApply = async (
+    cand: SubtitleSearchResult,
+    translateMode: SubtitleTranslateMode = '',
+    opts?: { closePreview?: boolean },
+  ) => {
+    const key = `apply:${cand.Provider}:${cand.ID || cand.Filename}:${translateMode}`;
+    setBusyKey(key);
+    try {
+      const saved = await api.downloadMediaSubtitle(item.id, {
+        result: cand,
+        ...(selectedPart > 0 ? { part: selectedPart } : {}),
+        overwrite_policy: 'replace',
+        ...(translateMode ? { translate_mode: translateMode } : {}),
+        sync_strm: syncStrm,
+      });
+      const notes = [
+        saved.file_name,
+        saved.translated ? '已翻译' : '',
+        saved.strm_synced ? '已同步 STRM' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const title =
+        saved.translated && saved.strm_synced
+          ? '字幕已翻译应用并同步 STRM'
+          : saved.translated
+            ? '字幕已翻译并应用到媒体目录'
+            : saved.strm_synced
+              ? '字幕已应用并同步 STRM'
+              : '字幕已下载并应用到媒体目录';
+      toast.success(title, notes || undefined);
+      if (opts?.closePreview) {
+        setPreviewTarget(null);
+      }
       await loadSubs();
       onDetailRefresh();
     } catch (err) {
       toast.error('下载字幕失败', err instanceof Error ? err.message : undefined);
     } finally {
-      setDownloadingKey('');
+      setBusyKey('');
     }
   };
+
+  const translatorEnabled = Boolean(providersInfo?.translator_enabled);
+  const availableProviders = providersInfo?.providers ?? [];
 
   return (
     <div className="u-grid u-gap-4" data-testid="media-subtitles-tab">
@@ -721,7 +961,70 @@ export function SubtitlesTabPanel({
 
       {/* 在线字幕检索与下载 */}
       <div className="media-surface-box">
-        <strong className="t-item">在线字幕检索与下载</strong>
+        <InlineRow justify="between" wrap gap="2">
+          <strong className="t-item">在线字幕检索与下载</strong>
+          <InlineRow gap="2" wrap>
+            {providersInfo ? (
+              <Badge variant={translatorEnabled ? 'brand' : 'neutral'}>
+                {translatorEnabled
+                  ? `机翻就绪 · ${providersInfo.translator_provider || 'AI'}`
+                  : '机翻未启用'}
+              </Badge>
+            ) : null}
+            <label className="media-check-label">
+              <input
+                type="checkbox"
+                checked={syncStrm}
+                onChange={(e) => setSyncStrm(e.target.checked)}
+              />
+              同步更新 STRM
+            </label>
+          </InlineRow>
+        </InlineRow>
+
+        {providersInfo && !providersInfo.online_enabled ? (
+          <Callout tone="warn" title="在线字幕搜索尚未启用">
+            请先在「刮削中心 → 输出与水印」的字幕配置中启用在线字幕搜索。
+          </Callout>
+        ) : null}
+
+        {availableProviders.length > 0 ? (
+          <div className="u-grid u-gap-1">
+            <span className="t-label">字幕源筛选</span>
+            <div className="sub-chip-list">
+              <Chip
+                active={selectedProviders.length === 0}
+                onClick={() => setSelectedProviders([])}
+              >
+                全部启用源
+              </Chip>
+              {availableProviders.map((p) => {
+                const active = selectedProviders.includes(p.id);
+                const ready = p.enabled && (!p.requires_key || p.configured);
+                const dotClass = ready ? 'is-ready' : p.enabled ? 'is-warn' : 'is-off';
+                return (
+                  <Chip
+                    key={p.id}
+                    active={active}
+                    className={!p.enabled ? 'is-dimmed' : undefined}
+                    title={
+                      ready
+                        ? `${p.name}（已就绪）`
+                        : p.enabled
+                          ? `${p.name}（需配置凭据）`
+                          : `${p.name}（未启用）`
+                    }
+                    onClick={() => toggleProviderFilter(p.id)}
+                  >
+                    <span className={`sub-provider-dot ${dotClass}`} aria-hidden="true" />
+                    {p.name}
+                  </Chip>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
         <div className="media-field-grid">
           <div className="media-field-row">
             <label className="t-label" htmlFor="sub-search-num">
@@ -732,6 +1035,12 @@ export function SubtitlesTabPanel({
               className="input is-sm mono"
               value={searchNum}
               onChange={(e) => setSearchNum(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !searching) {
+                  e.preventDefault();
+                  void handleSearch();
+                }
+              }}
             />
           </div>
           <div className="media-field-row">
@@ -743,8 +1052,29 @@ export function SubtitlesTabPanel({
               className="input is-sm mono"
               value={searchLangs}
               onChange={(e) => setSearchLangs(e.target.value)}
+              placeholder="zh-Hans,zh-Hant,zh,ja"
             />
           </div>
+          {multiPartVideos.length > 0 ? (
+            <div className="media-field-row is-span-2">
+              <label className="t-label" htmlFor="sub-search-part">
+                目标视频分段（CD1 / CD2…）
+              </label>
+              <select
+                id="sub-search-part"
+                className="input is-sm"
+                value={selectedPart}
+                onChange={(e) => setSelectedPart(Number(e.target.value))}
+              >
+                <option value={0}>主视频 / 自动匹配</option>
+                {multiPartVideos.map((v) => (
+                  <option key={v.part} value={v.part}>
+                    CD{v.part} · {v.fileName}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
           <div className="media-field-row is-span-2">
             <label className="t-label" htmlFor="sub-search-title">
               标题关键词
@@ -755,6 +1085,12 @@ export function SubtitlesTabPanel({
                 className="input is-sm u-flex-1"
                 value={searchTitle}
                 onChange={(e) => setSearchTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !searching) {
+                    e.preventDefault();
+                    void handleSearch();
+                  }
+                }}
               />
               <Button
                 size="sm"
@@ -783,40 +1119,119 @@ export function SubtitlesTabPanel({
                 <tr>
                   <th>来源</th>
                   <th>名称 / 文件名</th>
-                  <th>语言</th>
+                  <th>语言 / 格式</th>
                   <th>评分 / 下载</th>
                   <th>操作</th>
                 </tr>
               </thead>
               <tbody>
-                {results.map((r) => {
-                  const key = `${r.Provider}:${r.ID}`;
+                {results.map((r, idx) => {
+                  const baseKey = `${r.Provider}:${r.ID || r.Filename}`;
+                  const rowKey = `${baseKey}:${idx}`;
+                  const pInfo = providerMap.get(r.Provider.toLowerCase());
+                  const langMeta = formatSubLangBadge(r.Lang);
+                  const fmt = inferSubFormat(r);
+                  const isZh = isChineseSubLang(r.Lang);
+                  const anyBusy = busyKey !== '';
+                  const isDownloadingLocal = busyKey === `local:${baseKey}:`;
+                  const isApplyingRaw = busyKey === `apply:${baseKey}:`;
+                  const isApplyingZh = busyKey === `apply:${baseKey}:zh-Hans`;
+                  const isApplyingBi = busyKey === `apply:${baseKey}:bilingual`;
+
                   return (
-                    <tr key={key}>
+                    <tr key={rowKey}>
                       <td>
-                        <span className="badge mono">{r.Provider}</span>
+                        <Badge variant={subProviderCategoryVariant(pInfo?.category)}>
+                          {pInfo?.name || r.Provider}
+                        </Badge>
                       </td>
                       <td>
-                        <div className="t-item">{r.Filename || r.Title}</div>
+                        <div className="t-item mono u-break-all">
+                          {r.Filename || r.Title}
+                        </div>
                         {r.Title && r.Filename && r.Title !== r.Filename ? (
                           <div className="t-meta">{r.Title}</div>
                         ) : null}
                       </td>
-                      <td>{r.Lang || '—'}</td>
-                      <td className="tnum">
+                      <td>
+                        <InlineRow gap="1" wrap>
+                          <Badge variant={langMeta.variant}>{langMeta.label}</Badge>
+                          {r.IsTranslated ? (
+                            <span
+                              title={
+                                r.SourceLang
+                                  ? `站点机翻（源语言：${r.SourceLang}）`
+                                  : '站点机翻字幕'
+                              }
+                            >
+                              <Badge variant="warn">站点机翻</Badge>
+                            </span>
+                          ) : null}
+                          {fmt ? <span className="badge mono">{fmt}</span> : null}
+                        </InlineRow>
+                      </td>
+                      <td className="tnum u-nowrap">
                         {r.Score ? r.Score.toFixed(1) : '—'} / {r.Downloads || 0}
                       </td>
                       <td>
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          loading={downloadingKey === key}
-                          disabled={downloadingKey !== ''}
-                          onClick={() => void handleDownload(r)}
-                        >
-                          <Download size={13} aria-hidden="true" />
-                          下载应用
-                        </Button>
+                        <InlineRow gap="1" wrap>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={anyBusy}
+                            title="在线预览前 80 行字幕"
+                            onClick={() => void openOnlinePreview(r)}
+                          >
+                            <Eye size={13} aria-hidden="true" />
+                            预览
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="secondary"
+                            loading={isDownloadingLocal}
+                            disabled={anyBusy && !isDownloadingLocal}
+                            title="下载字幕文件到本地浏览器"
+                            onClick={() => void handleDownloadLocal(r)}
+                          >
+                            <Download size={13} aria-hidden="true" />
+                            下载
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="primary"
+                            loading={isApplyingRaw}
+                            disabled={anyBusy && !isApplyingRaw}
+                            title="直接下载并应用到当前作品目录"
+                            onClick={() => void handleApply(r)}
+                          >
+                            应用
+                          </Button>
+                          {translatorEnabled && !isZh ? (
+                            <>
+                              <Button
+                                size="xs"
+                                variant="secondary"
+                                loading={isApplyingZh}
+                                disabled={anyBusy && !isApplyingZh}
+                                title="使用翻译器转为简体中文并应用到作品"
+                                onClick={() => void handleApply(r, 'zh-Hans')}
+                              >
+                                <Languages size={13} aria-hidden="true" />
+                                译简中应用
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="secondary"
+                                loading={isApplyingBi}
+                                disabled={anyBusy && !isApplyingBi}
+                                title="使用翻译器转为中外双语并应用到作品"
+                                onClick={() => void handleApply(r, 'bilingual')}
+                              >
+                                译双语应用
+                              </Button>
+                            </>
+                          ) : null}
+                        </InlineRow>
                       </td>
                     </tr>
                   );
@@ -826,6 +1241,162 @@ export function SubtitlesTabPanel({
           </TableWrap>
         ) : null}
       </div>
+
+      {/* 在线字幕轻量预览 Modal */}
+      <Modal
+        open={previewTarget !== null}
+        title={`字幕预览 · ${previewTarget?.Filename || previewTarget?.Title || ''}`}
+        className="sub-preview-modal"
+        close={() => setPreviewTarget(null)}
+        heading={
+          <InlineRow gap="2" className="u-min-w-0">
+            <FileText size={17} className="u-accent" aria-hidden="true" />
+            <h2 className="trunc">
+              {previewTarget?.Filename || previewTarget?.Title || '在线字幕预览'}
+            </h2>
+          </InlineRow>
+        }
+        footer={
+          <div className="sub-preview-footer">
+            <InlineRow gap="2" wrap>
+              {translatorEnabled ? (
+                <select
+                  className="input is-sm"
+                  aria-label="应用或下载时翻译模式"
+                  value={previewTranslateMode}
+                  onChange={(e) =>
+                    setPreviewTranslateMode(e.target.value as SubtitleTranslateMode)
+                  }
+                >
+                  <option value="">原样保存（不翻译）</option>
+                  <option value="zh-Hans">译为简体中文</option>
+                  <option value="zh-Hant">译为繁体中文</option>
+                  <option value="bilingual">译为双语对照</option>
+                </select>
+              ) : null}
+            </InlineRow>
+            <InlineRow gap="2" wrap>
+              <Button variant="secondary" onClick={() => setPreviewTarget(null)}>
+                关闭
+              </Button>
+              {previewTarget ? (
+                <Button
+                  variant="secondary"
+                  loading={busyKey.startsWith(
+                    `local:${previewTarget.Provider}:${previewTarget.ID || previewTarget.Filename}:`,
+                  )}
+                  disabled={busyKey !== ''}
+                  onClick={() =>
+                    void handleDownloadLocal(previewTarget, previewTranslateMode)
+                  }
+                >
+                  <Download size={14} aria-hidden="true" />
+                  {previewTranslateMode
+                    ? `译为${subTranslateModeLabel(previewTranslateMode)}下载`
+                    : '下载到本地'}
+                </Button>
+              ) : null}
+              {previewTarget ? (
+                <Button
+                  variant="primary"
+                  loading={busyKey.startsWith(
+                    `apply:${previewTarget.Provider}:${previewTarget.ID || previewTarget.Filename}:`,
+                  )}
+                  disabled={busyKey !== ''}
+                  onClick={() =>
+                    void handleApply(previewTarget, previewTranslateMode, {
+                      closePreview: true,
+                    })
+                  }
+                >
+                  <Subtitles size={14} aria-hidden="true" />
+                  {previewTranslateMode
+                    ? `译为${subTranslateModeLabel(previewTranslateMode)}应用到作品`
+                    : '直接应用到作品'}
+                </Button>
+              ) : null}
+            </InlineRow>
+          </div>
+        }
+      >
+        {previewLoading ? (
+          <Stack gap="2">
+            <Skeleton size="row" />
+            <Skeleton size="tall" />
+          </Stack>
+        ) : previewError ? (
+          <Callout
+            tone="danger"
+            title="无法加载字幕预览"
+            actions={
+              previewTarget ? (
+                <Button size="sm" onClick={() => void openOnlinePreview(previewTarget)}>
+                  重试
+                </Button>
+              ) : undefined
+            }
+          >
+            {previewError}
+          </Callout>
+        ) : previewData ? (
+          <Stack gap="3">
+            <div className="sub-preview-meta">
+              {previewTarget ? (
+                <Badge
+                  variant={subProviderCategoryVariant(
+                    providerMap.get(previewTarget.Provider.toLowerCase())?.category,
+                  )}
+                >
+                  {providerMap.get(previewTarget.Provider.toLowerCase())?.name ||
+                    previewTarget.Provider}
+                </Badge>
+              ) : null}
+              {previewTarget ? (
+                <Badge variant={formatSubLangBadge(previewTarget.Lang).variant}>
+                  {formatSubLangBadge(previewTarget.Lang).label}
+                </Badge>
+              ) : null}
+              {previewTarget?.IsTranslated ? (
+                <Badge variant="warn">站点机翻</Badge>
+              ) : null}
+              <span className="badge mono">
+                编码 {previewData.encoding || 'UTF-8'}
+              </span>
+              <span className="badge mono">
+                格式 {(previewData.format || 'SRT').toUpperCase()}
+              </span>
+              <span className="badge tnum">{previewData.cues} 条时间轴</span>
+              <span className="badge tnum">
+                共 {previewData.total_lines} 行
+                {previewData.truncated
+                  ? `（预览前 ${previewData.lines.length} 行）`
+                  : ''}
+              </span>
+              {previewData.size > 0 ? (
+                <span className="badge tnum">{formatBytes(previewData.size)}</span>
+              ) : null}
+            </div>
+
+            <div className="sub-preview-code" data-testid="media-sub-preview-lines">
+              {(previewData.lines ?? []).length === 0 ? (
+                <div className="u-p-4 t-meta u-center-text">字幕内容为空</div>
+              ) : (
+                previewData.lines.map((line, index) => (
+                  <div
+                    key={index}
+                    className={`sub-preview-line${
+                      isSubtitleTimingLine(line) ? ' is-timing' : ''
+                    }`}
+                  >
+                    <span className="sub-preview-lineno">{index + 1}</span>
+                    <span className="sub-preview-text">{line || ' '}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          </Stack>
+        ) : null}
+      </Modal>
 
       <SubtitleEditorModal
         open={editingSub !== null}

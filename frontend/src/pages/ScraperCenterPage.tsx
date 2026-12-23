@@ -64,6 +64,9 @@ interface ScraperSecrets {
   tpdbApiKey: string;
   translatorApiKey: string;
   opensubtitlesApiKey: string;
+  opensubtitlesPassword: string;
+  assrtToken: string;
+  githubToken: string;
   openapiWebhookSecret: string;
   aiApiKey: string;
 }
@@ -73,6 +76,9 @@ const EMPTY_SCRAPER_SECRETS: ScraperSecrets = {
   tpdbApiKey: '',
   translatorApiKey: '',
   opensubtitlesApiKey: '',
+  opensubtitlesPassword: '',
+  assrtToken: '',
+  githubToken: '',
   openapiWebhookSecret: '',
   aiApiKey: '',
 };
@@ -117,6 +123,13 @@ function normalizeScraperConfig(rawCfg: PublicAppConfig): PublicAppConfig {
     subtitle: {
       ...DEFAULT_SUBTITLE_CONFIG,
       ...(rawCfg.subtitle ?? {}),
+      online_providers:
+        rawCfg.subtitle?.online_providers ?? DEFAULT_SUBTITLE_CONFIG.online_providers,
+      preferred_langs:
+        rawCfg.subtitle?.preferred_langs ?? DEFAULT_SUBTITLE_CONFIG.preferred_langs,
+      github_repos: rawCfg.subtitle?.github_repos ?? [],
+      local_dirs: rawCfg.subtitle?.local_dirs ?? [],
+      custom_sources: rawCfg.subtitle?.custom_sources ?? [],
     },
     openapi: {
       ...DEFAULT_OPENAPI_CONFIG,
@@ -151,6 +164,13 @@ function buildCenterPatchSnapshot(
   const subtitleCfg = {
     ...DEFAULT_SUBTITLE_CONFIG,
     ...(config.subtitle ?? {}),
+    online_providers:
+      config.subtitle?.online_providers ?? DEFAULT_SUBTITLE_CONFIG.online_providers,
+    preferred_langs:
+      config.subtitle?.preferred_langs ?? DEFAULT_SUBTITLE_CONFIG.preferred_langs,
+    github_repos: config.subtitle?.github_repos ?? [],
+    local_dirs: config.subtitle?.local_dirs ?? [],
+    custom_sources: config.subtitle?.custom_sources ?? [],
   };
   const openapiCfg = {
     ...DEFAULT_OPENAPI_CONFIG,
@@ -178,8 +198,30 @@ function buildCenterPatchSnapshot(
       match_local: subtitleCfg.match_local,
       online_enabled: subtitleCfg.online_enabled,
       online_providers: subtitleCfg.online_providers,
+      opensubtitles_username: (subtitleCfg.opensubtitles_username ?? '').trim(),
+      github_repos: subtitleCfg.github_repos,
+      github_raw_base_url: (subtitleCfg.github_raw_base_url ?? '').trim(),
+      local_dirs: subtitleCfg.local_dirs,
+      subtitlecat_base_url: (subtitleCfg.subtitlecat_base_url ?? '').trim(),
+      subhd_base_url: (subtitleCfg.subhd_base_url ?? '').trim(),
+      zimuku_base_url: (subtitleCfg.zimuku_base_url ?? '').trim(),
+      custom_sources: subtitleCfg.custom_sources.map((src) => ({
+        ...src,
+        id: src.id.trim(),
+        name: src.name.trim(),
+        url_template: src.url_template.trim(),
+        list_path: (src.list_path ?? '').trim(),
+        field_id: (src.field_id ?? '').trim(),
+        field_title: (src.field_title ?? '').trim(),
+        field_lang: (src.field_lang ?? '').trim(),
+        field_filename: (src.field_filename ?? '').trim(),
+        field_url: (src.field_url ?? '').trim(),
+        field_downloads: (src.field_downloads ?? '').trim(),
+      })),
       preferred_langs: subtitleCfg.preferred_langs,
       auto_backfill: subtitleCfg.auto_backfill,
+      auto_translate: Boolean(subtitleCfg.auto_translate),
+      translate_mode: subtitleCfg.translate_mode || 'zh-Hans',
     },
     openapi: {
       enabled: openapiCfg.enabled,
@@ -209,6 +251,15 @@ function buildCenterPatchSnapshot(
   }
   if (secrets.opensubtitlesApiKey.trim() && patch.subtitle) {
     patch.subtitle.opensubtitles_api_key = secrets.opensubtitlesApiKey.trim();
+  }
+  if (secrets.opensubtitlesPassword.trim() && patch.subtitle) {
+    patch.subtitle.opensubtitles_password = secrets.opensubtitlesPassword.trim();
+  }
+  if (secrets.assrtToken.trim() && patch.subtitle) {
+    patch.subtitle.assrt_token = secrets.assrtToken.trim();
+  }
+  if (secrets.githubToken.trim() && patch.subtitle) {
+    patch.subtitle.github_token = secrets.githubToken.trim();
   }
   if (secrets.openapiWebhookSecret.trim() && patch.openapi) {
     patch.openapi.webhook_secret = secrets.openapiWebhookSecret.trim();
@@ -556,10 +607,23 @@ export function ScraperCenterPage({
                 <MediaSubtitleSection
                   config={config}
                   opensubtitlesApiKeyInput={secrets.opensubtitlesApiKey}
+                  opensubtitlesPasswordInput={secrets.opensubtitlesPassword}
+                  assrtTokenInput={secrets.assrtToken}
+                  githubTokenInput={secrets.githubToken}
                   onChange={setConfig}
                   onOpensubtitlesApiKeyChange={(opensubtitlesApiKey) =>
                     setSecrets((s) => ({ ...s, opensubtitlesApiKey }))
                   }
+                  onOpensubtitlesPasswordChange={(opensubtitlesPassword) =>
+                    setSecrets((s) => ({ ...s, opensubtitlesPassword }))
+                  }
+                  onAssrtTokenChange={(assrtToken) =>
+                    setSecrets((s) => ({ ...s, assrtToken }))
+                  }
+                  onGithubTokenChange={(githubToken) =>
+                    setSecrets((s) => ({ ...s, githubToken }))
+                  }
+                  onNavigate={onNavigate}
                 />
               </Panel>
               <div className="settings-col">

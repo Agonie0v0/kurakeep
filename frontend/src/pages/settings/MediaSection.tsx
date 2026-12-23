@@ -1,10 +1,11 @@
-import { FolderRoot, Link2, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { FolderRoot, Link2, Plus, RefreshCw, Sparkles, Subtitles, Trash2 } from 'lucide-react';
 import { TagListInput } from '../../components/TagListInput';
-import { Button, InlineRow, Segmented, Stack } from '../../components/ui';
+import { Badge, Button, InlineRow, Segmented, Stack } from '../../components/ui';
 import type {
   ArtworkConfig,
   CoverConfig,
   CoverMode,
+  CustomSubtitleSource,
   CustomWatermarkRule,
   NavPage,
   OverwritePolicy,
@@ -12,6 +13,7 @@ import type {
   PublicAppConfig,
   PublicStrmConfig,
   SubtitleConfig,
+  SubtitleTranslateMode,
   WatermarkPosition,
   WatermarkStyle,
 } from '../../types/api';
@@ -68,11 +70,35 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   enabled: true,
   match_local: true,
   online_enabled: false,
-  online_providers: ['opensubtitles', 'subtitlecat'],
+  online_providers: [
+    'subtitlecat',
+    'assrt',
+    'subhd',
+    'zimuku',
+    'github',
+    'local_dir',
+    'opensubtitles',
+  ],
   opensubtitles_api_key_set: false,
   opensubtitles_api_key_masked: '',
-  preferred_langs: ['zh-Hans', 'zh-Hant', 'zh', 'en'],
+  opensubtitles_username: '',
+  opensubtitles_password_set: false,
+  opensubtitles_password_masked: '',
+  assrt_token_set: false,
+  assrt_token_masked: '',
+  github_token_set: false,
+  github_token_masked: '',
+  github_repos: [],
+  github_raw_base_url: '',
+  local_dirs: [],
+  subtitlecat_base_url: '',
+  subhd_base_url: '',
+  zimuku_base_url: '',
+  custom_sources: [],
+  preferred_langs: ['zh-Hans', 'zh-Hant', 'zh', 'ja', 'en'],
   auto_backfill: false,
+  auto_translate: false,
+  translate_mode: 'zh-Hans',
 };
 
 export function parseCapturePercents(raw: string): number[] {
@@ -118,8 +144,13 @@ function normalizeHexInput(raw: string | undefined): string {
   return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : '#10B981';
 }
 const SUBTITLE_PROVIDER_PRESETS = [
-  { id: 'opensubtitles', label: 'OpenSubtitles' },
-  { id: 'subtitlecat', label: 'SubtitleCat' },
+  { id: 'subtitlecat', label: 'SubtitleCat（日区主力）', group: '日区高命中' },
+  { id: 'assrt', label: '伪射手 Assrt', group: '中文社区' },
+  { id: 'subhd', label: 'SubHD 字幕站', group: '中文社区' },
+  { id: 'zimuku', label: 'Zimuku 字幕库', group: '中文社区' },
+  { id: 'github', label: 'GitHub 日区字幕仓', group: '开源 / 离线库' },
+  { id: 'local_dir', label: '本地/NAS 字幕库', group: '开源 / 离线库' },
+  { id: 'opensubtitles', label: 'OpenSubtitles', group: '通用国际' },
 ] as const;
 
 export interface MediaCoverSectionProps {
@@ -139,8 +170,15 @@ export interface MediaArtworkSectionProps {
 export interface MediaSubtitleSectionProps {
   config: PublicAppConfig;
   opensubtitlesApiKeyInput: string;
+  opensubtitlesPasswordInput?: string;
+  assrtTokenInput?: string;
+  githubTokenInput?: string;
   onChange: (next: PublicAppConfig) => void;
   onOpensubtitlesApiKeyChange: (val: string) => void;
+  onOpensubtitlesPasswordChange?: (val: string) => void;
+  onAssrtTokenChange?: (val: string) => void;
+  onGithubTokenChange?: (val: string) => void;
+  onNavigate?: (page: NavPage, subTab?: string) => void;
 }
 
 export interface MediaAiSectionProps {
@@ -554,12 +592,26 @@ export function MediaArtworkSection({
 export function MediaSubtitleSection({
   config,
   opensubtitlesApiKeyInput,
+  opensubtitlesPasswordInput = '',
+  assrtTokenInput = '',
+  githubTokenInput = '',
   onChange,
   onOpensubtitlesApiKeyChange,
+  onOpensubtitlesPasswordChange,
+  onAssrtTokenChange,
+  onGithubTokenChange,
+  onNavigate,
 }: MediaSubtitleSectionProps) {
   const sub: SubtitleConfig = {
     ...DEFAULT_SUBTITLE_CONFIG,
     ...(config.subtitle ?? {}),
+    online_providers:
+      config.subtitle?.online_providers ?? DEFAULT_SUBTITLE_CONFIG.online_providers,
+    preferred_langs:
+      config.subtitle?.preferred_langs ?? DEFAULT_SUBTITLE_CONFIG.preferred_langs,
+    github_repos: config.subtitle?.github_repos ?? [],
+    local_dirs: config.subtitle?.local_dirs ?? [],
+    custom_sources: config.subtitle?.custom_sources ?? [],
   };
 
   const updateSub = (patch: Partial<SubtitleConfig>) => {
@@ -577,8 +629,62 @@ export function MediaSubtitleSection({
     updateSub({ online_providers: next });
   };
 
+  const customSources = sub.custom_sources ?? [];
+
+  const updateCustomSource = (idx: number, patch: Partial<CustomSubtitleSource>) => {
+    const next = customSources.map((src, i) =>
+      i === idx ? { ...src, ...patch } : src,
+    );
+    updateSub({ custom_sources: next });
+  };
+
+  const handleAddCustomSource = () => {
+    const existingIds = new Set(customSources.map((s) => s.id));
+    let seq = customSources.length + 1;
+    while (existingIds.has(`custom_${seq}`)) {
+      seq += 1;
+    }
+    updateSub({
+      custom_sources: [
+        ...customSources,
+        {
+          id: `custom_${seq}`,
+          name: `自定义源 ${seq}`,
+          enabled: true,
+          url_template: '',
+          list_path: '',
+          field_title: '',
+          field_lang: '',
+          field_filename: '',
+          field_url: '',
+        },
+      ],
+    });
+  };
+
+  const handleRemoveCustomSource = (idx: number) => {
+    updateSub({
+      custom_sources: customSources.filter((_, i) => i !== idx),
+    });
+  };
+
   return (
-    <Block title="字幕管理与在线补齐">
+    <Block
+      title="字幕管理与在线补齐"
+      actions={
+        onNavigate ? (
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => onNavigate('subtitles', 'search')}
+          >
+            <Subtitles size={13} aria-hidden="true" />
+            前往字幕中心
+          </Button>
+        ) : undefined
+      }
+    >
+      {/* 基础开关区 */}
       <div className="switch-grid-2">
         <SwitchRow
           title="启用字幕管理"
@@ -604,31 +710,21 @@ export function MediaSubtitleSection({
           onChange={(v) => updateSub({ auto_backfill: v })}
           ariaLabel="补齐时自动下载缺失字幕"
         />
+        <SwitchRow
+          title="无中字时自动机翻外语字幕"
+          desc="找不到现成中字时，复用翻译器自动将日/英字幕译为中字。"
+          checked={Boolean(sub.auto_translate)}
+          onChange={(v) => updateSub({ auto_translate: v })}
+          ariaLabel="无中字时自动机翻外语字幕"
+        />
       </div>
 
+      {/* 语言、机翻模式与在线源 */}
       <div className="field-grid">
-        <Field label="在线字幕源">
-          <div className="u-flex u-wrap u-gap-2">
-            {SUBTITLE_PROVIDER_PRESETS.map((p) => {
-              const active = (sub.online_providers ?? []).includes(p.id);
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`chip${active ? ' on' : ''}`}
-                  aria-pressed={active}
-                  onClick={() => toggleProvider(p.id)}
-                >
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-        </Field>
-
         <Field
           label="首选字幕语言（逗号分隔）"
           htmlFor="cfg-sub-langs"
+          hint="推荐：zh-Hans, zh-Hant, zh, ja, en（含 ja 便于无中字时自动机翻）。"
         >
           <TagListInput
             id="cfg-sub-langs"
@@ -636,43 +732,521 @@ export function MediaSubtitleSection({
             separator={/[,，\s]+/}
             value={sub.preferred_langs ?? []}
             onChange={(preferred_langs) => updateSub({ preferred_langs })}
-            placeholder="zh-Hans, zh-Hant, zh, en"
+            placeholder="zh-Hans, zh-Hant, zh, ja, en"
+          />
+        </Field>
+
+        <Field
+          label="机翻输出模式"
+          htmlFor="cfg-sub-translate-mode"
+          hint="触发自动机翻或批量补齐时的默认译文格式。"
+        >
+          <SelectInput
+            id="cfg-sub-translate-mode"
+            value={sub.translate_mode || 'zh-Hans'}
+            onChange={(e) =>
+              updateSub({
+                translate_mode: e.target.value as SubtitleTranslateMode,
+              })
+            }
+          >
+            <option value="zh-Hans">简体中文（zh-Hans）</option>
+            <option value="zh-Hant">繁体中文（zh-Hant）</option>
+            <option value="bilingual">中外双语对照（bilingual）</option>
+          </SelectInput>
+        </Field>
+
+        <div className="field-span-2">
+          <Field
+            label="在线字幕源"
+            hint="日区主力：SubtitleCat；中文社区：伪射手 / SubHD / Zimuku；开源离线库：GitHub 字幕仓 / 本地目录；国际通用：OpenSubtitles。"
+          >
+            <div className="u-flex u-wrap u-gap-2">
+              {SUBTITLE_PROVIDER_PRESETS.map((p) => {
+                const active = (sub.online_providers ?? []).includes(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className={`chip${active ? ' on' : ''}`}
+                    aria-pressed={active}
+                    title={`${p.group} · ${p.id}`}
+                    onClick={() => toggleProvider(p.id)}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+          </Field>
+        </div>
+
+        {/* 高命中日区字幕库配置 */}
+        <div className="field-span-2">
+          <Field
+            label="GitHub 日区字幕仓库"
+            htmlFor="cfg-sub-gh-repos"
+            hint="逗号或换行分隔，支持 owner/repo 或 owner/repo@branch 格式（自动建索引并直连下载）。"
+          >
+            <TagListInput
+              id="cfg-sub-gh-repos"
+              mono
+              value={sub.github_repos ?? []}
+              onChange={(github_repos) => updateSub({ github_repos })}
+              placeholder="owner/repo@main, owner/jav-subtitles"
+            />
+          </Field>
+        </div>
+
+        <Field
+          label="GitHub Raw 加速镜像 BaseURL"
+          htmlFor="cfg-sub-gh-raw"
+          hint="可选，留空使用 https://raw.githubusercontent.com。"
+        >
+          <TextInput
+            id="cfg-sub-gh-raw"
+            type="text"
+            mono
+            value={sub.github_raw_base_url ?? ''}
+            onChange={(e) => updateSub({ github_raw_base_url: e.target.value })}
+            placeholder="https://raw.githubusercontent.com"
+          />
+        </Field>
+
+        <Field
+          label="GitHub Token（提升 API 速率）"
+          htmlFor="cfg-sub-gh-token"
+          extra={
+            <SecretStatusExtra
+              isSet={Boolean(sub.github_token_set)}
+              masked={sub.github_token_masked}
+              inputValue={githubTokenInput}
+              onStageClear={() => onGithubTokenChange?.(CLEAR_SECRET_SENTINEL)}
+              onUndoClear={() => onGithubTokenChange?.('')}
+            />
+          }
+        >
+          <TextInput
+            id="cfg-sub-gh-token"
+            type="password"
+            mono
+            value={
+              githubTokenInput === CLEAR_SECRET_SENTINEL ? '' : githubTokenInput
+            }
+            onChange={(e) => onGithubTokenChange?.(e.target.value)}
+            placeholder={
+              githubTokenInput === CLEAR_SECRET_SENTINEL
+                ? '保存后清空，输入新值可替换'
+                : sub.github_token_set
+                  ? '留空保持不变'
+                  : '可选，ghp_...（解除 60次/小时 限制）'
+            }
           />
         </Field>
 
         <div className="field-span-2">
           <Field
-            label="OpenSubtitles API Key"
-            htmlFor="cfg-sub-os-key"
-            extra={
-              <SecretStatusExtra
-                isSet={sub.opensubtitles_api_key_set}
-                masked={sub.opensubtitles_api_key_masked}
-                inputValue={opensubtitlesApiKeyInput}
-                onStageClear={() => onOpensubtitlesApiKeyChange(CLEAR_SECRET_SENTINEL)}
-                onUndoClear={() => onOpensubtitlesApiKeyChange('')}
-              />
-            }
+            label="本地 / NAS 离线字幕库目录"
+            htmlFor="cfg-sub-local-dirs"
+            hint="填写容器可访问的本地字幕集合目录（支持 .srt/.ass/.vtt/.zip 按番号自动匹配）。"
           >
-            <TextInput
-              id="cfg-sub-os-key"
-              type="password"
+            <TagListInput
+              id="cfg-sub-local-dirs"
               mono
-              value={
-                opensubtitlesApiKeyInput === CLEAR_SECRET_SENTINEL
-                  ? ''
-                  : opensubtitlesApiKeyInput
-              }
-              onChange={(e) => onOpensubtitlesApiKeyChange(e.target.value)}
-              placeholder={
-                opensubtitlesApiKeyInput === CLEAR_SECRET_SENTINEL
-                  ? '保存后清空，输入新值可替换'
-                  : sub.opensubtitles_api_key_set
-                    ? '留空保持不变'
-                    : '输入 OpenSubtitles API Key'
-              }
+              value={sub.local_dirs ?? []}
+              onChange={(local_dirs) => updateSub({ local_dirs })}
+              placeholder="/subtitles, /nas/jav-subtitles"
             />
           </Field>
+        </div>
+
+        {/* 凭据与站点镜像配置（折叠面板） */}
+        <details className="field-span-2 setup-fold">
+          <summary>凭据与站点镜像（Assrt / OpenSubtitles / 自定义域名）</summary>
+          <div className="field-grid">
+            <div className="field-span-2">
+              <Field
+                label="伪射手 Assrt API Token"
+                htmlFor="cfg-sub-assrt-token"
+                extra={
+                  <SecretStatusExtra
+                    isSet={Boolean(sub.assrt_token_set)}
+                    masked={sub.assrt_token_masked}
+                    inputValue={assrtTokenInput}
+                    onStageClear={() =>
+                      onAssrtTokenChange?.(CLEAR_SECRET_SENTINEL)
+                    }
+                    onUndoClear={() => onAssrtTokenChange?.('')}
+                  />
+                }
+              >
+                <TextInput
+                  id="cfg-sub-assrt-token"
+                  type="password"
+                  mono
+                  value={
+                    assrtTokenInput === CLEAR_SECRET_SENTINEL
+                      ? ''
+                      : assrtTokenInput
+                  }
+                  onChange={(e) => onAssrtTokenChange?.(e.target.value)}
+                  placeholder={
+                    assrtTokenInput === CLEAR_SECRET_SENTINEL
+                      ? '保存后清空，输入新值可替换'
+                      : sub.assrt_token_set
+                        ? '留空保持不变'
+                        : '输入伪射手 Assrt API Token'
+                  }
+                />
+              </Field>
+            </div>
+
+            <div className="field-span-2">
+              <Field
+                label="OpenSubtitles API Key"
+                htmlFor="cfg-sub-os-key"
+                extra={
+                  <SecretStatusExtra
+                    isSet={sub.opensubtitles_api_key_set}
+                    masked={sub.opensubtitles_api_key_masked}
+                    inputValue={opensubtitlesApiKeyInput}
+                    onStageClear={() =>
+                      onOpensubtitlesApiKeyChange(CLEAR_SECRET_SENTINEL)
+                    }
+                    onUndoClear={() => onOpensubtitlesApiKeyChange('')}
+                  />
+                }
+              >
+                <TextInput
+                  id="cfg-sub-os-key"
+                  type="password"
+                  mono
+                  value={
+                    opensubtitlesApiKeyInput === CLEAR_SECRET_SENTINEL
+                      ? ''
+                      : opensubtitlesApiKeyInput
+                  }
+                  onChange={(e) => onOpensubtitlesApiKeyChange(e.target.value)}
+                  placeholder={
+                    opensubtitlesApiKeyInput === CLEAR_SECRET_SENTINEL
+                      ? '保存后清空，输入新值可替换'
+                      : sub.opensubtitles_api_key_set
+                        ? '留空保持不变'
+                        : '输入 OpenSubtitles API Key'
+                  }
+                />
+              </Field>
+            </div>
+
+            <Field
+              label="OpenSubtitles 用户名"
+              htmlFor="cfg-sub-os-user"
+              hint="可选，登录账号可提升每日下载额度。"
+            >
+              <TextInput
+                id="cfg-sub-os-user"
+                type="text"
+                mono
+                value={sub.opensubtitles_username ?? ''}
+                onChange={(e) =>
+                  updateSub({ opensubtitles_username: e.target.value })
+                }
+                placeholder="OpenSubtitles 用户名"
+              />
+            </Field>
+
+            <Field
+              label="OpenSubtitles 密码"
+              htmlFor="cfg-sub-os-pass"
+              extra={
+                <SecretStatusExtra
+                  isSet={Boolean(sub.opensubtitles_password_set)}
+                  masked={sub.opensubtitles_password_masked}
+                  inputValue={opensubtitlesPasswordInput}
+                  onStageClear={() =>
+                    onOpensubtitlesPasswordChange?.(CLEAR_SECRET_SENTINEL)
+                  }
+                  onUndoClear={() => onOpensubtitlesPasswordChange?.('')}
+                />
+              }
+            >
+              <TextInput
+                id="cfg-sub-os-pass"
+                type="password"
+                mono
+                value={
+                  opensubtitlesPasswordInput === CLEAR_SECRET_SENTINEL
+                    ? ''
+                    : opensubtitlesPasswordInput
+                }
+                onChange={(e) => onOpensubtitlesPasswordChange?.(e.target.value)}
+                placeholder={
+                  opensubtitlesPasswordInput === CLEAR_SECRET_SENTINEL
+                    ? '保存后清空，输入新值可替换'
+                    : sub.opensubtitles_password_set
+                      ? '留空保持不变'
+                      : '输入 OpenSubtitles 密码'
+                }
+              />
+            </Field>
+
+            <Field
+              label="SubtitleCat 镜像地址"
+              htmlFor="cfg-sub-cat-url"
+              hint="留空使用官方默认域名。"
+            >
+              <TextInput
+                id="cfg-sub-cat-url"
+                type="text"
+                mono
+                value={sub.subtitlecat_base_url ?? ''}
+                onChange={(e) =>
+                  updateSub({ subtitlecat_base_url: e.target.value })
+                }
+                placeholder="https://www.subtitlecat.com"
+              />
+            </Field>
+
+            <Field
+              label="SubHD 镜像地址"
+              htmlFor="cfg-sub-subhd-url"
+              hint="留空使用官方默认域名。"
+            >
+              <TextInput
+                id="cfg-sub-subhd-url"
+                type="text"
+                mono
+                value={sub.subhd_base_url ?? ''}
+                onChange={(e) => updateSub({ subhd_base_url: e.target.value })}
+                placeholder="https://subhd.tv"
+              />
+            </Field>
+
+            <div className="field-span-2">
+              <Field
+                label="Zimuku 镜像地址"
+                htmlFor="cfg-sub-zimuku-url"
+                hint="留空使用官方默认域名。"
+              >
+                <TextInput
+                  id="cfg-sub-zimuku-url"
+                  type="text"
+                  mono
+                  value={sub.zimuku_base_url ?? ''}
+                  onChange={(e) =>
+                    updateSub({ zimuku_base_url: e.target.value })
+                  }
+                  placeholder="https://zimuku.org"
+                />
+              </Field>
+            </div>
+          </div>
+        </details>
+
+        {/* 自定义字幕源管理 */}
+        <div className="field-span-2" data-testid="custom-subtitle-sources">
+          <Stack gap="2">
+            <InlineRow justify="between" gap="2" wrap>
+              <div>
+                <InlineRow gap="2">
+                  <span className="t-label">自定义字幕源（JSON API / 直链）</span>
+                  {customSources.length > 0 ? (
+                    <Badge variant="neutral">{customSources.length}</Badge>
+                  ) : null}
+                </InlineRow>
+                <div className="t-meta">
+                  URL 模板支持 <code className="mono">{'{number}'}</code> /{' '}
+                  <code className="mono">{'{query}'}</code> /{' '}
+                  <code className="mono">{'{title}'}</code>{' '}
+                  占位符；响应支持 JSON 列表映射或直接返回字幕文件。
+                </div>
+              </div>
+              <Button
+                size="xs"
+                variant="secondary"
+                data-testid="add-custom-subtitle-source-btn"
+                onClick={handleAddCustomSource}
+              >
+                <Plus size={13} aria-hidden="true" />
+                添加自定义源
+              </Button>
+            </InlineRow>
+
+            {customSources.length === 0 ? (
+              <div className="kv">
+                <span className="t-meta">
+                  暂无自定义字幕源；可点击右上角添加私有字幕站 API 或直链模板。
+                </span>
+              </div>
+            ) : (
+              <Stack gap="2">
+                {customSources.map((src, idx) => (
+                  <div
+                    key={idx}
+                    className="kv u-gap-2"
+                    data-testid={`custom-subtitle-source-${idx}`}
+                  >
+                    <Stack gap="2" className="u-w-full">
+                      <InlineRow gap="2" wrap justify="between">
+                        <InlineRow gap="2" wrap>
+                          <label className="u-inline-flex u-items-center u-gap-1 t-meta">
+                            <input
+                              type="checkbox"
+                              checked={src.enabled}
+                              aria-label={`启用第 ${idx + 1} 个自定义字幕源`}
+                              onChange={(e) =>
+                                updateCustomSource(idx, {
+                                  enabled: e.target.checked,
+                                })
+                              }
+                            />
+                            启用
+                          </label>
+                          <TextInput
+                            style={{ width: '160px' }}
+                            value={src.name}
+                            placeholder="名称，如 自建字幕站"
+                            aria-label={`第 ${idx + 1} 个自定义字幕源名称`}
+                            onChange={(e) =>
+                              updateCustomSource(idx, { name: e.target.value })
+                            }
+                          />
+                          <TextInput
+                            mono
+                            style={{ width: '140px' }}
+                            value={src.id}
+                            placeholder="唯一 ID，如 custom_1"
+                            aria-label={`第 ${idx + 1} 个自定义字幕源 ID`}
+                            onChange={(e) =>
+                              updateCustomSource(idx, { id: e.target.value })
+                            }
+                          />
+                        </InlineRow>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          aria-label={`删除第 ${idx + 1} 个自定义字幕源`}
+                          onClick={() => handleRemoveCustomSource(idx)}
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                          删除
+                        </Button>
+                      </InlineRow>
+
+                      <div className="field-grid">
+                        <div className="field-span-2">
+                          <Field
+                            label="URL 模板"
+                            htmlFor={`cfg-sub-custom-url-${idx}`}
+                          >
+                            <TextInput
+                              id={`cfg-sub-custom-url-${idx}`}
+                              mono
+                              value={src.url_template}
+                              placeholder="https://example.com/api/subtitles?q={number}"
+                              onChange={(e) =>
+                                updateCustomSource(idx, {
+                                  url_template: e.target.value,
+                                })
+                              }
+                            />
+                          </Field>
+                        </div>
+
+                        <div className="field-span-2">
+                          <Field
+                            label="JSON 列表路径（list_path）"
+                            htmlFor={`cfg-sub-custom-list-${idx}`}
+                            hint="留空表示响应根即数组；嵌套对象可用点路径，如 data.items。"
+                          >
+                            <TextInput
+                              id={`cfg-sub-custom-list-${idx}`}
+                              mono
+                              value={src.list_path ?? ''}
+                              placeholder="data.items"
+                              onChange={(e) =>
+                                updateCustomSource(idx, {
+                                  list_path: e.target.value,
+                                })
+                              }
+                            />
+                          </Field>
+                        </div>
+
+                        <Field
+                          label="标题字段（field_title）"
+                          htmlFor={`cfg-sub-custom-ftitle-${idx}`}
+                        >
+                          <TextInput
+                            id={`cfg-sub-custom-ftitle-${idx}`}
+                            mono
+                            value={src.field_title ?? ''}
+                            placeholder="默认 title"
+                            onChange={(e) =>
+                              updateCustomSource(idx, {
+                                field_title: e.target.value,
+                              })
+                            }
+                          />
+                        </Field>
+
+                        <Field
+                          label="语言字段（field_lang）"
+                          htmlFor={`cfg-sub-custom-flang-${idx}`}
+                        >
+                          <TextInput
+                            id={`cfg-sub-custom-flang-${idx}`}
+                            mono
+                            value={src.field_lang ?? ''}
+                            placeholder="默认 lang"
+                            onChange={(e) =>
+                              updateCustomSource(idx, {
+                                field_lang: e.target.value,
+                              })
+                            }
+                          />
+                        </Field>
+
+                        <Field
+                          label="文件名字段（field_filename）"
+                          htmlFor={`cfg-sub-custom-ffilename-${idx}`}
+                        >
+                          <TextInput
+                            id={`cfg-sub-custom-ffilename-${idx}`}
+                            mono
+                            value={src.field_filename ?? ''}
+                            placeholder="默认 filename"
+                            onChange={(e) =>
+                              updateCustomSource(idx, {
+                                field_filename: e.target.value,
+                              })
+                            }
+                          />
+                        </Field>
+
+                        <Field
+                          label="下载链接字段（field_url）"
+                          htmlFor={`cfg-sub-custom-furl-${idx}`}
+                        >
+                          <TextInput
+                            id={`cfg-sub-custom-furl-${idx}`}
+                            mono
+                            value={src.field_url ?? ''}
+                            placeholder="默认 url"
+                            onChange={(e) =>
+                              updateCustomSource(idx, {
+                                field_url: e.target.value,
+                              })
+                            }
+                          />
+                        </Field>
+                      </div>
+                    </Stack>
+                  </div>
+                ))}
+              </Stack>
+            )}
+          </Stack>
         </div>
       </div>
     </Block>
@@ -900,11 +1474,17 @@ export function MediaSection({
   config,
   capturePercentsText,
   opensubtitlesApiKeyInput,
+  opensubtitlesPasswordInput,
+  assrtTokenInput,
+  githubTokenInput,
   aiApiKeyInput,
   ffmpegAvailable,
   onChange,
   onCapturePercentsChange,
   onOpensubtitlesApiKeyChange,
+  onOpensubtitlesPasswordChange,
+  onAssrtTokenChange,
+  onGithubTokenChange,
   onAiApiKeyChange,
   onNavigate,
   onStrmSecretRotated,
@@ -916,8 +1496,15 @@ export function MediaSection({
       <MediaSubtitleSection
         config={config}
         opensubtitlesApiKeyInput={opensubtitlesApiKeyInput}
+        opensubtitlesPasswordInput={opensubtitlesPasswordInput}
+        assrtTokenInput={assrtTokenInput}
+        githubTokenInput={githubTokenInput}
         onChange={onChange}
         onOpensubtitlesApiKeyChange={onOpensubtitlesApiKeyChange}
+        onOpensubtitlesPasswordChange={onOpensubtitlesPasswordChange}
+        onAssrtTokenChange={onAssrtTokenChange}
+        onGithubTokenChange={onGithubTokenChange}
+        onNavigate={onNavigate}
       />
       <Divider />
       <MediaCoverSection

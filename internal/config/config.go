@@ -775,7 +775,7 @@ func (c AppConfig) RedactedCopy() AppConfig {
 	out.TPDB.APIKey = ""
 	out.Scraper.redact()
 	out.Translator.redact()
-	out.Subtitle.OpenSubtitlesAPIKey = ""
+	out.Subtitle.redact()
 	out.OpenAPI.WebhookSecret = ""
 	out.Ai.APIKey = ""
 	out.Notify.ProxyURL = stripProxyURLCredentials(out.Notify.ProxyURL)
@@ -809,6 +809,21 @@ func (c *AppConfig) ImportFromConfig(incoming AppConfig) {
 	next.Translator.APIKey = mergeImportedSecret(next.Translator.APIKey, c.Translator.APIKey)
 	next.Translator.CustomHeaders = MergeImportedSensitiveMap(next.Translator.CustomHeaders, c.Translator.CustomHeaders)
 	next.Subtitle.OpenSubtitlesAPIKey = mergeImportedSecret(next.Subtitle.OpenSubtitlesAPIKey, c.Subtitle.OpenSubtitlesAPIKey)
+	next.Subtitle.OpenSubtitlesPass = mergeImportedSecret(next.Subtitle.OpenSubtitlesPass, c.Subtitle.OpenSubtitlesPass)
+	next.Subtitle.AssrtToken = mergeImportedSecret(next.Subtitle.AssrtToken, c.Subtitle.AssrtToken)
+	next.Subtitle.GitHubToken = mergeImportedSecret(next.Subtitle.GitHubToken, c.Subtitle.GitHubToken)
+	prevSubSources := make(map[string]CustomSubtitleSource, len(c.Subtitle.CustomSources))
+	for _, src := range c.Subtitle.CustomSources {
+		if id := strings.ToLower(strings.TrimSpace(src.ID)); id != "" {
+			prevSubSources[id] = src
+		}
+	}
+	for i := range next.Subtitle.CustomSources {
+		id := strings.ToLower(strings.TrimSpace(next.Subtitle.CustomSources[i].ID))
+		if prevSrc, ok := prevSubSources[id]; ok {
+			next.Subtitle.CustomSources[i].Headers = MergeImportedSensitiveMap(next.Subtitle.CustomSources[i].Headers, prevSrc.Headers)
+		}
+	}
 	next.OpenAPI.WebhookSecret = mergeImportedSecret(next.OpenAPI.WebhookSecret, c.OpenAPI.WebhookSecret)
 	next.Scraper.ProxyURL = MergeImportedProxyURL(next.Scraper.ProxyURL, c.Scraper.ProxyURL)
 	next.Notify.ProxyURL = MergeImportedProxyURL(next.Notify.ProxyURL, c.Notify.ProxyURL)

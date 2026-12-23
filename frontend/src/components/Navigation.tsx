@@ -12,6 +12,7 @@ import {
   Radar,
   Settings,
   ShieldCheck,
+  Subtitles,
   Terminal,
   Users,
   X,
@@ -31,6 +32,7 @@ import type {
   ScraperTabId,
   SettingsTabId,
   StrmTabId,
+  SubtitleTabId,
 } from '../types/api';
 
 export interface NavTabDef<T extends NavSubTab = NavSubTab> {
@@ -168,6 +170,31 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
         id: 'history',
         label: '入库记录',
         keywords: '入库记录 历史 表格 history',
+      },
+    ],
+  },
+  {
+    id: 'subtitles',
+    name: '字幕中心',
+    icon: Subtitles,
+    keywords:
+      '字幕中心 字幕搜索 日区字幕 中文字幕 SubtitleCat 伪射手 SubHD Zimuku GitHub 翻译 subtitles',
+    defaultTab: 'search',
+    tabs: [
+      {
+        id: 'search',
+        label: '全网搜字幕',
+        keywords: '番号 搜字幕 下载 预览 翻译',
+      },
+      {
+        id: 'missing',
+        label: '日区缺字幕',
+        keywords: '日区 缺字幕 批量匹配 补齐',
+      },
+      {
+        id: 'sources',
+        label: '数据源状态',
+        keywords: '字幕源 连通性 配置',
       },
     ],
   },
@@ -360,7 +387,7 @@ export const NAV_GROUPS: readonly NavGroupDef[] = [
   {
     id: 'media',
     label: '媒体管理',
-    sectionIds: ['library', 'actors', 'strm', 'maintenance', 'explorer'],
+    sectionIds: ['library', 'subtitles', 'actors', 'strm', 'maintenance', 'explorer'],
   },
   {
     id: 'system',
@@ -389,6 +416,7 @@ export interface ResolvedNavRoute {
 const SCRAPER_TABS = new Set<ScraperTabId>(['search', 'sources', 'translate', 'media', 'openapi']);
 const ORGANIZE_TABS = new Set<OrganizeTabId>(['run', 'inbox', 'routes', 'schedule', 'article', 'runs']);
 const LIBRARY_TABS = new Set<LibraryTabId>(['posters', 'roots', 'emby', 'history']);
+const SUBTITLE_TABS = new Set<SubtitleTabId>(['search', 'missing', 'sources']);
 const STRM_TABS = new Set<StrmTabId>(['sync', 'config']);
 const MAINTENANCE_TABS = new Set<MaintenanceTabId>(['backfill', 'replacement', 'cleanup', 'rewash', 'emby']);
 const RULES_TABS = new Set<RulesTabId>(['sandbox', 'words', 'learning', 'blacklist', 'replay']);
@@ -523,6 +551,13 @@ export function resolveNavRoute(
       };
     case 'history':
       return { page: 'library', tab: 'history' };
+
+    case 'subtitles':
+    case 'subtitle':
+      return {
+        page: 'subtitles',
+        tab: SUBTITLE_TABS.has(tab as SubtitleTabId) ? (tab as SubtitleTabId) : 'search',
+      };
 
     case 'actors':
       return { page: 'actors' };

@@ -89,6 +89,7 @@ export type NavSectionId =
   | 'review'
   | 'offline'
   | 'library'
+  | 'subtitles'
   | 'actors'
   | 'strm'
   | 'maintenance'
@@ -102,6 +103,7 @@ export type CanonicalNavPage = NavSectionId;
 export type ScraperTabId = 'search' | 'sources' | 'translate' | 'media' | 'openapi';
 export type OrganizeTabId = 'run' | 'inbox' | 'routes' | 'schedule' | 'article' | 'runs';
 export type LibraryTabId = 'posters' | 'roots' | 'emby' | 'history';
+export type SubtitleTabId = 'search' | 'missing' | 'sources';
 export type StrmTabId = 'sync' | 'config';
 export type MaintenanceTabId = 'backfill' | 'replacement' | 'cleanup' | 'rewash' | 'emby';
 export type RulesTabId = 'sandbox' | 'words' | 'learning' | 'blacklist' | 'replay';
@@ -131,6 +133,7 @@ export type NavSubTab =
   | ScraperTabId
   | OrganizeTabId
   | LibraryTabId
+  | SubtitleTabId
   | StrmTabId
   | MaintenanceTabId
   | RulesTabId
@@ -1151,6 +1154,23 @@ export interface ArtworkConfig {
   watermark_custom_rules?: CustomWatermarkRule[];
 }
 
+export type SubtitleTranslateMode = '' | 'zh-Hans' | 'zh-Hant' | 'bilingual';
+
+export interface CustomSubtitleSource {
+  id: string;
+  name: string;
+  enabled: boolean;
+  url_template: string;
+  list_path?: string;
+  headers?: Record<string, string>;
+  field_id?: string;
+  field_title?: string;
+  field_lang?: string;
+  field_filename?: string;
+  field_url?: string;
+  field_downloads?: string;
+}
+
 export interface SubtitleConfig {
   enabled: boolean;
   match_local: boolean;
@@ -1158,8 +1178,24 @@ export interface SubtitleConfig {
   online_providers: string[];
   opensubtitles_api_key_set: boolean;
   opensubtitles_api_key_masked: string;
+  opensubtitles_username?: string;
+  opensubtitles_password_set?: boolean;
+  opensubtitles_password_masked?: string;
+  assrt_token_set?: boolean;
+  assrt_token_masked?: string;
+  github_token_set?: boolean;
+  github_token_masked?: string;
+  github_repos?: string[];
+  github_raw_base_url?: string;
+  local_dirs?: string[];
+  subtitlecat_base_url?: string;
+  subhd_base_url?: string;
+  zimuku_base_url?: string;
+  custom_sources?: CustomSubtitleSource[];
   preferred_langs: string[];
   auto_backfill: boolean;
+  auto_translate?: boolean;
+  translate_mode?: SubtitleTranslateMode;
 }
 
 export type PublicSubtitleConfig = SubtitleConfig;
@@ -1170,8 +1206,21 @@ export interface SubtitleConfigPatch {
   online_enabled?: boolean;
   online_providers?: string[];
   opensubtitles_api_key?: string;
+  opensubtitles_username?: string;
+  opensubtitles_password?: string;
+  assrt_token?: string;
+  github_token?: string;
+  github_repos?: string[];
+  github_raw_base_url?: string;
+  local_dirs?: string[];
+  subtitlecat_base_url?: string;
+  subhd_base_url?: string;
+  zimuku_base_url?: string;
+  custom_sources?: CustomSubtitleSource[];
   preferred_langs?: string[];
   auto_backfill?: boolean;
+  auto_translate?: boolean;
+  translate_mode?: SubtitleTranslateMode;
 }
 
 export interface ReplacementConfig {
@@ -2320,6 +2369,8 @@ export interface SubtitleFileView {
   part: number;
   lang: string;
   format?: string;
+  translated?: boolean;
+  strm_synced?: boolean;
 }
 
 export interface SubtitlePreview {
@@ -2337,6 +2388,7 @@ export interface SubtitleSearchQuery {
   number?: string;
   title?: string;
   langs?: string[];
+  providers?: string[];
   part?: number;
   year?: number;
 }
@@ -2350,11 +2402,95 @@ export interface SubtitleSearchResult {
   DownloadURL: string;
   Score: number;
   Downloads: number;
+  Format?: string;
+  IsTranslated?: boolean;
+  SourceLang?: string;
 }
 
 export interface SubtitleDownloadOptions {
   part?: number;
   overwrite_policy?: OverwritePolicy | string;
+  translate_mode?: SubtitleTranslateMode;
+  sync_strm?: boolean;
+}
+
+export interface SubtitleProviderInfo {
+  id: string;
+  name: string;
+  category: string; // 'jp_primary' | 'cn_community' | 'archive' | 'general' | 'custom'
+  enabled: boolean;
+  configured: boolean;
+  requires_key: boolean;
+  description: string;
+}
+
+export interface SubtitleProvidersResponse {
+  online_enabled: boolean;
+  translator_enabled: boolean;
+  translator_provider: string;
+  auto_translate: boolean;
+  translate_mode: SubtitleTranslateMode;
+  preferred_langs: string[];
+  providers: SubtitleProviderInfo[];
+}
+
+export interface SubtitleMatchedMedia {
+  id: number;
+  number: string;
+  title: string;
+  category_id: string;
+  has_subtitle: boolean;
+  target_dir: string;
+  year?: number;
+}
+
+export interface SubtitleStandaloneSearchResponse {
+  items: SubtitleSearchResult[];
+  warnings: string[];
+  queried_providers: string[];
+  number_variants: string[];
+  matched_media: SubtitleMatchedMedia[];
+}
+
+export interface SubtitleOnlinePreview {
+  filename: string;
+  encoding: string;
+  format: string;
+  lines: string[];
+  total_lines: number;
+  truncated: boolean;
+  cues: number;
+  size: number;
+}
+
+export interface SubtitleBatchMatchRequest {
+  item_ids: number[];
+  providers?: string[];
+  langs?: string[];
+  auto_translate?: boolean;
+  translate_mode?: SubtitleTranslateMode;
+  overwrite_policy?: OverwritePolicy | string;
+}
+
+export interface SubtitleBatchMatchItemResult {
+  item_id: number;
+  number: string;
+  title: string;
+  status: 'ok' | 'not_found' | 'skipped' | 'failed';
+  file_name?: string;
+  provider?: string;
+  lang?: string;
+  translated?: boolean;
+  strm_synced?: boolean;
+  error?: string;
+}
+
+export interface SubtitleBatchMatchResponse {
+  total: number;
+  succeeded: number;
+  failed: number;
+  skipped: number;
+  results: SubtitleBatchMatchItemResult[];
 }
 
 export interface BackfillSummary {

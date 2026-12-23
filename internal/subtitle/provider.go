@@ -3,6 +3,7 @@ package subtitle
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -19,23 +20,122 @@ type Provider interface {
 
 // Query 是搜索条件。Langs 接受任意 NormalizeLang 可识别的标记。
 type Query struct {
-	Number string
-	Title  string
-	Langs  []string
-	Part   int
-	Year   int
+	Number    string
+	Title     string
+	Langs     []string
+	Part      int
+	Year      int
+	Providers []string // 可选：限定仅搜索指定 provider 名称列表（大小写不敏感；空则全搜）
 }
 
 // Result 是一条搜索结果。
 type Result struct {
-	Provider    string
-	ID          string
-	Title       string
-	Lang        string
-	Filename    string
-	DownloadURL string
-	Score       float64
-	Downloads   int
+	Provider     string
+	ID           string
+	Title        string
+	Lang         string
+	Filename     string
+	DownloadURL  string
+	Score        float64
+	Downloads    int
+	Format       string `json:",omitempty"` // srt / ass / vtt / zip
+	IsTranslated bool   `json:",omitempty"` // 站点按需翻译项（如 SubtitleCat Translate）
+	SourceLang   string `json:",omitempty"` // 源语言（如 ja）
+}
+
+var reStdWithPrefix = regexp.MustCompile(`(?:^|[^A-Z0-9])(\d{0,4})([A-Z]{2,8})[-_]?(\d{2,5})(?:[^0-9]|$)`)
+
+// NumberVariants 根据输入的日区番号自动生成去重后的搜索变体列表。
+// 例：
+//   - SSIS-001 / ssis-001-C / SSIS-001-UC -> ["SSIS-001", "SSIS001"]
+//   - FC2-PPV-1234567 / FC2-1234567 -> ["FC2-PPV-1234567", "FC2-1234567", "1234567"]
+//   - 012345-678 / 012345_678 -> ["012345-678", "012345_678"]
+//   - 常规无番号文本 -> [trimmed]
+func NumberVariants(number string) []string {
+	trimmed := strings.TrimSpace(number)
+	if trimmed == "" {
+		return nil
+	}
+	stem, _, _, _, _ := stripTags(stripKnownExt(baseName(trimmed)))
+	s := stem
+	for i := 0; i < 4; i++ {
+		n := reSite.ReplaceAllString(s, " ")
+		n = reNoise.ReplaceAllString(n, " ")
+		if n == s {
+			break
+		}
+		s = n
+	}
+	s = strings.ToUpper(s)
+	if m := rePart.FindStringSubmatchIndex(s); m != nil {
+		s = s[:m[2]] + " " + s[m[5]:]
+	}
+
+	var out []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return
+		}
+		k := strings.ToUpper(v)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, v)
+	}
+
+	if m := reFC2.FindStringSubmatch(s); m != nil {
+		num := strings.TrimLeft(m[1], "0")
+		if num == "" {
+			num = m[1]
+		}
+		add("FC2-PPV-" + num)
+		add("FC2-" + num)
+		add(num)
+		return out
+	}
+	if m := reStdWithPrefix.FindStringSubmatch(s); m != nil {
+		prefix, letters, digits := m[1], m[2], m[3]
+		n := strings.TrimLeft(digits, "0")
+		for len(n) < 3 {
+			n = "0" + n
+		}
+		add(letters + "-" + n)
+		add(letters + n)
+		if prefix != "" {
+			add(prefix + letters + "-" + n)
+		}
+		return out
+	}
+	if m := reDate.FindStringSubmatch(s); m != nil {
+		add(m[1] + "-" + m[2])
+		add(m[1] + "_" + m[2])
+		return out
+	}
+	return []string{trimmed}
+}
+
+// NumberVariants 返回当前查询对应的搜索变体列表。
+func (q Query) NumberVariants() []string {
+	if s := strings.TrimSpace(q.Number); s != "" {
+		return NumberVariants(s)
+	}
+	if s := strings.TrimSpace(q.Title); s != "" {
+		return NumberVariants(s)
+	}
+	return nil
+}
+
+// fallbackVariant 返回与 primary 不同的下一个搜索变体；无则返回 ""。
+func (q Query) fallbackVariant(primary string) string {
+	for _, v := range q.NumberVariants() {
+		if !strings.EqualFold(v, strings.TrimSpace(primary)) {
+			return v
+		}
+	}
+	return ""
 }
 
 func (q Query) text() string {
@@ -210,6 +310,11 @@ func (r *Registry) get(name string) Provider {
 			return p
 		}
 	}
+	for _, p := range r.providers {
+		if strings.EqualFold(p.Name(), name) {
+			return p
+		}
+	}
 	return nil
 }
 
@@ -220,10 +325,27 @@ func (r *Registry) timeout() time.Duration {
 	return 20 * time.Second
 }
 
-// SearchAll 并行搜索所有 Provider，结果去重后按 Score、Downloads 降序排列。
+// SearchAll 并行搜索所有 Provider（当 q.Providers 非空时仅搜索指定名称的 Provider，大小写不敏感），
+// 结果去重后按 Score、Downloads 降序排列。
 func (r *Registry) SearchAll(ctx context.Context, q Query) ([]Result, []error) {
+	var allow map[string]bool
+	for _, name := range q.Providers {
+		n := strings.ToLower(strings.TrimSpace(name))
+		if n != "" {
+			if allow == nil {
+				allow = map[string]bool{}
+			}
+			allow[n] = true
+		}
+	}
+
 	r.mu.RLock()
-	ps := append([]Provider(nil), r.providers...)
+	var ps []Provider
+	for _, p := range r.providers {
+		if len(allow) == 0 || allow[strings.ToLower(p.Name())] {
+			ps = append(ps, p)
+		}
+	}
 	r.mu.RUnlock()
 
 	type outcome struct {
@@ -293,8 +415,33 @@ func (r *Registry) SearchAll(ctx context.Context, q Query) ([]Result, []error) {
 	return all, errs
 }
 
-// Fetch 通过指定 Provider 下载并校验字幕（可解码、非 HTML 错误页、具备字幕格式特征）。
+func defaultExtractHint(res Result) ExtractHint {
+	hint := ExtractHint{}
+	if _, p, _, coded := analyzeFile(res.Filename); coded {
+		hint.Number = res.Filename
+		hint.Part = p
+	} else if _, p, _, coded := analyzeFile(res.Title); coded {
+		hint.Number = res.Title
+		hint.Part = p
+	} else if res.Title != "" {
+		hint.Number = res.Title
+	} else {
+		hint.Number = res.Filename
+	}
+	if res.Lang != "" {
+		hint.Langs = []string{res.Lang}
+	}
+	return hint
+}
+
+// Fetch 通过指定 Provider 下载并校验字幕（若返回 ZIP 压缩包则自动提取最佳字幕），
+// 校验内容可解码、非 HTML 错误页且具备字幕格式特征。
 func (r *Registry) Fetch(ctx context.Context, providerName string, res Result) ([]byte, string, error) {
+	return r.FetchWithHint(ctx, providerName, res, defaultExtractHint(res))
+}
+
+// FetchWithHint 通过指定 Provider 下载字幕，当下载内容为 ZIP 压缩包时使用 hint 辅助挑选最佳字幕。
+func (r *Registry) FetchWithHint(ctx context.Context, providerName string, res Result, hint ExtractHint) ([]byte, string, error) {
 	p := r.get(providerName)
 	if p == nil {
 		return nil, "", fmt.Errorf("subtitle: provider %q not registered", providerName)
@@ -305,8 +452,38 @@ func (r *Registry) Fetch(ctx context.Context, providerName string, res Result) (
 	if err != nil {
 		return nil, "", fmt.Errorf("%s: %w", providerName, err)
 	}
+	if IsZipData(data) {
+		def := defaultExtractHint(res)
+		if strings.TrimSpace(hint.Number) == "" {
+			hint.Number = def.Number
+		}
+		if hint.Part <= 0 {
+			hint.Part = def.Part
+		}
+		if len(hint.Langs) == 0 {
+			hint.Langs = def.Langs
+		}
+		extracted, extractedName, zerr := ExtractBestFromZip(data, hint)
+		if zerr != nil {
+			return nil, "", fmt.Errorf("%s: %w", providerName, zerr)
+		}
+		data, name = extracted, extractedName
+	}
 	if err := ValidateDownloaded(data); err != nil {
 		return nil, "", fmt.Errorf("%s: %w", providerName, err)
 	}
 	return data, name, nil
+}
+
+// FetchPreview 下载字幕并解码生成在线预览，返回 (*PreviewResult, filename, rawSize, error)。
+func (r *Registry) FetchPreview(ctx context.Context, providerName string, res Result, maxLines int) (*PreviewResult, string, int, error) {
+	data, name, err := r.Fetch(ctx, providerName, res)
+	if err != nil {
+		return nil, "", 0, err
+	}
+	prev, err := Preview(data, maxLines)
+	if err != nil {
+		return nil, name, len(data), fmt.Errorf("%s: %w", providerName, err)
+	}
+	return prev, name, len(data), nil
 }

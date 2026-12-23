@@ -568,8 +568,19 @@ func applySecretClearSentinels(cfg *config.AppConfig, patch config.AppConfigPatc
 	if patch.Translator != nil && isClear(patch.Translator.APIKey) {
 		cfg.Translator.APIKey = ""
 	}
-	if patch.Subtitle != nil && isClear(patch.Subtitle.OpenSubtitlesAPIKey) {
-		cfg.Subtitle.OpenSubtitlesAPIKey = ""
+	if patch.Subtitle != nil {
+		if isClear(patch.Subtitle.OpenSubtitlesAPIKey) {
+			cfg.Subtitle.OpenSubtitlesAPIKey = ""
+		}
+		if isClear(patch.Subtitle.OpenSubtitlesPass) {
+			cfg.Subtitle.OpenSubtitlesPass = ""
+		}
+		if isClear(patch.Subtitle.AssrtToken) {
+			cfg.Subtitle.AssrtToken = ""
+		}
+		if isClear(patch.Subtitle.GitHubToken) {
+			cfg.Subtitle.GitHubToken = ""
+		}
 	}
 	if patch.OpenAPI != nil && isClear(patch.OpenAPI.WebhookSecret) {
 		cfg.OpenAPI.WebhookSecret = ""
@@ -1417,6 +1428,21 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 			fullIncoming.Translator.APIKey = mergeImportedSecret(fullIncoming.Translator.APIKey, curCfg.Translator.APIKey)
 			fullIncoming.Translator.CustomHeaders = config.MergeImportedSensitiveMap(fullIncoming.Translator.CustomHeaders, curCfg.Translator.CustomHeaders)
 			fullIncoming.Subtitle.OpenSubtitlesAPIKey = mergeImportedSecret(fullIncoming.Subtitle.OpenSubtitlesAPIKey, curCfg.Subtitle.OpenSubtitlesAPIKey)
+			fullIncoming.Subtitle.OpenSubtitlesPass = mergeImportedSecret(fullIncoming.Subtitle.OpenSubtitlesPass, curCfg.Subtitle.OpenSubtitlesPass)
+			fullIncoming.Subtitle.AssrtToken = mergeImportedSecret(fullIncoming.Subtitle.AssrtToken, curCfg.Subtitle.AssrtToken)
+			fullIncoming.Subtitle.GitHubToken = mergeImportedSecret(fullIncoming.Subtitle.GitHubToken, curCfg.Subtitle.GitHubToken)
+			prevSubSources := make(map[string]config.CustomSubtitleSource, len(curCfg.Subtitle.CustomSources))
+			for _, src := range curCfg.Subtitle.CustomSources {
+				if id := strings.ToLower(strings.TrimSpace(src.ID)); id != "" {
+					prevSubSources[id] = src
+				}
+			}
+			for i := range fullIncoming.Subtitle.CustomSources {
+				id := strings.ToLower(strings.TrimSpace(fullIncoming.Subtitle.CustomSources[i].ID))
+				if prevSrc, ok := prevSubSources[id]; ok {
+					fullIncoming.Subtitle.CustomSources[i].Headers = config.MergeImportedSensitiveMap(fullIncoming.Subtitle.CustomSources[i].Headers, prevSrc.Headers)
+				}
+			}
 			fullIncoming.OpenAPI.WebhookSecret = mergeImportedSecret(fullIncoming.OpenAPI.WebhookSecret, curCfg.OpenAPI.WebhookSecret)
 			fullIncoming.Scraper.ProxyURL = config.MergeImportedProxyURL(fullIncoming.Scraper.ProxyURL, curCfg.Scraper.ProxyURL)
 			fullIncoming.Notify.ProxyURL = config.MergeImportedProxyURL(fullIncoming.Notify.ProxyURL, curCfg.Notify.ProxyURL)

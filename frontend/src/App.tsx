@@ -37,6 +37,7 @@ import type {
   SettingsTabId,
   StrmSyncProgress,
   StrmTabId,
+  SubtitleTabId,
   SystemStatus,
   SystemVersionInfo,
   UpdateCheckResponse,
@@ -57,6 +58,7 @@ const RulesHubPage = lazy(() => import('./pages/RulesHubPage').then(m => ({ defa
 const ScraperCenterPage = lazy(() => import('./pages/ScraperCenterPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
 const StrmPage = lazy(() => import('./pages/StrmPage').then(m => ({ default: m.StrmPage })));
+const SubtitlesPage = lazy(() => import('./pages/SubtitlesPage'));
 
 const OfflineAddModal = lazy(() => import('./components/OfflineAddModal').then(m => ({ default: m.OfflineAddModal })));
 
@@ -824,6 +826,14 @@ function AppContent() {
           initialCategoryId={libraryCtx?.categoryId}
           refreshNonce={inboxRefreshNonce}
           focusHistoryId={libraryCtx?.focusId}
+          onNavigate={navigate}
+        />
+      ) : null}
+
+      {route.page === 'subtitles' ? (
+        <SubtitlesPage
+          activeTab={(route.tab as SubtitleTabId) ?? 'search'}
+          onTabChange={(tab) => navigate('subtitles', tab)}
           onNavigate={navigate}
         />
       ) : null}

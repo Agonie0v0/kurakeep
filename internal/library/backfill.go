@@ -583,10 +583,15 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 				}
 			}
 		case "subtitle":
+			langs := slices.Clone(ic.cfg.Subtitle.PreferredLangs)
+			canAutoTranslate := ic.cfg.Subtitle.AutoTranslate && ic.cfg.Translator.Enabled
+			if canAutoTranslate {
+				langs = ensureFallbackForeignLangs(langs)
+			}
 			cands, _, serr := s.SearchOnlineSubtitles(ctx, ic.item.ID, SubtitleSearchQuery{
 				Number: firstNonEmpty(ic.item.Number, mv.Number),
 				Title:  firstNonEmpty(ic.item.OriginalTitle, ic.item.Title, mv.Title),
-				Langs:  ic.cfg.Subtitle.PreferredLangs,
+				Langs:  langs,
 				Year:   ic.item.Year,
 			})
 			if serr != nil {
@@ -594,7 +599,11 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 			} else if len(cands) == 0 {
 				stepErr = subtitle.ErrEmpty
 			} else {
-				_, derr := s.DownloadSubtitle(ctx, ic.item.ID, cands[0], SubtitleDownloadOptions{OverwritePolicy: state.OverwritePolicy})
+				chosen, trMode := pickBestSubtitleCandidate(cands, canAutoTranslate, firstNonEmpty(ic.cfg.Subtitle.TranslateMode, subtitle.TranslateModeZhHans))
+				_, derr := s.DownloadSubtitle(ctx, ic.item.ID, chosen, SubtitleDownloadOptions{
+					OverwritePolicy: state.OverwritePolicy,
+					TranslateMode:   trMode,
+				})
 				stepErr = derr
 			}
 		}

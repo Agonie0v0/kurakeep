@@ -751,6 +751,8 @@ func (s *Server) handleDownloadMediaSubtitle(w http.ResponseWriter, r *http.Requ
 		Result          *subtitle.Result `json:"result"`
 		Part            int              `json:"part"`
 		OverwritePolicy string           `json:"overwrite_policy"`
+		TranslateMode   string           `json:"translate_mode"`
+		SyncStrm        *bool            `json:"sync_strm"`
 		Provider        string           `json:"provider"`
 		SubID           string           `json:"id"`
 		Title           string           `json:"title"`
@@ -782,6 +784,8 @@ func (s *Server) handleDownloadMediaSubtitle(w http.ResponseWriter, r *http.Requ
 	view, err := s.library.DownloadSubtitle(r.Context(), id, res, library.SubtitleDownloadOptions{
 		Part:            req.Part,
 		OverwritePolicy: req.OverwritePolicy,
+		TranslateMode:   req.TranslateMode,
+		SyncStrm:        req.SyncStrm,
 	})
 	if err != nil {
 		writeLibraryError(w, err)

@@ -137,11 +137,17 @@ import type {
   StrmSyncResult,
   StrmTestPlayRequest,
   StrmTestPlayResponse,
+  SubtitleBatchMatchRequest,
+  SubtitleBatchMatchResponse,
   SubtitleDownloadOptions,
   SubtitleFileView,
+  SubtitleOnlinePreview,
   SubtitlePreview,
+  SubtitleProvidersResponse,
   SubtitleSearchQuery,
   SubtitleSearchResult,
+  SubtitleStandaloneSearchResponse,
+  SubtitleTranslateMode,
   SystemStatus,
   SystemVersionInfo,
   TPDBConfigPatch,
@@ -303,6 +309,49 @@ async function request<T>(
   }
 
   return parsed as T;
+}
+
+function extractDownloadFilename(res: Response, fallback: string): string {
+  const headerName = res.headers.get('X-Subtitle-Filename')?.trim();
+  if (headerName) {
+    try {
+      return decodeURIComponent(headerName);
+    } catch {
+      return headerName;
+    }
+  }
+  const cd = res.headers.get('Content-Disposition') || '';
+  const utf8Match = cd.match(/filename\*\s*=\s*UTF-8''([^;\r\n]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      return utf8Match[1].trim().replace(/^"|"$/g, '');
+    }
+  }
+  const quotedMatch = cd.match(/filename\s*=\s*"([^"]+)"/i);
+  if (quotedMatch?.[1]) {
+    return quotedMatch[1].trim();
+  }
+  const plainMatch = cd.match(/filename\s*=\s*([^;\r\n]+)/i);
+  if (plainMatch?.[1]) {
+    return plainMatch[1].trim().replace(/^"|"$/g, '');
+  }
+  return fallback || 'subtitle.srt';
+}
+
+function triggerBrowserBlobDownload(blob: Blob, filename: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 }
 
 export const api = {
@@ -1112,6 +1161,85 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  // Standalone Subtitle Center
+  getSubtitleProviders: () =>
+    request<SubtitleProvidersResponse>('/api/subtitles/providers'),
+  searchSubtitles: (query: SubtitleSearchQuery) =>
+    request<SubtitleStandaloneSearchResponse>(
+      '/api/subtitles/search',
+      {
+        method: 'POST',
+        body: JSON.stringify(query ?? {}),
+      },
+      { timeoutMs: 60_000 },
+    ),
+  previewOnlineSubtitle: (payload: {
+    result: SubtitleSearchResult;
+    max_lines?: number;
+  }) =>
+    request<SubtitleOnlinePreview>(
+      '/api/subtitles/preview',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      { timeoutMs: 45_000 },
+    ),
+  downloadSubtitleFile: async (payload: {
+    result: SubtitleSearchResult;
+    translate_mode?: SubtitleTranslateMode;
+    preferred_filename?: string;
+  }): Promise<{ blob: Blob; filename: string }> => {
+    const res = await fetch('/api/subtitles/download-file', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'fetch',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (res.status === 401) {
+      onUnauthorizedHandler?.();
+    }
+    if (!res.ok) {
+      const text = await res.text();
+      let parsed: unknown = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = text;
+        }
+      }
+      const errObj =
+        parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+      const msg =
+        (typeof errObj?.error === 'string' && errObj.error) ||
+        (typeof errObj?.message === 'string' && errObj.message) ||
+        (typeof parsed === 'string' && parsed) ||
+        `HTTP ${res.status}`;
+      throw new ApiError(res.status, msg, parsed);
+    }
+    const blob = await res.blob();
+    const fallbackName =
+      payload.preferred_filename?.trim() ||
+      payload.result.Filename?.trim() ||
+      'subtitle.srt';
+    const filename = extractDownloadFilename(res, fallbackName);
+    triggerBrowserBlobDownload(blob, filename);
+    return { blob, filename };
+  },
+  batchMatchSubtitles: (payload: SubtitleBatchMatchRequest) =>
+    request<SubtitleBatchMatchResponse>(
+      '/api/subtitles/batch-match',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      { timeoutMs: 300_000 },
+    ),
   getBackfillSummary: (params?: { root_id?: number; category_id?: string }) => {
     const sp = new URLSearchParams();
     if (params?.root_id) sp.set('root_id', String(params.root_id));
@@ -1567,3 +1695,9 @@ export function buildEmbyImageUrl(
   }
   return base;
 }
+
+export const getSubtitleProviders = api.getSubtitleProviders;
+export const searchSubtitles = api.searchSubtitles;
+export const previewOnlineSubtitle = api.previewOnlineSubtitle;
+export const downloadSubtitleFile = api.downloadSubtitleFile;
+export const batchMatchSubtitles = api.batchMatchSubtitles;

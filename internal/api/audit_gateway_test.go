@@ -962,7 +962,12 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 			},
 		},
 		"translator": map[string]any{"api_key": "tr-1"},
-		"subtitle":   map[string]any{"opensubtitles_api_key": "sub-1"},
+		"subtitle": map[string]any{
+			"opensubtitles_api_key":  "sub-1",
+			"opensubtitles_password": "sub-pass-1",
+			"assrt_token":            "assrt-1",
+			"github_token":           "gh-1",
+		},
 		"openapi":    map[string]any{"webhook_secret": "oa-1"},
 		"tpdb":       map[string]any{"enabled": true, "base_url": tpdbImgSrv.URL, "api_key": "tpdb-1"},
 		"ai":         map[string]any{"api_key": "ai-1"},
@@ -994,9 +999,11 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 	fanza.Token = "__CLEAR__"
 	importPayload.Scraper.Providers["FANZA"] = fanza
 	importPayload.Translator.APIKey = "__CLEAR__"
+	importPayload.Subtitle.OpenSubtitlesPass = "__CLEAR__"
+	importPayload.Subtitle.AssrtToken = "__CLEAR__"
 	importPayload.Notify.TelegramBotToken = "__CLEAR__"
 	importPayload.Emby.APIKey = "__CLEAR__"
-	// TPDB.APIKey, Ai.APIKey, Cookies115, BarkKey, WebhookSecret, Subtitle.OpenSubtitlesAPIKey, OpenAPI.WebhookSecret are "" -> must be preserved!
+	// TPDB.APIKey, Ai.APIKey, Cookies115, BarkKey, WebhookSecret, Subtitle.OpenSubtitlesAPIKey, Subtitle.GitHubToken, OpenAPI.WebhookSecret are "" -> must be preserved!
 
 	resp, raw = env.doJSON(t, http.MethodPost, "/api/config/import", map[string]any{
 		"mode": "full",
@@ -1006,11 +1013,11 @@ func TestInstantOverridesSecretClearSentinelAndPrivateImageCache(t *testing.T) {
 		t.Fatalf("config/import full with __CLEAR__ status=%d body=%s", resp.StatusCode, raw)
 	}
 	afterImport, _ := env.db.LoadConfig(context.Background())
-	if afterImport.Cd2Token != "" || afterImport.Scraper.Providers["FANZA"].Token != "" || afterImport.Translator.APIKey != "" || afterImport.Notify.TelegramBotToken != "" || afterImport.Emby.APIKey != "" {
-		t.Fatalf("expected __CLEAR__ secrets to be cleared on full import: cd2=%q scr=%q tr=%q tg=%q emby=%q",
-			afterImport.Cd2Token, afterImport.Scraper.Providers["FANZA"].Token, afterImport.Translator.APIKey, afterImport.Notify.TelegramBotToken, afterImport.Emby.APIKey)
+	if afterImport.Cd2Token != "" || afterImport.Scraper.Providers["FANZA"].Token != "" || afterImport.Translator.APIKey != "" || afterImport.Notify.TelegramBotToken != "" || afterImport.Emby.APIKey != "" || afterImport.Subtitle.OpenSubtitlesPass != "" || afterImport.Subtitle.AssrtToken != "" {
+		t.Fatalf("expected __CLEAR__ secrets to be cleared on full import: cd2=%q scr=%q tr=%q tg=%q emby=%q subPass=%q assrt=%q",
+			afterImport.Cd2Token, afterImport.Scraper.Providers["FANZA"].Token, afterImport.Translator.APIKey, afterImport.Notify.TelegramBotToken, afterImport.Emby.APIKey, afterImport.Subtitle.OpenSubtitlesPass, afterImport.Subtitle.AssrtToken)
 	}
-	if afterImport.TPDB.APIKey != "tpdb-1" || afterImport.Ai.APIKey != "ai-1" || afterImport.Notify.BarkKey != "bk-1" || afterImport.Notify.WebhookSecret != "wh-1" || afterImport.Cookies115 == "" || afterImport.Subtitle.OpenSubtitlesAPIKey != "sub-1" || afterImport.OpenAPI.WebhookSecret != "oa-1" {
+	if afterImport.TPDB.APIKey != "tpdb-1" || afterImport.Ai.APIKey != "ai-1" || afterImport.Notify.BarkKey != "bk-1" || afterImport.Notify.WebhookSecret != "wh-1" || afterImport.Cookies115 == "" || afterImport.Subtitle.OpenSubtitlesAPIKey != "sub-1" || afterImport.Subtitle.GitHubToken != "gh-1" || afterImport.OpenAPI.WebhookSecret != "oa-1" {
 		t.Fatalf("expected empty secrets to be preserved on full import: %+v", afterImport)
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/jav"
+	"github.com/Agonie0v0/kurakeep/internal/library"
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/nfo"
 	"github.com/Agonie0v0/kurakeep/internal/replacement"
@@ -911,14 +912,45 @@ func (e *Engine) executeScrapeAssetDelivery(
 		if st.Movie != nil {
 			qTitle = firstNonEmpty(st.Movie.Title, st.Movie.OriginalTitle)
 		}
+		searchLangs := slices.Clone(cfg.Subtitle.PreferredLangs)
+		canAutoTranslate := cfg.Subtitle.AutoTranslate && cfg.Translator.Enabled
+		if canAutoTranslate {
+			hasJa, hasEn := false, false
+			for _, l := range searchLangs {
+				low := strings.ToLower(strings.TrimSpace(l))
+				if low == "ja" || low == "jp" {
+					hasJa = true
+				}
+				if low == "en" {
+					hasEn = true
+				}
+			}
+			if !hasJa {
+				searchLangs = append(searchLangs, "ja")
+			}
+			if !hasEn {
+				searchLangs = append(searchLangs, "en")
+			}
+		}
 		res, _ := reg.SearchAll(ctx, subtitle.Query{
 			Number: st.Number,
 			Title:  qTitle,
-			Langs:  cfg.Subtitle.PreferredLangs,
+			Langs:  searchLangs,
 			Part:   st.Parsed.Part,
 		})
 		if len(res) > 0 {
-			rawSub, subName, fErr := reg.Fetch(ctx, res[0].Provider, res[0])
+			chosen := res[0]
+			for _, cand := range res {
+				if norm, _ := subtitle.NormalizeLang(cand.Lang); strings.HasPrefix(strings.ToLower(norm), "zh") {
+					chosen = cand
+					break
+				}
+			}
+			rawSub, subName, fErr := reg.FetchWithHint(ctx, chosen.Provider, chosen, subtitle.ExtractHint{
+				Number: st.Number,
+				Part:   st.Parsed.Part,
+				Langs:  cfg.Subtitle.PreferredLangs,
+			})
 			if fErr != nil {
 				recordFailure("subtitle", fErr)
 			} else {
@@ -927,19 +959,50 @@ func (e *Engine) executeScrapeAssetDelivery(
 					rawSub = utf8Sub
 				}
 				ext := filepathExtLower(subName)
-				if ext == "" {
+				switch ext {
+				case ".srt", ".ass", ".ssa", ".vtt":
+				default:
 					ext = ".srt"
 				}
 				stem := strings.TrimSuffix(st.PrimaryVideoName, filepathExtLower(st.PrimaryVideoName))
 				if stem == "" {
 					stem = firstNonEmpty(st.Number, "movie")
 				}
-				langSuffix := ""
-				if normLang, _ := subtitle.NormalizeLang(res[0].Lang); normLang != "" {
-					langSuffix = "." + normLang
-					if strings.HasPrefix(strings.ToLower(normLang), "zh") {
-						hasSub = true
+				normLang, _ := subtitle.NormalizeLang(chosen.Lang)
+				if normLang == "" {
+					normLang = subtitle.ParseSubtitleFile(firstNonEmpty(subName, chosen.Filename)).Lang
+				}
+				isZh := false
+				for _, part := range strings.Split(strings.ToLower(normLang), "+") {
+					if p := strings.TrimSpace(part); p == "zh" || strings.HasPrefix(p, "zh-") || strings.HasPrefix(p, "zh_") {
+						isZh = true
+						break
 					}
+				}
+				if !isZh && canAutoTranslate {
+					trMode := strings.TrimSpace(cfg.Subtitle.TranslateMode)
+					if trMode == "" {
+						trMode = subtitle.TranslateModeZhHans
+					}
+					if tr := library.BuildSubtitleTranslator(cfg, trMode); tr != nil {
+						trBytes, trLang, trErr := subtitle.TranslateSubtitle(ctx, rawSub, tr, subtitle.TranslateOptions{Mode: trMode})
+						if trErr != nil {
+							e.logf("WARN", "subtitle", runID, "%s: 自动翻译在线字幕失败，回退原字幕: %v", st.RelDir, trErr)
+						} else if len(trBytes) > 0 {
+							rawSub = trBytes
+							if trLang != "" {
+								normLang = trLang
+							}
+							isZh = true
+						}
+					}
+				}
+				langSuffix := ""
+				if normLang != "" {
+					langSuffix = "." + normLang
+				}
+				if isZh {
+					hasSub = true
 				}
 				targetSubName := stem + langSuffix + ext
 				if d, ok, fErr := deliverFile("subtitle", targetSubName, rawSub); fErr != nil {
@@ -951,7 +1014,7 @@ func (e *Engine) executeScrapeAssetDelivery(
 							Kind:      "subtitle",
 							AssetKey:  path.Base(targetSubName),
 							RelPath:   targetSubName,
-							Provider:  res[0].Provider,
+							Provider:  chosen.Provider,
 							Delivered: d,
 							Data:      rawSub,
 						})

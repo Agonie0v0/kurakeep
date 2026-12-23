@@ -20,13 +20,16 @@ import (
 )
 
 const (
-	userAgent      = "KuraKeep v2.0"
-	defaultTimeout = 15 * time.Second
+	userAgent             = "KuraKeep v2.0"
+	browserUserAgent      = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	defaultAcceptLanguage = "zh-CN,zh;q=0.9,en;q=0.8,ja;q=0.7"
+	defaultTimeout        = 15 * time.Second
 )
 
 var (
-	ErrBlockedHost = errors.New("subtitle: host is blocked (private/loopback/link-local)")
-	ErrBadURL      = errors.New("subtitle: invalid URL (only http/https allowed)")
+	ErrBlockedHost       = errors.New("subtitle: host is blocked (private/loopback/link-local)")
+	ErrBadURL            = errors.New("subtitle: invalid URL (only http/https allowed)")
+	ErrChallengeRequired = errors.New("subtitle: blocked by anti-bot challenge or captcha")
 )
 
 func hostPortOf(u *url.URL) string {
@@ -476,4 +479,69 @@ func filenameFrom(h http.Header, fallback, rawURL string) string {
 		}
 	}
 	return "subtitle.srt"
+}
+
+// formatFromName 从文件名或 URL 中提取规范格式名（srt / ass / ssa / vtt / zip）。
+func formatFromName(name string) string {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return ""
+	}
+	if i := strings.IndexAny(s, "?#"); i >= 0 {
+		s = s[:i]
+	}
+	ext := extOf(baseName(s))
+	switch ext {
+	case ".srt", ".ass", ".ssa", ".vtt", ".zip":
+		return strings.TrimPrefix(ext, ".")
+	}
+	return ""
+}
+
+// browserHeaders 返回爬虫类字幕源使用的常规浏览器请求头。
+func browserHeaders(referer string) map[string]string {
+	h := map[string]string{
+		"User-Agent":      browserUserAgent,
+		"Accept":          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+		"Accept-Language": defaultAcceptLanguage,
+	}
+	if referer != "" {
+		h["Referer"] = referer
+	}
+	return h
+}
+
+// detectAntiBotChallenge 检测响应是否包含明确的反爬/验证码拦截页面特征。
+// 命中后直接返回 ErrChallengeRequired，绝不尝试绕过。
+func detectAntiBotChallenge(body []byte) error {
+	if len(body) == 0 {
+		return nil
+	}
+	sample := body
+	if len(sample) > 16384 {
+		sample = sample[:16384]
+	}
+	low := strings.ToLower(string(sample))
+	markers := []string{
+		"cf-challenge",
+		"challenge-platform",
+		"cf-turnstile",
+		"g-recaptcha",
+		"h-captcha",
+		"hcaptcha.com",
+		"verify you are human",
+		"checking your browser",
+		"just a moment",
+		"请输入验证码",
+		"人机验证",
+		"验证您是人类",
+		"请完成安全验证",
+		"点击验证",
+	}
+	for _, m := range markers {
+		if strings.Contains(low, m) {
+			return ErrChallengeRequired
+		}
+	}
+	return nil
 }

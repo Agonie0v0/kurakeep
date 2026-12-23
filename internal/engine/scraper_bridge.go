@@ -11,6 +11,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/artwork"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/library"
 	"github.com/Agonie0v0/kurakeep/internal/replacement"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
@@ -107,24 +108,7 @@ func (e *Engine) buildSubtitleRegistry(cfg config.AppConfig) *subtitle.Registry 
 	if e != nil && e.subtitleRegistry != nil {
 		return e.subtitleRegistry
 	}
-	reg := subtitle.NewRegistry()
-	provs := cfg.Subtitle.OnlineProviders
-	if len(provs) == 0 {
-		provs = []string{"opensubtitles", "subtitlecat"}
-	}
-	for _, p := range provs {
-		switch strings.ToLower(strings.TrimSpace(p)) {
-		case "opensubtitles":
-			op := subtitle.NewOpenSubtitlesProvider(cfg.Subtitle.OpenSubtitlesAPIKey, "")
-			op.ProxyURL = cfg.Scraper.ProxyURL
-			reg.Register(op)
-		case "subtitlecat":
-			sc := subtitle.NewSubtitleCatProvider("")
-			sc.ProxyURL = cfg.Scraper.ProxyURL
-			reg.Register(sc)
-		}
-	}
-	return reg
+	return library.DefaultSubtitleRegistry(cfg)
 }
 
 // NewReplacementService constructs a replacement.Service backed by the Engine's DB store.

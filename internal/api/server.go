@@ -810,6 +810,13 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/media/items/{id}/subtitles/download", s.handleDownloadMediaSubtitle)
 			priv.Get("/media/items/{id}/stream", s.handleStreamMediaItem)
 
+			// Standalone Subtitle Center
+			priv.Get("/subtitles/providers", s.handleListSubtitleProviders)
+			priv.Post("/subtitles/search", s.handleStandaloneSearchSubtitles)
+			priv.Post("/subtitles/preview", s.handlePreviewOnlineSubtitle)
+			priv.Post("/subtitles/download-file", s.handleDownloadSubtitleFile)
+			priv.Post("/subtitles/batch-match", s.handleBatchMatchSubtitles)
+
 			priv.Get("/media/backfill/summary", s.handleBackfillSummary)
 			priv.Post("/media/backfill/run", s.handleBackfillRun)
 			priv.Get("/media/backfill/status", s.handleBackfillStatus)

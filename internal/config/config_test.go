@@ -1809,3 +1809,157 @@ func TestNormalizePreservesExplicitTranslatorOverAiMigration(t *testing.T) {
 		t.Fatalf("untouched default Translator should still migrate from Ai: %+v", cfgDefault.Translator)
 	}
 }
+
+func TestSubtitleConfigExtendedFieldsAndSecretsLifecycle(t *testing.T) {
+	cfg := DefaultConfig()
+	wantDefaultProviders := []string{"subtitlecat", "assrt", "subhd", "zimuku", "github", "local_dir", "opensubtitles"}
+	if !slices.Equal(cfg.Subtitle.OnlineProviders, wantDefaultProviders) {
+		t.Fatalf("DefaultSubtitleConfig OnlineProviders = %v, want %v", cfg.Subtitle.OnlineProviders, wantDefaultProviders)
+	}
+	if cfg.Subtitle.TranslateMode != "zh-Hans" || cfg.Subtitle.AutoTranslate {
+		t.Fatalf("unexpected default translate settings: auto=%v mode=%q", cfg.Subtitle.AutoTranslate, cfg.Subtitle.TranslateMode)
+	}
+	if cfg.Subtitle.GitHubRepos == nil || cfg.Subtitle.LocalDirs == nil || cfg.Subtitle.CustomSources == nil {
+		t.Fatalf("expected non-nil empty slices in DefaultSubtitleConfig: %+v", cfg.Subtitle)
+	}
+
+	cfg.Subtitle.OnlineEnabled = true
+	cfg.Subtitle.OpenSubtitlesAPIKey = "osub-api-1111"
+	cfg.Subtitle.OpenSubtitlesUser = "  subuser  "
+	cfg.Subtitle.OpenSubtitlesPass = "osub-pass-2222"
+	cfg.Subtitle.AssrtToken = "assrt-tok-3333"
+	cfg.Subtitle.GitHubToken = "ghp-token-4444"
+	cfg.Subtitle.GitHubRepos = []string{" owner/subrepo@main ", ""}
+	cfg.Subtitle.GitHubRawBaseURL = " https://gh.mirror.example/ "
+	cfg.Subtitle.LocalDirs = []string{" /subs/jp ", ""}
+	cfg.Subtitle.SubtitleCatBaseURL = " https://cat.mirror.example/ "
+	cfg.Subtitle.SubHDBaseURL = " https://subhd.mirror.example/ "
+	cfg.Subtitle.ZimukuBaseURL = " https://zimuku.mirror.example/ "
+	cfg.Subtitle.AutoTranslate = true
+	cfg.Subtitle.TranslateMode = "bilingual"
+	cfg.Subtitle.CustomSources = []CustomSubtitleSource{{
+		ID:          "my-sub",
+		Name:        "My Custom Sub",
+		Enabled:     true,
+		URLTemplate: " https://sub.example/api?q={number} ",
+		ListPath:    " data.items ",
+		Headers: map[string]string{
+			"Authorization": "Bearer custom-sub-5555",
+			"X-API-Key":     "custom-key-6666",
+			"Accept":        "application/json",
+		},
+		FieldID:    " id ",
+		FieldTitle: " title ",
+	}}
+	cfg.Normalize()
+
+	if cfg.Subtitle.OpenSubtitlesUser != "subuser" ||
+		cfg.Subtitle.GitHubRawBaseURL != "https://gh.mirror.example" ||
+		cfg.Subtitle.SubtitleCatBaseURL != "https://cat.mirror.example" ||
+		cfg.Subtitle.SubHDBaseURL != "https://subhd.mirror.example" ||
+		cfg.Subtitle.ZimukuBaseURL != "https://zimuku.mirror.example" ||
+		cfg.Subtitle.TranslateMode != "bilingual" {
+		t.Fatalf("unexpected normalized SubtitleConfig: %+v", cfg.Subtitle)
+	}
+	if !slices.Equal(cfg.Subtitle.GitHubRepos, []string{"owner/subrepo@main"}) ||
+		!slices.Equal(cfg.Subtitle.LocalDirs, []string{"/subs/jp"}) {
+		t.Fatalf("unexpected cleaned subtitle slices: repos=%v dirs=%v", cfg.Subtitle.GitHubRepos, cfg.Subtitle.LocalDirs)
+	}
+
+	// 1. ToPublic masks all 4 secrets + sensitive custom source headers and never leaks plaintext.
+	pub := cfg.ToPublic()
+	if !pub.Subtitle.OpenSubtitlesAPIKeySet || pub.Subtitle.OpenSubtitlesAPIKeyMasked != "••••••1111" ||
+		!pub.Subtitle.OpenSubtitlesPassSet || pub.Subtitle.OpenSubtitlesPassMasked != "••••••2222" ||
+		!pub.Subtitle.AssrtTokenSet || pub.Subtitle.AssrtTokenMasked != "••••••3333" ||
+		!pub.Subtitle.GitHubTokenSet || pub.Subtitle.GitHubTokenMasked != "••••••4444" {
+		t.Fatalf("unexpected PublicSubtitleConfig masks: %+v", pub.Subtitle)
+	}
+	if len(pub.Subtitle.CustomSources) != 1 ||
+		pub.Subtitle.CustomSources[0].Headers["Authorization"] != MaskSecret("Bearer custom-sub-5555") ||
+		pub.Subtitle.CustomSources[0].Headers["X-API-Key"] != MaskSecret("custom-key-6666") ||
+		pub.Subtitle.CustomSources[0].Headers["Accept"] != "application/json" {
+		t.Fatalf("unexpected public CustomSources headers: %+v", pub.Subtitle.CustomSources)
+	}
+	rawPub, err := json.Marshal(pub)
+	if err != nil {
+		t.Fatalf("marshal PublicAppConfig: %v", err)
+	}
+	for _, secret := range []string{"osub-api-1111", "osub-pass-2222", "assrt-tok-3333", "ghp-token-4444", "custom-sub-5555", "custom-key-6666"} {
+		if strings.Contains(string(rawPub), secret) {
+			t.Fatalf("subtitle secret %q leaked into PublicAppConfig JSON", secret)
+		}
+	}
+
+	// 2. RedactedCopy / SanitizeForExport(false) clears all 4 secrets + sensitive headers and deep-copies slices/maps.
+	redacted := cfg.SanitizeForExport(false)
+	if redacted.Subtitle.OpenSubtitlesAPIKey != "" ||
+		redacted.Subtitle.OpenSubtitlesPass != "" ||
+		redacted.Subtitle.AssrtToken != "" ||
+		redacted.Subtitle.GitHubToken != "" {
+		t.Fatalf("SanitizeForExport(false) failed to clear subtitle secrets: %+v", redacted.Subtitle)
+	}
+	if redacted.Subtitle.CustomSources[0].Headers["Authorization"] != "" ||
+		redacted.Subtitle.CustomSources[0].Headers["X-API-Key"] != "" ||
+		redacted.Subtitle.CustomSources[0].Headers["Accept"] != "application/json" {
+		t.Fatalf("SanitizeForExport(false) failed to redact custom_sources headers: %+v", redacted.Subtitle.CustomSources[0].Headers)
+	}
+	redacted.Subtitle.GitHubRepos[0] = "mutated/repo"
+	redacted.Subtitle.LocalDirs[0] = "/mutated"
+	redacted.Subtitle.CustomSources[0].Headers["Accept"] = "text/plain"
+	if cfg.Subtitle.GitHubRepos[0] != "owner/subrepo@main" || cfg.Subtitle.LocalDirs[0] != "/subs/jp" || cfg.Subtitle.CustomSources[0].Headers["Accept"] != "application/json" {
+		t.Fatal("RedactedCopy shared slice/map backing state with original SubtitleConfig")
+	}
+
+	// 3. ImportFromConfig preserves existing 4 secrets and custom_sources headers when imported values are empty.
+	impTarget := cfg.Clone()
+	impInput := cfg.SanitizeForExport(false)
+	impInput.Subtitle.TranslateMode = "zh-Hant"
+	impTarget.ImportFromConfig(impInput)
+	if impTarget.Subtitle.OpenSubtitlesAPIKey != "osub-api-1111" ||
+		impTarget.Subtitle.OpenSubtitlesPass != "osub-pass-2222" ||
+		impTarget.Subtitle.AssrtToken != "assrt-tok-3333" ||
+		impTarget.Subtitle.GitHubToken != "ghp-token-4444" ||
+		impTarget.Subtitle.CustomSources[0].Headers["Authorization"] != "Bearer custom-sub-5555" ||
+		impTarget.Subtitle.TranslateMode != "zh-Hant" {
+		t.Fatalf("ImportFromConfig lost subtitle secrets or fields: %+v", impTarget.Subtitle)
+	}
+
+	// 4. Round-trip masked headers & empty secret strings preserve secrets; __CLEAR__ clears all 4 secrets.
+	rt := cfg.Clone()
+	empty := "  "
+	invalidMode := "unknown-mode"
+	rt.ApplyUpdate(AppConfigPatch{
+		Subtitle: &SubtitleConfigPatch{
+			OpenSubtitlesAPIKey: &empty,
+			OpenSubtitlesPass:   &empty,
+			AssrtToken:          &empty,
+			GitHubToken:         &empty,
+			CustomSources:       &pub.Subtitle.CustomSources,
+			TranslateMode:       &invalidMode,
+		},
+	})
+	if rt.Subtitle.OpenSubtitlesAPIKey != "osub-api-1111" ||
+		rt.Subtitle.OpenSubtitlesPass != "osub-pass-2222" ||
+		rt.Subtitle.AssrtToken != "assrt-tok-3333" ||
+		rt.Subtitle.GitHubToken != "ghp-token-4444" ||
+		rt.Subtitle.CustomSources[0].Headers["Authorization"] != "Bearer custom-sub-5555" ||
+		rt.Subtitle.TranslateMode != "zh-Hans" {
+		t.Fatalf("empty/masked SubtitleConfigPatch failed: %+v", rt.Subtitle)
+	}
+
+	clr := ClearSecretSentinel
+	rt.ApplyUpdate(AppConfigPatch{
+		Subtitle: &SubtitleConfigPatch{
+			OpenSubtitlesAPIKey: &clr,
+			OpenSubtitlesPass:   &clr,
+			AssrtToken:          &clr,
+			GitHubToken:         &clr,
+		},
+	})
+	if rt.Subtitle.OpenSubtitlesAPIKey != "" ||
+		rt.Subtitle.OpenSubtitlesPass != "" ||
+		rt.Subtitle.AssrtToken != "" ||
+		rt.Subtitle.GitHubToken != "" {
+		t.Fatalf("__CLEAR__ failed to clear all 4 subtitle secrets: %+v", rt.Subtitle)
+	}
+}
