@@ -253,3 +253,72 @@ func TestReviewLimit(t *testing.T) {
 		t.Fatalf("unexpected invalid limit status %d", resp.StatusCode)
 	}
 }
+
+func TestSetupWizardStatePersistence(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+
+	// Unauthenticated POST /api/setup/state must return 401.
+	resp, _ := env.doJSON(t, http.MethodPost, "/api/setup/state", map[string]any{"dismissed": true})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST /api/setup/state status = %d, want 401", resp.StatusCode)
+	}
+
+	env.login(t, "secret")
+
+	// Default GET /api/panel returns setup_dismissed = false.
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/panel", nil)
+	var panel panelResponse
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &panel) != nil {
+		t.Fatalf("GET /api/panel: status=%d body=%s", resp.StatusCode, raw)
+	}
+	if panel.SetupDismissed {
+		t.Fatalf("expected default setup_dismissed=false, got true")
+	}
+
+	// Invalid JSON returns 400.
+	req, err := http.NewRequest(http.MethodPost, env.httpTS.URL+"/api/setup/state", bytes.NewBufferString("{invalid-json"))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	badResp, err := env.client.Do(req)
+	if err != nil {
+		t.Fatalf("Do invalid JSON: %v", err)
+	}
+	_ = badResp.Body.Close()
+	if badResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid JSON status = %d, want 400", badResp.StatusCode)
+	}
+
+	// Set dismissed = true -> returns 200 {"setup_dismissed": true} and persists in GET /api/panel.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/setup/state", map[string]any{"dismissed": true})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["setup_dismissed"] != true {
+		t.Fatalf("POST /api/setup/state true: status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/panel", nil)
+	panel = panelResponse{}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &panel) != nil || !panel.SetupDismissed {
+		t.Fatalf("GET /api/panel after dismiss: status=%d setup_dismissed=%v body=%s", resp.StatusCode, panel.SetupDismissed, raw)
+	}
+
+	// Set dismissed = false -> returns 200 {"setup_dismissed": false} and persists in GET /api/panel.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/setup/state", map[string]any{"dismissed": false})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["setup_dismissed"] != false {
+		t.Fatalf("POST /api/setup/state false: status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/panel", nil)
+	panel = panelResponse{}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &panel) != nil || panel.SetupDismissed {
+		t.Fatalf("GET /api/panel after reset: status=%d setup_dismissed=%v body=%s", resp.StatusCode, panel.SetupDismissed, raw)
+	}
+
+	// Also verify "true" (case-insensitive with whitespace) in kv resolves to true.
+	if err := env.db.SetKV(t.Context(), kvSetupWizardDismissed, " True "); err != nil {
+		t.Fatalf("SetKV: %v", err)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, "/api/panel", nil)
+	panel = panelResponse{}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(raw, &panel) != nil || !panel.SetupDismissed {
+		t.Fatalf("GET /api/panel with kv=' True ': status=%d setup_dismissed=%v body=%s", resp.StatusCode, panel.SetupDismissed, raw)
+	}
+}

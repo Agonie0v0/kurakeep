@@ -69,7 +69,7 @@ export const DEFAULT_ARTWORK_CONFIG: ArtworkConfig = {
 export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   enabled: true,
   match_local: true,
-  online_enabled: false,
+  online_enabled: true,
   online_providers: ['subtitlecat', 'xunlei', 'github', 'local_dir'],
   github_token_set: false,
   github_token_masked: '',
@@ -80,10 +80,10 @@ export const DEFAULT_SUBTITLE_CONFIG: SubtitleConfig = {
   xunlei_base_url: '',
   custom_sources: [],
   preferred_langs: ['zh-Hans', 'zh-Hant', 'zh', 'ja', 'en'],
-  auto_backfill: false,
+  auto_backfill: true,
   auto_translate: false,
   translate_mode: 'zh-Hans',
-  skip_hardcoded_sub: false,
+  skip_hardcoded_sub: true,
 };
 
 export function parseCapturePercents(raw: string): number[] {

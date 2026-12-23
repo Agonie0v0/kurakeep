@@ -61,6 +61,7 @@ const StrmPage = lazy(() => import('./pages/StrmPage').then(m => ({ default: m.S
 const SubtitlesPage = lazy(() => import('./pages/SubtitlesPage'));
 
 const OfflineAddModal = lazy(() => import('./components/OfflineAddModal').then(m => ({ default: m.OfflineAddModal })));
+const SetupWizardModal = lazy(() => import('./components/SetupWizardModal').then(m => ({ default: m.SetupWizardModal })));
 
 // An open tab can outlive a deployment and reference a previous chunk hash.
 class PageBoundary extends Component<{ children: ReactNode }> {
@@ -181,6 +182,7 @@ function AppContent() {
   const [starting, setStarting] = useState(false);
   const [offlineActiveCount, setOfflineActiveCount] = useState(0);
   const [addOfflineOpen, setAddOfflineOpen] = useState(false);
+  const [setupWizardOpen, setSetupWizardOpen] = useState(false);
   const [offlineRefreshNonce, setOfflineRefreshNonce] = useState(0);
   const [inboxRefreshNonce, setInboxRefreshNonce] = useState(0);
   const [draftWords, setDraftWords] = useState<WordsConfig | null>(null);
@@ -202,6 +204,7 @@ function AppContent() {
   const [paletteMovies, setPaletteMovies] = useState<HistoryItem[]>([]);
   const [paletteReviews, setPaletteReviews] = useState<ReviewItem[]>([]);
   const paletteLoadedAtRef = useRef(0);
+  const setupAutoPromptedRef = useRef(false);
   const ctxNonceRef = useRef(0);
   const lastStatus = useRef<SystemStatus | null>(null);
   const activePage = useRef(route.page);
@@ -514,11 +517,38 @@ function AppContent() {
     setStatus(null);
     setConfirmRun(false);
     setAddOfflineOpen(false);
+    setSetupWizardOpen(false);
+    setupAutoPromptedRef.current = false;
     paletteLoadedAtRef.current = 0;
     setPaletteMovies([]);
     setPaletteReviews([]);
     setLiveLogs([]);
   }, [authenticated]);
+
+  useEffect(() => {
+    if (!authenticated || !panel || setupAutoPromptedRef.current) return;
+    setupAutoPromptedRef.current = true;
+    if (!panel.storage_configured && !panel.status.configured && !panel.setup_dismissed) {
+      setSetupWizardOpen(true);
+    }
+  }, [authenticated, panel]);
+
+  const handleDismissSetupWizard = useCallback(async () => {
+    setSetupWizardOpen(false);
+    setPanel((prev) => (prev ? { ...prev, setup_dismissed: true } : prev));
+    try {
+      await api.setSetupWizardState(true);
+    } catch {
+      // 静默降级，不阻塞弹窗关闭
+    }
+  }, []);
+
+  const handleCompletedSetupWizard = useCallback(async () => {
+    setSetupWizardOpen(false);
+    setPanel((prev) => (prev ? { ...prev, setup_dismissed: true } : prev));
+    await api.setSetupWizardState(true).catch(() => {});
+    await refreshRuntimeData();
+  }, [refreshRuntimeData]);
 
   const handleStatusEvent = useCallback((next: SystemStatus) => {
     if (acceptStatus(next)) void refreshOverview();
@@ -667,6 +697,13 @@ function AppContent() {
         keywords: 'magnet ed2k http https torrent 种子 下载',
         run: () => setAddOfflineOpen(true),
       },
+      {
+        id: 'action:setup-wizard',
+        group: '操作',
+        title: '打开首次配置引导',
+        keywords: '向导 初始化 配置 onboarding setup',
+        run: () => setSetupWizardOpen(true),
+      },
     ];
     if (status?.configured && !status.running) {
       actions.push({
@@ -754,6 +791,7 @@ function AppContent() {
           onCancelRun={handleCancelRun}
           onOpenLibrary={openLibrary}
           onOpenReview={openInbox}
+          onOpenSetupWizard={() => setSetupWizardOpen(true)}
         />
       ) : null}
 
@@ -952,6 +990,7 @@ function AppContent() {
           onCheckUpdate={handleCheckUpdate}
           onRefreshAll={refreshRuntimeData}
           onNavigate={navigate}
+          onOpenSetupWizard={() => setSetupWizardOpen(true)}
           registerDirtyGuard={registerDirtyGuard}
           username={username}
           defaultPassword={defaultPassword}
@@ -989,6 +1028,21 @@ function AppContent() {
         }}
       />
       </Suspense></PageBoundary>}
+      {setupWizardOpen && (
+        <PageBoundary>
+          <Suspense fallback={<div role="status" className="overlay">正在打开首次配置引导…</div>}>
+            <SetupWizardModal
+              open={setupWizardOpen}
+              defaultPassword={defaultPassword}
+              defaultCredentials={defaultCredentials}
+              onClose={() => setSetupWizardOpen(false)}
+              onDismiss={handleDismissSetupWizard}
+              onCompleted={handleCompletedSetupWizard}
+              onNavigate={navigate}
+            />
+          </Suspense>
+        </PageBoundary>
+      )}
         </AppShell>
       </CategoryProvider>
     </DiagnosticsProvider>

@@ -104,11 +104,13 @@ func countEnabledProviders(cfg config.AppConfig) int {
 	return len(seen)
 }
 
+var defaultSubtitleRegistryBuilder = library.DefaultSubtitleRegistry
+
 func (e *Engine) buildSubtitleRegistry(cfg config.AppConfig) *subtitle.Registry {
 	if e != nil && e.subtitleRegistry != nil {
 		return e.subtitleRegistry
 	}
-	return library.DefaultSubtitleRegistry(cfg)
+	return defaultSubtitleRegistryBuilder(cfg)
 }
 
 // NewReplacementService constructs a replacement.Service backed by the Engine's DB store.

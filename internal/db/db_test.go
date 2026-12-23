@@ -130,6 +130,32 @@ func TestKVAndConfigPersistence(t *testing.T) {
 	if len(loaded.Words.AdWords) != 1 || loaded.Words.AdWords[0] != "custom-ad" {
 		t.Fatalf("loaded.Words.AdWords = %v, want [custom-ad]", loaded.Words.AdWords)
 	}
+
+	// Legacy persisted app_config JSON with explicit false/"openai" must not be overridden by new defaults.
+	legacyJSON := `{
+		"backend": "cd2",
+		"engine": {"duplicate_intercept": false, "cross_run_backoff": false, "auto_organize_offline": false},
+		"cover": {"generate_nfo": false},
+		"backup": {"enabled": false, "hour": 3, "keep_count": 7},
+		"translator": {"enabled": false, "provider": "openai", "translate_summary": false},
+		"subtitle": {"enabled": true, "online_enabled": false, "auto_backfill": false, "skip_hardcoded_sub": false},
+		"replacement": {"enabled": false}
+	}`
+	if err := database.SetKV(ctx, configKVKey, legacyJSON); err != nil {
+		t.Fatalf("SetKV legacy app_config: %v", err)
+	}
+	legacyLoaded, err := database.LoadConfig(ctx)
+	if err != nil {
+		t.Fatalf("LoadConfig(legacy) error = %v", err)
+	}
+	if legacyLoaded.Engine.DuplicateIntercept || legacyLoaded.Engine.CrossRunBackoff || legacyLoaded.Engine.AutoOrganizeOffline ||
+		legacyLoaded.Cover.GenerateNfo || legacyLoaded.Backup.Enabled ||
+		legacyLoaded.Translator.Provider != config.TranslatorOpenAI || legacyLoaded.Translator.TranslateSummary ||
+		legacyLoaded.Subtitle.OnlineEnabled || legacyLoaded.Subtitle.AutoBackfill || legacyLoaded.Subtitle.SkipHardcodedSub ||
+		legacyLoaded.Replacement.Enabled {
+		t.Fatalf("LoadConfig overwrote legacy user settings: engine=%+v cover=%+v backup=%+v translator=%+v subtitle=%+v replacement=%+v",
+			legacyLoaded.Engine, legacyLoaded.Cover, legacyLoaded.Backup, legacyLoaded.Translator, legacyLoaded.Subtitle, legacyLoaded.Replacement)
+	}
 }
 
 func TestRunsCRUD(t *testing.T) {

@@ -292,6 +292,7 @@ export interface DashboardResponse {
 
 export interface PanelResponse extends Omit<DashboardResponse, 'storage_ok' | 'scraper_ok'> {
   storage_configured: boolean;
+  setup_dismissed?: boolean;
   counts: { pending: number; duplicates: number; deadlinks: number; emby: number; learn: number };
   backend: string;
   scraper_enabled: boolean;

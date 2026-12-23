@@ -482,10 +482,10 @@ func DefaultScraperConfig() ScraperConfig {
 func DefaultTranslatorConfig() TranslatorConfig {
 	return TranslatorConfig{
 		Enabled:          false,
-		Provider:         TranslatorOpenAI,
+		Provider:         TranslatorGoogle,
 		TargetLang:       "zh-CN",
 		TranslateTitle:   true,
-		TranslateSummary: false,
+		TranslateSummary: true,
 		TimeoutSec:       20,
 		PreserveActors:   true,
 		Glossary:         map[string]string{},
@@ -519,25 +519,25 @@ func DefaultArtworkConfig() ArtworkConfig {
 // DefaultSubtitleConfig returns the default SubtitleConfig.
 func DefaultSubtitleConfig() SubtitleConfig {
 	return SubtitleConfig{
-		Enabled:         true,
-		MatchLocal:      true,
-		OnlineEnabled:   false,
-		OnlineProviders: slices.Clone(defaultSubtitleOnlineProviders),
-		GitHubRepos:     []string{},
-		LocalDirs:       []string{},
-		CustomSources:   []CustomSubtitleSource{},
+		Enabled:          true,
+		MatchLocal:       true,
+		OnlineEnabled:    true,
+		OnlineProviders:  slices.Clone(defaultSubtitleOnlineProviders),
+		GitHubRepos:      []string{},
+		LocalDirs:        []string{},
+		CustomSources:    []CustomSubtitleSource{},
 		PreferredLangs:   []string{"zh-Hans", "zh-Hant", "zh", "en"},
-		AutoBackfill:     false,
+		AutoBackfill:     true,
 		AutoTranslate:    false,
 		TranslateMode:    "zh-Hans",
-		SkipHardcodedSub: false,
+		SkipHardcodedSub: true,
 	}
 }
 
 // DefaultReplacementConfig returns the default ReplacementConfig.
 func DefaultReplacementConfig() ReplacementConfig {
 	return ReplacementConfig{
-		Enabled:          false,
+		Enabled:          true,
 		AutoReplace:      false,
 		PreferSubtitle:   true,
 		QualityOrder:     slices.Clone(defaultQualityOrder),

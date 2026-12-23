@@ -20,7 +20,7 @@ const DEFAULT_DEADLINK: DeadlinkConfig = {
 };
 
 export const DEFAULT_REPLACEMENT_CONFIG: ReplacementConfig = {
-  enabled: false,
+  enabled: true,
   auto_replace: false,
   prefer_subtitle: true,
   quality_order: ['8K', '4K', '2K', '1080P', '720P', 'SD'],

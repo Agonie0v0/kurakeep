@@ -398,6 +398,8 @@ func TestArticleAdVideosAndPromoClutterCleanedWhileAttachmentsPreserved(t *testi
 	cfg.Engine.MinVideoMB = 100
 	cfg.Engine.ProtectUnknownFiles = true
 	cfg.Engine.MaxItemsPerRun = 10
+	cfg.Engine.DuplicateIntercept = false
+	cfg.Replacement.Enabled = false
 	cfg.Scraper.Enabled = true
 	cfg.Translator.Enabled = false
 	cfg.Translator.TranslateTitle = false

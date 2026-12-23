@@ -204,7 +204,11 @@ func TestV203ReplacementChecksIndexedIdentityBeforePreview(t *testing.T) {
 	for _, scenario := range []string{"middle", "size", "unbound", "other_root"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
-			env := newV202RollbackEnv(t, config.OrganizeModeMove, func(cfg *config.AppConfig) { cfg.Replacement.Enabled = true; cfg.Replacement.AutoReplace = true })
+			env := newV202RollbackEnv(t, config.OrganizeModeMove, func(cfg *config.AppConfig) {
+				cfg.Engine.DuplicateIntercept = false
+				cfg.Replacement.Enabled = true
+				cfg.Replacement.AutoReplace = true
+			})
 			items, _, err := env.database.QueryMediaItems(ctx, db.MediaFilter{PageSize: 10})
 			if err != nil || len(items) != 1 {
 				t.Fatalf("initial items = %v %v", items, err)

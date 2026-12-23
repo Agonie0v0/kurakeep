@@ -401,6 +401,11 @@ export const api = {
   getStatus: (signal?: AbortSignal) => request<SystemStatus>('/api/status', { signal }, { timeoutMs: 8_000 }),
   getDashboard: () => request<DashboardResponse>('/api/dashboard'),
   getPanel: (signal?: AbortSignal) => request<PanelResponse>('/api/panel', { signal }),
+  setSetupWizardState: (dismissed: boolean) =>
+    request<{ setup_dismissed: boolean }>('/api/setup/state', {
+      method: 'POST',
+      body: JSON.stringify({ dismissed }),
+    }),
 
   // Run & Logs
   triggerRun: (dry_run?: boolean) =>

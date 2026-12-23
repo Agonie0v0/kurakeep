@@ -31,6 +31,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 )
 
 type apiMockScraperProvider struct {
@@ -293,6 +294,7 @@ func setupTestEnvWithOptions(t *testing.T, opts ...ServerOption) *testEnv {
 			se.Register(prov)
 			return se, nil
 		}),
+		engine.WithSubtitleRegistry(subtitle.NewRegistry()),
 		engine.WithNowFunc(func() time.Time { return now }),
 		engine.WithOpDelayOverride(0, 0),
 	)

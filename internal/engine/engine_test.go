@@ -28,7 +28,16 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
 	"github.com/Agonie0v0/kurakeep/internal/scraper/providers"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
+	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 )
+
+func init() {
+	// Keep engine unit tests offline by default when DefaultConfig enables
+	// online subtitle backfill; subtitle tests pass WithSubtitleRegistry.
+	defaultSubtitleRegistryBuilder = func(config.AppConfig) *subtitle.Registry {
+		return subtitle.NewRegistry()
+	}
+}
 
 // --- In-memory Mock Storage Client supporting both CD2 path-ID and 115 immutable-ID modes ---
 

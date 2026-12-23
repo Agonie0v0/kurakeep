@@ -672,6 +672,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/dashboard", s.handleGetDashboard)
 			priv.Get("/panel", s.handleGetPanel)
 			priv.Get("/panel/connections", s.handleGetPanelConnections)
+			priv.Post("/setup/state", s.handleSetSetupState)
 
 			priv.Post("/run", s.handleTriggerRun)
 			priv.Post("/run/cancel", s.handleCancelRun)

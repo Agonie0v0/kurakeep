@@ -122,14 +122,14 @@ export const DEFAULT_SCRAPER_CONFIG: PublicScraperConfig = {
 
 export const DEFAULT_TRANSLATOR_CONFIG: PublicTranslatorConfig = {
   enabled: false,
-  provider: 'openai',
+  provider: 'google',
   base_url: '',
   api_key_set: false,
   api_key_masked: '',
   model: '',
   target_lang: 'zh-CN',
   translate_title: true,
-  translate_summary: false,
+  translate_summary: true,
   timeout_sec: 20,
   preserve_actors: true,
   glossary: {},

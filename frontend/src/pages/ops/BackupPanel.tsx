@@ -40,7 +40,7 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
 
   const [data, setData] = useState<BackupsListResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [autoEnabled, setAutoEnabled] = useState(false);
+  const [autoEnabled, setAutoEnabled] = useState(true);
   const [backupHour, setBackupHour] = useState(3);
   const [keepCount, setKeepCount] = useState(7);
   const [savingPolicy, setSavingPolicy] = useState(false);
@@ -81,7 +81,7 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
         ...res,
         items: Array.isArray(res.items) ? res.items : [],
       });
-      const nextEnabled = Boolean(res.enabled);
+      const nextEnabled = typeof res.enabled === 'boolean' ? res.enabled : true;
       const nextHour = Number.isFinite(res.hour) ? res.hour : 3;
       const nextKeep = Number.isFinite(res.keep_count) && res.keep_count > 0 ? res.keep_count : 7;
       setAutoEnabled(nextEnabled);

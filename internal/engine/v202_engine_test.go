@@ -161,6 +161,7 @@ func TestV202_ScopedCopyAndTargetIsolationWithAutoReplace(t *testing.T) {
 	cfg.Engine.DryRun = false
 	cfg.Engine.MinVideoMB = 1
 	cfg.Engine.SettleMinutes = 5
+	cfg.Engine.DuplicateIntercept = false
 	cfg.Replacement.Enabled = true
 	cfg.Replacement.AutoReplace = true
 	if err := dbA.SaveConfig(ctx, cfg); err != nil {

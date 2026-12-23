@@ -17,8 +17,20 @@ func TestDefaultConfigAndWords(t *testing.T) {
 	if !cfg.Scraper.Enabled || cfg.Scraper.TimeoutSec != 30 || cfg.Scraper.OnScrapeFail != OnScrapeFailReview {
 		t.Fatalf("unexpected Scraper defaults: %+v", cfg.Scraper)
 	}
-	if !cfg.Translator.TranslateTitle || cfg.Translator.TargetLang != "zh-CN" {
+	if !cfg.Translator.TranslateTitle || !cfg.Translator.TranslateSummary || cfg.Translator.Enabled || cfg.Translator.Provider != TranslatorGoogle || cfg.Translator.TargetLang != "zh-CN" || !cfg.Translator.PreserveActors || cfg.Translator.TimeoutSec != 20 {
 		t.Fatalf("unexpected Translator defaults: %+v", cfg.Translator)
+	}
+	if !cfg.Subtitle.Enabled || !cfg.Subtitle.MatchLocal || !cfg.Subtitle.OnlineEnabled || !cfg.Subtitle.AutoBackfill || !cfg.Subtitle.SkipHardcodedSub || cfg.Subtitle.AutoTranslate {
+		t.Fatalf("unexpected Subtitle defaults: %+v", cfg.Subtitle)
+	}
+	if !cfg.Replacement.Enabled || cfg.Replacement.AutoReplace || !cfg.Replacement.PreferSubtitle || !cfg.Replacement.LinkStrmOriginal {
+		t.Fatalf("unexpected Replacement defaults: %+v", cfg.Replacement)
+	}
+	if cfg.Artwork.WatermarkEnabled {
+		t.Fatalf("expected Artwork.WatermarkEnabled default false: %+v", cfg.Artwork)
+	}
+	if cfg.Strm.Enabled || cfg.Strm.ScheduleEnabled || cfg.Strm.CleanOrphans {
+		t.Fatalf("expected Strm default disabled: %+v", cfg.Strm)
 	}
 	if len(cfg.Scraper.ProviderPriority) == 0 || cfg.Scraper.ProviderPriority[0] != "JAVDB" {
 		t.Fatalf("unexpected provider priority: %v", cfg.Scraper.ProviderPriority)
@@ -325,13 +337,13 @@ func TestV1ConfigDefaultsAndNormalization(t *testing.T) {
 	if cfg.Words.BlockedSources == nil || len(cfg.Words.BlockedSources) != 0 {
 		t.Fatalf("expected non-nil empty BlockedSources, got %#v", cfg.Words.BlockedSources)
 	}
-	if cfg.Engine.BlockedSourcePolicy != BlockedPolicyReview || cfg.Engine.DuplicateIntercept || cfg.Engine.CrossRunBackoff || cfg.Engine.BackoffMaxMultiplier != 3.0 {
+	if cfg.Engine.BlockedSourcePolicy != BlockedPolicyReview || !cfg.Engine.DuplicateIntercept || !cfg.Engine.CrossRunBackoff || !cfg.Engine.AutoOrganizeOffline || cfg.Engine.BackoffMaxMultiplier != 3.0 {
 		t.Fatalf("unexpected v1 Engine defaults: %+v", cfg.Engine)
 	}
-	if cfg.Cover.GenerateNfo || cfg.Cover.AntiFakeEnabled {
+	if !cfg.Cover.GenerateNfo || cfg.Cover.AntiFakeEnabled {
 		t.Fatalf("unexpected v1 Cover defaults: %+v", cfg.Cover)
 	}
-	if cfg.Backup.Enabled || cfg.Backup.Hour != 3 || cfg.Backup.KeepCount != 7 {
+	if !cfg.Backup.Enabled || cfg.Backup.Hour != 3 || cfg.Backup.KeepCount != 7 {
 		t.Fatalf("unexpected Backup defaults: %+v", cfg.Backup)
 	}
 	if cfg.Notify.Enabled || !cfg.Notify.NotifyOnSuccess || !cfg.Notify.NotifyOnError || !cfg.Notify.SkipEmptyRun || !cfg.Notify.SkipDryRun {
@@ -757,8 +769,8 @@ func TestDiagnosticsCacheMinDefaultsPatchAndBounds(t *testing.T) {
 
 func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.Engine.AutoOrganizeOffline {
-		t.Fatal("expected AutoOrganizeOffline default false")
+	if !cfg.Engine.AutoOrganizeOffline {
+		t.Fatal("expected AutoOrganizeOffline default true")
 	}
 
 	cfg.Cd2Token = "s-cd2"
@@ -780,7 +792,7 @@ func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T
 		"ai": {"api_key": ""},
 		"notify": {"telegram_bot_token": "", "bark_key": " ", "webhook_secret": ""},
 		"emby": {"api_key": ""},
-		"engine": {"auto_organize_offline": true}
+		"engine": {"auto_organize_offline": false}
 	}`
 	var p1 AppConfigPatch
 	if err := json.Unmarshal([]byte(emptyPatch), &p1); err != nil {
@@ -792,8 +804,8 @@ func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T
 		cfg.Notify.BarkKey != "s-bark" || cfg.Notify.WebhookSecret != "s-wh" || cfg.Emby.APIKey != "s-emby" {
 		t.Fatalf("empty strings must preserve all 9 secrets: %+v", cfg)
 	}
-	if !cfg.Engine.AutoOrganizeOffline || !cfg.ToPublic().Engine.AutoOrganizeOffline {
-		t.Fatalf("expected AutoOrganizeOffline=true in config and ToPublic()")
+	if cfg.Engine.AutoOrganizeOffline || cfg.ToPublic().Engine.AutoOrganizeOffline {
+		t.Fatalf("expected AutoOrganizeOffline=false in config and ToPublic()")
 	}
 
 	// "__CLEAR__" sentinel (including surrounding whitespace) clears all 9 secrets to "".
@@ -809,7 +821,7 @@ func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T
 			"webhook_secret": "__CLEAR__ "
 		},
 		"emby": {"api_key": "__CLEAR__"},
-		"engine": {"auto_organize_offline": false}
+		"engine": {"auto_organize_offline": true}
 	}`
 	var p2 AppConfigPatch
 	if err := json.Unmarshal([]byte(clearPatch), &p2); err != nil {
@@ -827,8 +839,8 @@ func TestSecretClearingSentinelAllNineSecretsAndAutoOrganizeOffline(t *testing.T
 		pub.Notify.WebhookSecretSet || pub.Emby.APIKeySet {
 		t.Fatalf("expected all *_set flags false after __CLEAR__: %+v", pub)
 	}
-	if cfg.Engine.AutoOrganizeOffline {
-		t.Fatal("expected AutoOrganizeOffline updated back to false")
+	if !cfg.Engine.AutoOrganizeOffline {
+		t.Fatal("expected AutoOrganizeOffline updated back to true")
 	}
 }
 
@@ -1292,6 +1304,7 @@ func TestRedactionProxyHeadersExtraAndDualSectionSync(t *testing.T) {
 
 func TestApplyUpdateDisjointDualSectionSync(t *testing.T) {
 	cfg := DefaultConfig()
+	cfg.Cover.GenerateNfo = false
 	bTrue := true
 	bFalse := false
 	localRoot := "/disjoint/strm"
@@ -1798,15 +1811,18 @@ func TestNormalizePreservesExplicitTranslatorOverAiMigration(t *testing.T) {
 		t.Fatalf("explicitly enabled Translator was overwritten by Ai config: %+v", cfgEnabled.Translator)
 	}
 
-	// 3. Untouched default Translator still migrates from Ai when Ai is enabled with APIKey.
-	cfgDefault := DefaultConfig()
-	cfgDefault.Ai.Enabled = true
-	cfgDefault.Ai.BaseURL = "https://api.ai.example/v1"
-	cfgDefault.Ai.APIKey = "sk-ai-secret"
-	cfgDefault.Ai.Model = "gpt-4o-mini"
-	cfgDefault.Normalize()
-	if !cfgDefault.Translator.Enabled || cfgDefault.Translator.Provider != TranslatorOpenAI || cfgDefault.Translator.APIKey != "sk-ai-secret" {
-		t.Fatalf("untouched default Translator should still migrate from Ai: %+v", cfgDefault.Translator)
+	// 3. Untouched legacy OpenAI/empty Translator still migrates from Ai when Ai is enabled with APIKey.
+	for _, legacyProv := range []string{"", TranslatorOpenAI} {
+		cfgLegacy := DefaultConfig()
+		cfgLegacy.Translator.Provider = legacyProv
+		cfgLegacy.Ai.Enabled = true
+		cfgLegacy.Ai.BaseURL = "https://api.ai.example/v1"
+		cfgLegacy.Ai.APIKey = "sk-ai-secret"
+		cfgLegacy.Ai.Model = "gpt-4o-mini"
+		cfgLegacy.Normalize()
+		if !cfgLegacy.Translator.Enabled || cfgLegacy.Translator.Provider != TranslatorOpenAI || cfgLegacy.Translator.APIKey != "sk-ai-secret" {
+			t.Fatalf("legacyProv=%q: untouched legacy Translator should still migrate from Ai: %+v", legacyProv, cfgLegacy.Translator)
+		}
 	}
 }
 
@@ -1976,54 +1992,135 @@ func TestSubtitleConfigExtendedFieldsAndSecretsLifecycle(t *testing.T) {
 
 func TestSubtitleSkipHardcodedSubDefaultAndPatch(t *testing.T) {
 	cfg := DefaultConfig()
-	if cfg.Subtitle.SkipHardcodedSub {
-		t.Fatal("expected DefaultSubtitleConfig().SkipHardcodedSub to be false")
+	if !cfg.Subtitle.SkipHardcodedSub {
+		t.Fatal("expected DefaultSubtitleConfig().SkipHardcodedSub to be true")
 	}
 	pub := cfg.ToPublic()
-	if pub.Subtitle.SkipHardcodedSub {
-		t.Fatal("expected PublicSubtitleConfig.SkipHardcodedSub default false")
+	if !pub.Subtitle.SkipHardcodedSub {
+		t.Fatal("expected PublicSubtitleConfig.SkipHardcodedSub default true")
 	}
 	rawPub, err := json.Marshal(pub.Subtitle)
 	if err != nil {
 		t.Fatalf("marshal PublicSubtitleConfig: %v", err)
 	}
-	if !strings.Contains(string(rawPub), `"skip_hardcoded_sub":false`) {
-		t.Fatalf("expected skip_hardcoded_sub:false in public JSON: %s", rawPub)
+	if !strings.Contains(string(rawPub), `"skip_hardcoded_sub":true`) {
+		t.Fatalf("expected skip_hardcoded_sub:true in public JSON: %s", rawPub)
 	}
 
-	// Patch to true via JSON.
-	var pTrue AppConfigPatch
-	if err := json.Unmarshal([]byte(`{"subtitle":{"skip_hardcoded_sub":true}}`), &pTrue); err != nil {
-		t.Fatalf("unmarshal patch true: %v", err)
-	}
-	cfg.ApplyUpdate(pTrue)
-	if !cfg.Subtitle.SkipHardcodedSub || !cfg.ToPublic().Subtitle.SkipHardcodedSub || !cfg.Clone().Subtitle.SkipHardcodedSub {
-		t.Fatalf("expected SkipHardcodedSub=true across config/public/clone: %+v", cfg.Subtitle)
-	}
-
-	// Partial patch omitting skip_hardcoded_sub must preserve true.
-	autoBackfill := true
-	cfg.ApplyUpdate(AppConfigPatch{
-		Subtitle: &SubtitleConfigPatch{AutoBackfill: &autoBackfill},
-	})
-	if !cfg.Subtitle.SkipHardcodedSub || !cfg.Subtitle.AutoBackfill {
-		t.Fatalf("partial subtitle patch altered SkipHardcodedSub: %+v", cfg.Subtitle)
-	}
-
-	// Export + Import round-trip preserves SkipHardcodedSub=true.
-	imported := DefaultConfig()
-	imported.ImportFromConfig(cfg.SanitizeForExport(false))
-	if !imported.Subtitle.SkipHardcodedSub {
-		t.Fatalf("ImportFromConfig dropped SkipHardcodedSub: %+v", imported.Subtitle)
-	}
-
-	// Patch back to false via JSON.
+	// Patch to false via JSON.
 	var pFalse AppConfigPatch
 	if err := json.Unmarshal([]byte(`{"subtitle":{"skip_hardcoded_sub":false}}`), &pFalse); err != nil {
 		t.Fatalf("unmarshal patch false: %v", err)
 	}
 	cfg.ApplyUpdate(pFalse)
-	if cfg.Subtitle.SkipHardcodedSub || cfg.ToPublic().Subtitle.SkipHardcodedSub {
-		t.Fatalf("expected SkipHardcodedSub=false after patch: %+v", cfg.Subtitle)
+	if cfg.Subtitle.SkipHardcodedSub || cfg.ToPublic().Subtitle.SkipHardcodedSub || cfg.Clone().Subtitle.SkipHardcodedSub {
+		t.Fatalf("expected SkipHardcodedSub=false across config/public/clone: %+v", cfg.Subtitle)
+	}
+
+	// Partial patch omitting skip_hardcoded_sub must preserve false.
+	autoBackfill := false
+	cfg.ApplyUpdate(AppConfigPatch{
+		Subtitle: &SubtitleConfigPatch{AutoBackfill: &autoBackfill},
+	})
+	if cfg.Subtitle.SkipHardcodedSub || cfg.Subtitle.AutoBackfill {
+		t.Fatalf("partial subtitle patch altered SkipHardcodedSub: %+v", cfg.Subtitle)
+	}
+
+	// Export + Import round-trip preserves SkipHardcodedSub=false.
+	imported := DefaultConfig()
+	imported.ImportFromConfig(cfg.SanitizeForExport(false))
+	if imported.Subtitle.SkipHardcodedSub {
+		t.Fatalf("ImportFromConfig dropped SkipHardcodedSub=false: %+v", imported.Subtitle)
+	}
+
+	// Patch back to true via JSON.
+	var pTrue AppConfigPatch
+	if err := json.Unmarshal([]byte(`{"subtitle":{"skip_hardcoded_sub":true}}`), &pTrue); err != nil {
+		t.Fatalf("unmarshal patch true: %v", err)
+	}
+	cfg.ApplyUpdate(pTrue)
+	if !cfg.Subtitle.SkipHardcodedSub || !cfg.ToPublic().Subtitle.SkipHardcodedSub {
+		t.Fatalf("expected SkipHardcodedSub=true after patch: %+v", cfg.Subtitle)
+	}
+}
+
+func TestLegacyFullConfigPreservesOldUserSettings(t *testing.T) {
+	// Simulates a complete persisted JSON from an older version where all newly enabled
+	// out-of-the-box defaults were explicitly false and translator.provider was "openai".
+	legacyFullJSON := `{
+		"backend": "cd2",
+		"engine": {
+			"dry_run": false,
+			"scheduler_enabled": true,
+			"duplicate_intercept": false,
+			"cross_run_backoff": false,
+			"auto_organize_offline": false
+		},
+		"cover": {
+			"enabled": true,
+			"mode": "local_strm",
+			"generate_nfo": false,
+			"anti_fake_enabled": false
+		},
+		"backup": {
+			"enabled": false,
+			"hour": 3,
+			"keep_count": 7
+		},
+		"translator": {
+			"enabled": false,
+			"provider": "openai",
+			"target_lang": "zh-CN",
+			"translate_title": true,
+			"translate_summary": false,
+			"timeout_sec": 20,
+			"preserve_actors": true
+		},
+		"subtitle": {
+			"enabled": true,
+			"match_local": true,
+			"online_enabled": false,
+			"auto_backfill": false,
+			"auto_translate": false,
+			"skip_hardcoded_sub": false
+		},
+		"replacement": {
+			"enabled": false,
+			"auto_replace": false,
+			"prefer_subtitle": true,
+			"link_strm_original": true
+		},
+		"artwork": {
+			"enabled": true,
+			"watermark_enabled": false
+		}
+	}`
+
+	cfg := DefaultConfig()
+	if err := json.Unmarshal([]byte(legacyFullJSON), &cfg); err != nil {
+		t.Fatalf("unmarshal legacy full config: %v", err)
+	}
+	cfg.Normalize()
+
+	if cfg.Engine.DryRun || !cfg.Engine.SchedulerEnabled {
+		t.Fatalf("expected legacy dry_run/scheduler_enabled preserved: %+v", cfg.Engine)
+	}
+	if cfg.Engine.DuplicateIntercept || cfg.Engine.CrossRunBackoff || cfg.Engine.AutoOrganizeOffline {
+		t.Fatalf("legacy Engine false flags were overwritten by new defaults: %+v", cfg.Engine)
+	}
+	if cfg.Cover.GenerateNfo {
+		t.Fatalf("legacy Cover.GenerateNfo=false was overwritten: %+v", cfg.Cover)
+	}
+	if cfg.Backup.Enabled || cfg.Backup.Hour != 3 || cfg.Backup.KeepCount != 7 {
+		t.Fatalf("legacy Backup.Enabled=false was overwritten: %+v", cfg.Backup)
+	}
+	if cfg.Translator.Enabled || cfg.Translator.Provider != TranslatorOpenAI || cfg.Translator.TranslateSummary {
+		t.Fatalf("legacy Translator settings were overwritten: %+v", cfg.Translator)
+	}
+	if cfg.Subtitle.OnlineEnabled || cfg.Subtitle.AutoBackfill || cfg.Subtitle.SkipHardcodedSub {
+		t.Fatalf("legacy Subtitle false flags were overwritten: %+v", cfg.Subtitle)
+	}
+	if cfg.Replacement.Enabled {
+		t.Fatalf("legacy Replacement.Enabled=false was overwritten: %+v", cfg.Replacement)
 	}
 }

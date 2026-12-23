@@ -80,6 +80,8 @@ func TestTPDBLiveRateAndManualConflict(t *testing.T) {
 	cfg.Engine.DryRun = false
 	cfg.Engine.MinVideoMB = 1
 	cfg.Engine.SettleMinutes = 0
+	cfg.Engine.DuplicateIntercept = false
+	cfg.Replacement.Enabled = false
 	if err := db.SaveConfig(ctx, cfg); err != nil {
 		t.Fatal(err)
 	}

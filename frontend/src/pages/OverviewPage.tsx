@@ -35,6 +35,7 @@ export interface OverviewPageProps {
   onCancelRun: () => Promise<void>;
   onOpenLibrary: (opts: { focusId: number }) => void;
   onOpenReview: (id: number) => void;
+  onOpenSetupWizard?: () => void;
 }
 
 const number = new Intl.NumberFormat('zh-CN');
@@ -45,6 +46,7 @@ function EngineBanner({
   onConfirmRun,
   onCancelRun,
   onNavigate,
+  onOpenSetupWizard,
   onRefreshWorkbench,
   refreshingWorkbench,
 }: OverviewPageProps & {
@@ -95,12 +97,34 @@ function EngineBanner({
                   <Play />开始整理
                 </Button>
               </>
-            ) : hasDrive ? (
-              <Button variant="primary" data-testid="overview-goto-auto-organize" onClick={() => onNavigate('organize', 'routes')}>
-                <FolderOpen />设置整理目录
-              </Button>
             ) : (
-              <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}><Cloud />连接云盘</Button>
+              <>
+                {onOpenSetupWizard && (
+                  <Button
+                    variant="primary"
+                    data-testid="overview-open-setup-wizard"
+                    onClick={onOpenSetupWizard}
+                  >
+                    <Sparkles />首次配置引导
+                  </Button>
+                )}
+                {hasDrive ? (
+                  <Button
+                    variant={onOpenSetupWizard ? undefined : 'primary'}
+                    data-testid="overview-goto-auto-organize"
+                    onClick={() => onNavigate('organize', 'routes')}
+                  >
+                    <FolderOpen />设置整理目录
+                  </Button>
+                ) : (
+                  <Button
+                    variant={onOpenSetupWizard ? undefined : 'primary'}
+                    onClick={() => onNavigate('settings', 'storage')}
+                  >
+                    <Cloud />连接云盘
+                  </Button>
+                )}
+              </>
             )}
             <Button data-testid="overview-goto-scraper" onClick={() => onNavigate('scraper', 'sources')}>
               <Radar />刮削中心

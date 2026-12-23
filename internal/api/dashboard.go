@@ -13,6 +13,8 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 )
 
+const kvSetupWizardDismissed = "setup_wizard_dismissed"
+
 type dashboardProbeCacheEntry struct {
 	fingerprint string
 	storageOK   bool
@@ -40,6 +42,7 @@ type panelResponse struct {
 	ProvidersCount    int                     `json:"providers_count"`
 	EmbyEnabled       bool                    `json:"emby_enabled"`
 	Categories        []config.CategoryConfig `json:"categories"`
+	SetupDismissed    bool                    `json:"setup_dismissed"`
 }
 
 type panelConnections struct {
@@ -61,6 +64,11 @@ func (s *Server) handleGetPanel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st := s.engine.StatusWithConfig(cfg)
+	setupDismissed := false
+	if raw, found, kvErr := s.db.GetKV(ctx, kvSetupWizardDismissed); kvErr == nil && found {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		setupDismissed = v == "1" || v == "true"
+	}
 	writeJSON(w, http.StatusOK, panelResponse{
 		PanelStats:        stats,
 		Status:            st,
@@ -70,7 +78,27 @@ func (s *Server) handleGetPanel(w http.ResponseWriter, r *http.Request) {
 		ProvidersCount:    st.ProvidersCount,
 		EmbyEnabled:       cfg.Emby.Enabled,
 		Categories:        cfg.Categories,
+		SetupDismissed:    setupDismissed,
 	})
+}
+
+func (s *Server) handleSetSetupState(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dismissed bool `json:"dismissed"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	val := "0"
+	if req.Dismissed {
+		val = "1"
+	}
+	if err := s.db.SetKV(r.Context(), kvSetupWizardDismissed, val); err != nil {
+		writeError(w, http.StatusInternalServerError, "保存引导状态失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"setup_dismissed": req.Dismissed})
 }
 
 func (s *Server) handleGetPanelConnections(w http.ResponseWriter, r *http.Request) {

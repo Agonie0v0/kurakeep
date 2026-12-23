@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw, Save } from 'lucide-react';
+import { RotateCcw, Save, Sparkles } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
 import { Button, InlineRow, PageHeader, Panel, SectionTabs, Skeleton } from '../components/ui';
@@ -95,6 +95,7 @@ export interface SettingsPageProps {
   onCheckUpdate: (force: boolean) => Promise<void>;
   onRefreshAll: () => Promise<void>;
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  onOpenSetupWizard?: () => void;
   registerDirtyGuard?: RegisterDirtyGuard;
   username?: string;
   defaultPassword?: boolean;
@@ -273,6 +274,7 @@ export function SettingsPage({
   onCheckUpdate,
   onRefreshAll,
   onNavigate,
+  onOpenSetupWizard,
   registerDirtyGuard,
   username,
   defaultPassword = false,
@@ -489,7 +491,27 @@ export function SettingsPage({
       className={`stack settings-single${isDirty ? ' is-dirty' : ''}`}
       data-testid="settings-page"
     >
-      <PageHeader title="系统设置" />
+      <PageHeader
+        title="系统设置"
+        actions={
+          onOpenSetupWizard ? (
+            <Button
+              size="sm"
+              data-testid="settings-open-setup-wizard"
+              onClick={() => {
+                if (isDirty) {
+                  toast.warning('请先保存或撤销当前设置更改');
+                  return;
+                }
+                onOpenSetupWizard();
+              }}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              首次配置引导
+            </Button>
+          ) : undefined
+        }
+      />
 
       <SectionTabs<SettingsTabId>
         id="settings"
