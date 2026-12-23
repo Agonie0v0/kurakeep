@@ -1216,6 +1216,42 @@ func (s *Server) handleBackfillStatus(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.library.GetBackfillProgress())
 }
 
+func (s *Server) handleBackfillMisplacedPreview(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var rootID int64
+	if raw := strings.TrimSpace(q.Get("root_id")); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 0 {
+			writeError(w, http.StatusBadRequest, "root_id 参数无效")
+			return
+		}
+		rootID = v
+	}
+	preview, err := s.library.PreviewMisplacedLocalArtwork(r.Context(), rootID, strings.TrimSpace(q.Get("category_id")))
+	if err != nil {
+		writeLibraryError(w, err)
+		return
+	}
+	if preview.Items == nil {
+		preview.Items = []library.MisplacedArtworkEntry{}
+	}
+	writeJSON(w, http.StatusOK, preview)
+}
+
+func (s *Server) handleBackfillMisplacedRepair(w http.ResponseWriter, r *http.Request) {
+	var opts library.MisplacedArtworkRepairOptions
+	if err := readOptionalJSON(r, &opts); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	res, err := s.library.RepairMisplacedLocalArtwork(r.Context(), opts)
+	if err != nil {
+		writeLibraryError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleBatchRescrape(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ItemIDs []int64                  `json:"item_ids"`

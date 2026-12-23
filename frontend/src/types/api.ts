@@ -2397,6 +2397,51 @@ export interface BackfillAsyncAccepted {
 
 export type BackfillRunResponse = BackfillRunResult | BackfillAsyncAccepted;
 
+export interface MisplacedArtworkEntry {
+  item_id: number;
+  number: string;
+  title: string;
+  category_id: string;
+  misplaced_dir: string;
+  target_dir: string;
+  target_exists: boolean;
+  target_has_strm: boolean;
+  files: string[];
+  missing_local_poster: boolean;
+  can_remove_dir: boolean;
+  skip_reason?: string;
+}
+
+export interface MisplacedArtworkPreview {
+  output_root: string;
+  total_items_checked: number;
+  misplaced_dirs: number;
+  movable_files: number;
+  missing_local_posters: number;
+  items: MisplacedArtworkEntry[];
+  warnings?: string[];
+}
+
+export interface MisplacedArtworkRepairRequest {
+  root_id?: number;
+  category_id?: string;
+  item_ids?: number[];
+  sync_missing_poster?: boolean;
+  overwrite_existing?: boolean;
+}
+
+export interface MisplacedArtworkRepairResult {
+  output_root: string;
+  repaired_items: number;
+  moved_files: number;
+  skipped_files: number;
+  removed_dirs: number;
+  posters_synced: number;
+  failed_items: number;
+  warnings?: string[];
+  errors?: string[];
+}
+
 export interface MediaBatchItemStatus {
   item_id: number;
   ok: boolean;

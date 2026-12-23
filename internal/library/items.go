@@ -538,7 +538,7 @@ func resolveLibraryLocalStrm(cfg config.AppConfig, categoryID, targetDir, relDir
 	}
 	root := strings.TrimSpace(cfg.EffectiveStrmOutputRoot())
 	effRel := relDir
-	if resolved, err := strm.ResolveCategoryRelDir(cfg, categoryID, targetDir, relDir); err == nil && strings.TrimSpace(resolved) != "" {
+	if resolved, err := strm.ResolveCloudTargetRelDir(cfg, categoryID, targetDir, relDir); err == nil && strings.TrimSpace(resolved) != "" {
 		effRel = resolved
 	}
 	return root, effRel
@@ -555,7 +555,7 @@ func altNFOPathForItem(cfg config.AppConfig, ic *itemContext, nfoFileName, mode 
 	switch mode {
 	case config.ArtworkModeMetadataDir:
 		root = firstNonEmpty(art.MetadataRoot, strmRoot)
-		if cfg.Strm.Enabled && strings.TrimSpace(art.MetadataRoot) == "" {
+		if cfg.Strm.Enabled && (strings.TrimSpace(art.MetadataRoot) == "" || sameLocalPath(art.MetadataRoot, strmRoot)) {
 			rel = strmRelDir
 		}
 	case config.ArtworkModeLocalStrm, config.ArtworkModeBoth:
@@ -586,7 +586,7 @@ func (s *Service) hasAuthoritativeAltNFO(cfg config.AppConfig, root *db.LibraryR
 	}
 	if strings.TrimSpace(item.NFOXML) != "" {
 		art := effectiveArtworkConfig(cfg, item.CategoryID)
-		ic := &itemContext{cfg: cfg, item: item, root: root, relDir: relativeDir(root, item.TargetDir)}
+		ic := &itemContext{cfg: cfg, item: item, root: root, relDir: relativeDirForItem(cfg, root, item.CategoryID, item.TargetDir)}
 		mode := artworkDeliveryMode(cfg, ic, art)
 		if mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeMetadataDir {
 			return true
@@ -730,7 +730,7 @@ func (s *Service) loadExistingNFOBytes(ctx context.Context, ic *itemContext) []b
 	case config.ArtworkModeMetadataDir:
 		metaRoot := firstNonEmpty(art.MetadataRoot, strmRoot)
 		metaRel := ic.relDir
-		if ic.cfg.Strm.Enabled && strings.TrimSpace(art.MetadataRoot) == "" {
+		if ic.cfg.Strm.Enabled && (strings.TrimSpace(art.MetadataRoot) == "" || sameLocalPath(art.MetadataRoot, strmRoot)) {
 			metaRel = strmRelDir
 		}
 		for _, b := range [][]byte{readLocalAlt(metaRoot, metaRel), readAuthoritativeAlt(), readDB(), readCloudMedia()} {
@@ -1474,15 +1474,17 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 	if err := preflightWork(ctx, ic.client, work, mode, destDirRef, pacer); err != nil {
 		return nil, err
 	}
-	targetRelDir := newRelDir
-	if targetRoot != nil {
-		if rel := relativeDir(targetRoot, storedTargetDir); rel != "" {
-			targetRelDir = rel
-		}
-	}
 	targetCategoryID := ic.item.CategoryID
 	if targetRoot != nil && strings.TrimSpace(targetRoot.CategoryID) != "" {
 		targetCategoryID = targetRoot.CategoryID
+	}
+	targetRelDir := newRelDir
+	if targetRoot != nil {
+		if rel := relativeDirForItem(ic.cfg, targetRoot, targetCategoryID, storedTargetDir); rel != "" {
+			targetRelDir = rel
+		}
+	} else if rel, ok := matchCategoryLibraryRelDir(ic.cfg, targetCategoryID, storedTargetDir); ok {
+		targetRelDir = rel
 	}
 	_, srcStrmRel := resolveLibraryLocalStrm(ic.cfg, ic.item.CategoryID, ic.item.TargetDir, ic.relDir)
 	_, dstStrmRel := resolveLibraryLocalStrm(ic.cfg, targetCategoryID, storedTargetDir, targetRelDir)
@@ -1505,7 +1507,9 @@ func (s *Service) ReorganizeItem(ctx context.Context, itemID int64, opts Reorgan
 	if targetRoot != nil {
 		ic.root = targetRoot
 		ic.item.RootID = targetRoot.ID
-		ic.relDir = relativeDir(targetRoot, storedTargetDir)
+		ic.relDir = relativeDirForItem(ic.cfg, targetRoot, targetCategoryID, storedTargetDir)
+	} else if rel, ok := matchCategoryLibraryRelDir(ic.cfg, targetCategoryID, storedTargetDir); ok {
+		ic.relDir = rel
 	}
 	ic.item.HasSubtitle = keptSubCount > 0 || jav.ParseName(ic.item.Number+ic.item.Suffix).HasChineseSub || strings.Contains(strings.ToUpper(ic.item.Suffix), "C")
 	ic.item.TargetDir = storedTargetDir

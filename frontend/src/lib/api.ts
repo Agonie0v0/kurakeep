@@ -86,6 +86,9 @@ import type {
   MediaRootInput,
   MediaScanResult,
   MergePreview,
+  MisplacedArtworkPreview,
+  MisplacedArtworkRepairRequest,
+  MisplacedArtworkRepairResult,
   NFODocumentView,
   NotifyConfigPatch,
   NotifyTestResponse,
@@ -1135,6 +1138,20 @@ export const api = {
       },
     ),
   getBackfillStatus: () => request<BackfillProgress>('/api/media/backfill/status'),
+  previewMisplacedArtwork: (params?: { root_id?: number; category_id?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.root_id) sp.set('root_id', String(params.root_id));
+    if (params?.category_id) sp.set('category_id', params.category_id);
+    const qs = sp.toString();
+    return request<MisplacedArtworkPreview>(
+      qs ? `/api/media/backfill/misplaced/preview?${qs}` : '/api/media/backfill/misplaced/preview',
+    );
+  },
+  repairMisplacedArtwork: (body?: MisplacedArtworkRepairRequest) =>
+    request<MisplacedArtworkRepairResult>('/api/media/backfill/misplaced/repair', {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
   batchRescrapeMedia: (item_ids: number[], options?: MediaRescrapeOptions) =>
     request<MediaBatchResult>('/api/media/batch/rescrape', {
       method: 'POST',

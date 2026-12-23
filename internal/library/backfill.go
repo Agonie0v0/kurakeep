@@ -11,6 +11,7 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/artwork"
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/nfo"
@@ -476,6 +477,19 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 					} else if len(del) == 0 {
 						stepErr = fmt.Errorf("%s", firstNonEmpty(strings.Join(warns, "; "), "fanart delivery skipped"))
 					} else {
+						if s.cover != nil && len(rendered.FanartJPEG) > 0 {
+							var existingPoster []byte
+							if b, err := s.cover.ReadCache(cover.CachePosterName(cacheKeyID(ic.item.ID))); err == nil && len(b) > 0 {
+								existingPoster = b
+							} else if ic.item.HistoryID > 0 {
+								if b, err := s.cover.ReadCache(cover.CachePosterName(ic.item.HistoryID)); err == nil && len(b) > 0 {
+									existingPoster = b
+								}
+							}
+							if len(existingPoster) > 0 {
+								s.saveArtworkCache(ic.item.ID, existingPoster, rendered.FanartJPEG)
+							}
+						}
 						s.recordArtworkDelivery(ctx, ic, del, "fanart.jpg", rendered.FanartJPEG, "fanart", "fanart", fanartURL, "", ic.item.Provider, opts.FanartWidth, opts.FanartHeight)
 					}
 				}

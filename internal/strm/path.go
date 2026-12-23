@@ -252,6 +252,111 @@ func ensurePathNotEscapingBySymlink(absRoot, absTarget string) error {
 	}
 }
 
+// ResolveCloudTargetRelDir resolves the authoritative local STRM relative directory for a
+// cloud media directory, matching enabled ExtraSyncDirs first (longest prefix wins against
+// category LibraryDir, matching SyncFromStorage) and otherwise delegating to ResolveCategoryRelDir.
+func ResolveCloudTargetRelDir(cfg config.AppConfig, categoryID, cloudTargetDir, relDir string) (string, error) {
+	normCloud := normalizeCloudPath(cloudTargetDir)
+	if normCloud != "" && len(cfg.Strm.ExtraSyncDirs) > 0 {
+		var (
+			bestCatPrefix   string
+			bestExtra       *config.StrmExtraSyncDir
+			bestExtraPrefix string
+			bestExtraSuffix string
+		)
+		for _, c := range cfg.Categories {
+			if strings.TrimSpace(c.LibraryDir) == "" {
+				continue
+			}
+			normLib := normalizeCloudPath(c.LibraryDir)
+			if _, matched := matchCloudPrefix(normCloud, normLib); matched {
+				if len(normLib) > len(bestCatPrefix) {
+					bestCatPrefix = normLib
+				}
+			}
+		}
+		for i := range cfg.Strm.ExtraSyncDirs {
+			extra := &cfg.Strm.ExtraSyncDirs[i]
+			if !extra.Enabled || strings.TrimSpace(extra.CloudDir) == "" {
+				continue
+			}
+			normExtra := normalizeCloudPath(extra.CloudDir)
+			if suffix, matched := matchCloudPrefix(normCloud, normExtra); matched {
+				if bestExtra == nil || len(normExtra) > len(bestExtraPrefix) {
+					bestExtra = extra
+					bestExtraPrefix = normExtra
+					bestExtraSuffix = suffix
+				}
+			}
+		}
+		if bestExtra != nil && (bestCatPrefix == "" || len(bestExtraPrefix) > len(bestCatPrefix)) {
+			sub := strings.TrimSpace(bestExtra.LocalSubdir)
+			if sub == "" {
+				sub = sanitizeSingleDirSegment(path.Base(bestExtraPrefix))
+			}
+			cleanSub, err := sanitizeOptionalRelSegments(sub)
+			if err != nil {
+				return "", err
+			}
+			cleanSuffix, err := sanitizeOptionalRelSegments(bestExtraSuffix)
+			if err != nil {
+				return "", err
+			}
+			switch {
+			case cleanSub != "" && cleanSuffix != "":
+				return cleanSub + "/" + cleanSuffix, nil
+			case cleanSub != "":
+				return cleanSub, nil
+			case cleanSuffix != "":
+				return cleanSuffix, nil
+			}
+		}
+	}
+	return ResolveCategoryRelDir(cfg, categoryID, cloudTargetDir, relDir)
+}
+
+// CategorySubdirName returns the sanitized local category folder name used by preserve_category layout.
+func CategorySubdirName(cfg config.AppConfig, categoryID string) string {
+	cat, hasCat := cfg.CategoryByID(categoryID)
+	return categorySubdirName(cat, hasCat, categoryID)
+}
+
+func matchCategoryCloudSuffix(cfg config.AppConfig, categoryID, normCloud string) (suffix string, cat config.CategoryConfig, hasCat bool, matched bool) {
+	cat, hasCat = cfg.CategoryByID(categoryID)
+	if normCloud == "" {
+		return "", cat, hasCat, false
+	}
+	if hasCat && strings.TrimSpace(cat.LibraryDir) != "" {
+		if s, ok := matchCloudPrefix(normCloud, cat.LibraryDir); ok {
+			return s, cat, true, true
+		}
+	}
+	var (
+		bestCat    config.CategoryConfig
+		bestPrefix string
+		bestSuffix string
+		found      bool
+	)
+	for _, c := range cfg.Categories {
+		if strings.TrimSpace(c.LibraryDir) == "" {
+			continue
+		}
+		normLib := normalizeCloudPath(c.LibraryDir)
+		if s, ok := matchCloudPrefix(normCloud, normLib); ok {
+			if !found || len(normLib) > len(bestPrefix) {
+				bestCat = c
+				bestPrefix = normLib
+				bestSuffix = s
+				found = true
+			}
+		}
+	}
+	if found {
+		return bestSuffix, bestCat, true, true
+	}
+	return "", cat, hasCat, false
+}
+
 // ResolveCategoryRelDir computes the relative local STRM directory according to cfg.Strm.LayoutMode.
 func ResolveCategoryRelDir(cfg config.AppConfig, categoryID, cloudTargetDir, relDir string) (string, error) {
 	normRel, err := sanitizeOptionalRelSegments(relDir)
@@ -267,13 +372,20 @@ func ResolveCategoryRelDir(cfg config.AppConfig, categoryID, cloudTargetDir, rel
 
 	switch mode {
 	case config.StrmLayoutFlatLegacy:
+		if suffix, _, _, matched := matchCategoryCloudSuffix(cfg, categoryID, normCloud); matched && suffix != "" {
+			cleanSuffix, sErr := sanitizeOptionalRelSegments(suffix)
+			if sErr != nil {
+				return "", sErr
+			}
+			if cleanSuffix != "" {
+				if normRel != "" && strings.HasPrefix(strings.ToLower(normRel), strings.ToLower(cleanSuffix)+"/") {
+					return normRel, nil
+				}
+				return cleanSuffix, nil
+			}
+		}
 		if normRel != "" {
 			return normRel, nil
-		}
-		if cat, ok := cfg.CategoryByID(categoryID); ok && strings.TrimSpace(cat.LibraryDir) != "" {
-			if suffix, matched := matchCloudPrefix(normCloud, cat.LibraryDir); matched && suffix != "" {
-				return sanitizeOptionalRelSegments(suffix)
-			}
 		}
 		return "", nil
 
@@ -294,14 +406,17 @@ func ResolveCategoryRelDir(cfg config.AppConfig, categoryID, cloudTargetDir, rel
 }
 
 func resolvePreserveCategoryRelDir(cfg config.AppConfig, categoryID, normCloud, normRel string) (string, error) {
-	cat, hasCat := cfg.CategoryByID(categoryID)
+	suffix, cat, hasCat, matched := matchCategoryCloudSuffix(cfg, categoryID, normCloud)
 	effectiveRel := normRel
-	if effectiveRel == "" && hasCat && strings.TrimSpace(cat.LibraryDir) != "" && normCloud != "" {
-		if suffix, matched := matchCloudPrefix(normCloud, cat.LibraryDir); matched && suffix != "" {
-			cleaned, err := sanitizeOptionalRelSegments(suffix)
-			if err != nil {
-				return "", err
-			}
+	if matched && suffix != "" {
+		cleaned, err := sanitizeOptionalRelSegments(suffix)
+		if err != nil {
+			return "", err
+		}
+		// Authoritatively prefer the full suffix derived from cloudTargetDir against Category.LibraryDir
+		// so truncated relDir values (e.g. path.Base when root_id=0) or ancestor-prefixed relDir values
+		// never misplace files into a flat or doubled directory.
+		if cleaned != "" && !strings.HasPrefix(strings.ToLower(normRel), strings.ToLower(cleaned)+"/") {
 			effectiveRel = cleaned
 		}
 	}
@@ -401,17 +516,19 @@ func resolvePrefixMapRelDir(rules []config.StrmPrefixRule, normCloud, normRel st
 	}
 
 	var tail string
+	lowerSuffix := strings.ToLower(cleanSuffix)
+	lowerRel := strings.ToLower(normRel)
 	switch {
 	case cleanSuffix == "":
 		tail = normRel
 	case normRel == "":
 		tail = cleanSuffix
-	case strings.EqualFold(cleanSuffix, normRel) ||
-		strings.HasSuffix(strings.ToLower(cleanSuffix), "/"+strings.ToLower(normRel)) ||
-		strings.HasPrefix(strings.ToLower(cleanSuffix), strings.ToLower(normRel)+"/"):
-		tail = cleanSuffix
+	case strings.HasPrefix(lowerRel, lowerSuffix+"/"):
+		tail = normRel
 	default:
-		tail = cleanSuffix + "/" + normRel
+		// cleanSuffix is derived authoritatively from cloudTargetDir under bestPrefix;
+		// prefer it over truncated, ancestor-prefixed, or mismatched relDir values to avoid path doubling.
+		tail = cleanSuffix
 	}
 	if tail == "" {
 		return localSubdir, true, nil
@@ -505,6 +622,17 @@ func matchCloudPrefix(fullPath, prefix string) (suffix string, matched bool) {
 	normPrefix := normalizeCloudPath(prefix)
 	if normFull == "" || normPrefix == "" {
 		return "", false
+	}
+	// Normalize leading slash mismatch on virtual cloud paths (e.g. "/115open/..." vs "115open/...").
+	if filepath.VolumeName(normFull) == "" && filepath.VolumeName(normPrefix) == "" {
+		if strings.HasPrefix(normFull, "/") != strings.HasPrefix(normPrefix, "/") {
+			if !strings.HasPrefix(normFull, "/") {
+				normFull = "/" + normFull
+			}
+			if !strings.HasPrefix(normPrefix, "/") {
+				normPrefix = "/" + normPrefix
+			}
+		}
 	}
 	if normPrefix == "/" {
 		if strings.HasPrefix(normFull, "/") {

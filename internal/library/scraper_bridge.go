@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"image"
 	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/artwork"
 	"github.com/Agonie0v0/kurakeep/internal/config"
+	"github.com/Agonie0v0/kurakeep/internal/cover"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/nfo"
@@ -463,6 +467,38 @@ func artworkDeliveryMode(cfg config.AppConfig, ic *itemContext, art config.Artwo
 	return mode
 }
 
+func sameLocalPath(a, b string) bool {
+	ta := strings.TrimSpace(a)
+	tb := strings.TrimSpace(b)
+	if ta == "" || tb == "" {
+		return false
+	}
+	aa, errA := filepath.Abs(ta)
+	ab, errB := filepath.Abs(tb)
+	if errA != nil || errB != nil {
+		aa = filepath.Clean(ta)
+		ab = filepath.Clean(tb)
+	} else {
+		aa = filepath.Clean(aa)
+		ab = filepath.Clean(ab)
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(aa, ab)
+	}
+	return aa == ab
+}
+
+func resolveArtworkDeliveryTargets(ic *itemContext, art config.ArtworkConfig) (mode, localRoot, metaRoot, deliveryRelDir string) {
+	mode = artworkDeliveryMode(ic.cfg, ic, art)
+	localRoot, localRelDir := resolveLibraryLocalStrm(ic.cfg, ic.item.CategoryID, ic.item.TargetDir, ic.relDir)
+	metaRoot = firstNonEmpty(art.MetadataRoot, localRoot)
+	deliveryRelDir = ic.relDir
+	if ic.cfg.Strm.Enabled && (mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeBoth || (mode == config.ArtworkModeMetadataDir && (strings.TrimSpace(art.MetadataRoot) == "" || sameLocalPath(art.MetadataRoot, localRoot)))) {
+		deliveryRelDir = localRelDir
+	}
+	return mode, localRoot, metaRoot, deliveryRelDir
+}
+
 func (s *Service) deliverFile(
 	ctx context.Context,
 	ic *itemContext,
@@ -474,13 +510,7 @@ func (s *Service) deliverFile(
 	if s.cover == nil {
 		return nil, nil, fmt.Errorf("cover service not configured")
 	}
-	mode := artworkDeliveryMode(ic.cfg, ic, art)
-	localRoot, localRelDir := resolveLibraryLocalStrm(ic.cfg, ic.item.CategoryID, ic.item.TargetDir, ic.relDir)
-	metaRoot := firstNonEmpty(art.MetadataRoot, localRoot)
-	deliveryRelDir := ic.relDir
-	if ic.cfg.Strm.Enabled && (mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeBoth || (mode == config.ArtworkModeMetadataDir && strings.TrimSpace(art.MetadataRoot) == "")) {
-		deliveryRelDir = localRelDir
-	}
+	mode, localRoot, metaRoot, deliveryRelDir := resolveArtworkDeliveryTargets(ic, art)
 	pacer := storage.NewPacerFromConfig(ic.cfg.Engine, false, nil)
 	return s.cover.DeliverArtifact(ctx, localRoot, metaRoot, mode, deliveryRelDir, ic.item.TargetDirID, relFile, data, overwrite, ic.client, pacer)
 }
@@ -624,10 +654,47 @@ func (s *Service) recordArtworkDelivery(ctx context.Context, ic *itemContext, de
 	}
 	target := targetDeliveryIdentity(ctx, ic, delivered, rel, data)
 	var localPath string
-	if slices.Contains(delivered, "cloud:"+rel) {
+	mtime := target.mtime
+	fp := target.fp
+	effSourceURL := strings.TrimSpace(sourceURL)
+
+	switch {
+	case slices.Contains(delivered, "cloud:"+rel):
 		localPath = joinSlash(ic.item.TargetDir, rel)
+	case slices.Contains(delivered, "metadata:"+rel):
+		art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
+		_, _, metaRoot, deliveryRelDir := resolveArtworkDeliveryTargets(ic, art)
+		if dir, err := cover.ResolveLocalStrmDir(metaRoot, deliveryRelDir); err == nil {
+			osPath := filepath.Join(dir, filepath.FromSlash(rel))
+			localPath = filepath.ToSlash(osPath)
+			if st, serr := os.Stat(osPath); serr == nil {
+				mtime = st.ModTime().Unix()
+			}
+		}
+		if len(data) > 0 {
+			fp = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+		}
+		if effSourceURL == "" {
+			effSourceURL = "metadata_dir"
+		}
+	case slices.Contains(delivered, rel):
+		art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
+		_, localRoot, _, deliveryRelDir := resolveArtworkDeliveryTargets(ic, art)
+		if dir, err := cover.ResolveLocalStrmDir(localRoot, deliveryRelDir); err == nil {
+			osPath := filepath.Join(dir, filepath.FromSlash(rel))
+			localPath = filepath.ToSlash(osPath)
+			if st, serr := os.Stat(osPath); serr == nil {
+				mtime = st.ModTime().Unix()
+			}
+		}
+		if len(data) > 0 {
+			fp = fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+		}
+		if effSourceURL == "" {
+			effSourceURL = "local_strm"
+		}
 	}
-	s.recordAssetWithMeta(ctx, ic.item.ID, kind, key, sourceURL, localPath, target.id, cacheFile, status, provider, "", w, h, int64(len(data)), target.mtime, target.fp)
+	s.recordAssetWithMeta(ctx, ic.item.ID, kind, key, effSourceURL, localPath, target.id, cacheFile, status, provider, "", w, h, int64(len(data)), mtime, fp)
 }
 
 func (s *Service) recordAssetWithMeta(ctx context.Context, itemID int64, kind, key, sourceURL, localPath, cloudFileID, cacheFile, status, provider, errMsg string, w, h int, size, mtime int64, fingerprint string) {

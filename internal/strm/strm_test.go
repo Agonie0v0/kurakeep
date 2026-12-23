@@ -284,6 +284,94 @@ func TestLayoutModes(t *testing.T) {
 	}
 }
 
+func TestResolveCategoryRelDirAuthoritativeCloudTarget(t *testing.T) {
+	outRoot := filepath.Join(t.TempDir(), "strm")
+	cfg := testStrmBaseConfig(outRoot)
+	cfg.Categories = []config.CategoryConfig{
+		{
+			ID:         "jav",
+			Name:       "日区",
+			Enabled:    true,
+			Pipeline:   config.PipelineScrape,
+			LibraryDir: "/115open/kurakeep/media/日区",
+		},
+		{
+			ID:         "cn",
+			Name:       "国产",
+			Enabled:    true,
+			Pipeline:   config.PipelineClean,
+			LibraryDir: "/115open/kurakeep/media/国产",
+		},
+	}
+
+	cloudDir := "/115open/kurakeep/media/日区/葵つかさ/SSIS-352 标题"
+
+	// 1. preserve_category: truncated relDir (path.Base when root_id=0 or sub-root) must NOT drop actress dir.
+	cfg.Strm.LayoutMode = config.StrmLayoutPreserveCategory
+	got, err := ResolveCategoryRelDir(cfg, "jav", cloudDir, "SSIS-352 标题")
+	if err != nil || got != "日区/葵つかさ/SSIS-352 标题" {
+		t.Fatalf("preserve_category truncated relDir: got %q err=%v", got, err)
+	}
+	// Ancestor-prefixed relDir (when LibraryRoot is /115open/kurakeep) must NOT double-nest media/日区.
+	got, err = ResolveCategoryRelDir(cfg, "jav", cloudDir, "media/日区/葵つかさ/SSIS-352 标题")
+	if err != nil || got != "日区/葵つかさ/SSIS-352 标题" {
+		t.Fatalf("preserve_category ancestor relDir: got %q err=%v", got, err)
+	}
+	// Leading-slash mismatch on LibraryDir still resolves cleanly.
+	cfgNoSlash := cfg
+	cfgNoSlash.Categories = []config.CategoryConfig{
+		{ID: "jav", Name: "日区", Enabled: true, LibraryDir: "115open/kurakeep/media/日区"},
+	}
+	got, err = ResolveCategoryRelDir(cfgNoSlash, "jav", cloudDir, "SSIS-352 标题")
+	if err != nil || got != "日区/葵つかさ/SSIS-352 标题" {
+		t.Fatalf("preserve_category leading slash mismatch: got %q err=%v", got, err)
+	}
+
+	// 2. flat_legacy: authoritative cloudTargetDir suffix overrides truncated or over-prefixed relDir.
+	cfg.Strm.LayoutMode = config.StrmLayoutFlatLegacy
+	got, err = ResolveCategoryRelDir(cfg, "jav", cloudDir, "SSIS-352 标题")
+	if err != nil || got != "葵つかさ/SSIS-352 标题" {
+		t.Fatalf("flat_legacy truncated relDir: got %q err=%v", got, err)
+	}
+	got, err = ResolveCategoryRelDir(cfg, "jav", cloudDir, "日区/葵つかさ/SSIS-352 标题")
+	if err != nil || got != "葵つかさ/SSIS-352 标题" {
+		t.Fatalf("flat_legacy over-prefixed relDir: got %q err=%v", got, err)
+	}
+
+	// 3. prefix_map: over-prefixed relDir must NOT double-append cleanSuffix + "/" + normRel.
+	cfg.Strm.LayoutMode = config.StrmLayoutPrefixMap
+	cfg.Strm.PrefixRules = []config.StrmPrefixRule{
+		{CloudPrefix: "/115open/kurakeep/media/日区", LocalSubdir: "日区"},
+	}
+	got, err = ResolveCategoryRelDir(cfg, "jav", cloudDir, "日区/葵つかさ/SSIS-352 标题")
+	if err != nil || got != "日区/葵つかさ/SSIS-352 标题" {
+		t.Fatalf("prefix_map over-prefixed relDir doubled: got %q err=%v", got, err)
+	}
+	got, err = ResolveCategoryRelDir(cfg, "jav", cloudDir, "SSIS-352 标题")
+	if err != nil || got != "日区/葵つかさ/SSIS-352 标题" {
+		t.Fatalf("prefix_map truncated relDir: got %q err=%v", got, err)
+	}
+
+	// 4. ResolveCloudTargetRelDir: ExtraSyncDirs longest-prefix wins over shorter category LibraryDir.
+	cfg.Strm.LayoutMode = config.StrmLayoutPreserveCategory
+	cfg.Strm.ExtraSyncDirs = []config.StrmExtraSyncDir{
+		{
+			ID:          "extra-vip",
+			Enabled:     true,
+			CloudDir:    "/115open/kurakeep/media/日区/精选合集",
+			LocalSubdir: "VIP精选",
+		},
+	}
+	gotExtra, err := ResolveCloudTargetRelDir(cfg, "jav", "/115open/kurakeep/media/日区/精选合集/葵つかさ/SSIS-352 标题", "SSIS-352 标题")
+	if err != nil || gotExtra != "VIP精选/葵つかさ/SSIS-352 标题" {
+		t.Fatalf("ResolveCloudTargetRelDir extra sync dir failed: got %q err=%v", gotExtra, err)
+	}
+	gotCat, err := ResolveCloudTargetRelDir(cfg, "jav", cloudDir, "SSIS-352 标题")
+	if err != nil || gotCat != "日区/葵つかさ/SSIS-352 标题" {
+		t.Fatalf("ResolveCloudTargetRelDir category fallback failed: got %q err=%v", gotCat, err)
+	}
+}
+
 func TestBuildStrmContentAndSigning(t *testing.T) {
 	sec1, err := GenerateSignSecret()
 	if err != nil || len(sec1) != 64 {

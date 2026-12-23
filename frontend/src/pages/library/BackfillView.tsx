@@ -1,12 +1,15 @@
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
+  FolderSync,
   Play,
   RefreshCw,
   RotateCcw,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import {
@@ -25,6 +28,7 @@ import type {
   BackfillProgress,
   BackfillSummary,
   MediaRoot,
+  MisplacedArtworkPreview,
   OverwritePolicy,
   ScrapeJob,
 } from '../../types/api';
@@ -124,6 +128,12 @@ export function BackfillView({
   const [clearingJobs, setClearingJobs] = useState(false);
   const [expandedJobId, setExpandedJobId] = useState<number | null>(null);
 
+  const [misplacedPreview, setMisplacedPreview] = useState<MisplacedArtworkPreview | null>(null);
+  const [previewingMisplaced, setPreviewingMisplaced] = useState(false);
+  const [repairingMisplaced, setRepairingMisplaced] = useState(false);
+  const [syncMissingPoster, setSyncMissingPoster] = useState(true);
+  const misplacedPreviewSeqRef = useRef(0);
+
   useEffect(() => {
     let cancelled = false;
     void api
@@ -180,6 +190,12 @@ export function BackfillView({
   useEffect(() => {
     void loadSummary();
   }, [loadSummary]);
+
+  useEffect(() => {
+    misplacedPreviewSeqRef.current += 1;
+    setMisplacedPreview(null);
+    setPreviewingMisplaced(false);
+  }, [rootId, categoryId]);
 
   useEffect(() => {
     void loadJobs();
@@ -296,6 +312,93 @@ export function BackfillView({
     }
   };
 
+  const handlePreviewMisplaced = async () => {
+    const reqSeq = ++misplacedPreviewSeqRef.current;
+    setPreviewingMisplaced(true);
+    try {
+      const res = await api.previewMisplacedArtwork({
+        root_id: rootId > 0 ? rootId : undefined,
+        category_id: categoryId || undefined,
+      });
+      if (reqSeq !== misplacedPreviewSeqRef.current) return;
+      const items = res.items ?? [];
+      if (res.misplaced_dirs === 0 && items.length === 0) {
+        setMisplacedPreview(null);
+        const warningHint =
+          res.warnings && res.warnings.length > 0 ? `；${res.warnings[0]}` : '';
+        toast.info(
+          '未发现错位封面目录',
+          `已检查 ${res.total_items_checked} 部作品${warningHint}`,
+        );
+      } else {
+        setMisplacedPreview({ ...res, items });
+      }
+    } catch (err) {
+      if (reqSeq !== misplacedPreviewSeqRef.current) return;
+      toast.error(
+        '扫描错位封面目录失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      if (reqSeq === misplacedPreviewSeqRef.current) {
+        setPreviewingMisplaced(false);
+      }
+    }
+  };
+
+  const handleRepairMisplaced = async () => {
+    const scope = {
+      root_id: rootId > 0 ? rootId : undefined,
+      category_id: categoryId || undefined,
+    };
+    const reqSeq = ++misplacedPreviewSeqRef.current;
+    setRepairingMisplaced(true);
+    try {
+      const res = await api.repairMisplacedArtwork({
+        ...scope,
+        sync_missing_poster: syncMissingPoster,
+        overwrite_existing: false,
+      });
+      const summaryText = `已归位 ${res.repaired_items} 部作品，搬回 ${res.moved_files} 个文件，清理 ${res.removed_dirs} 个多余文件夹，本地补齐 ${res.posters_synced} 张海报`;
+      if (res.failed_items > 0 || (res.errors && res.errors.length > 0)) {
+        const firstErr = res.errors?.[0];
+        const detail = firstErr
+          ? `${summaryText}；失败 ${res.failed_items} 项（${firstErr}）`
+          : `${summaryText}；失败 ${res.failed_items} 项`;
+        toast.warning('错位封面目录归位完成（部分失败）', detail);
+      } else {
+        toast.success('错位封面目录归位完成', summaryText);
+      }
+
+      await Promise.all([loadSummary(), loadJobs()]);
+      if (reqSeq !== misplacedPreviewSeqRef.current) return;
+
+      if (res.failed_items > 0) {
+        try {
+          const refreshed = await api.previewMisplacedArtwork(scope);
+          if (reqSeq !== misplacedPreviewSeqRef.current) return;
+          const refreshedItems = refreshed.items ?? [];
+          setMisplacedPreview(
+            refreshed.misplaced_dirs === 0 && refreshedItems.length === 0
+              ? null
+              : { ...refreshed, items: refreshedItems },
+          );
+        } catch {
+          setMisplacedPreview(null);
+        }
+      } else {
+        setMisplacedPreview(null);
+      }
+    } catch (err) {
+      toast.error(
+        '执行错位封面目录归位失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setRepairingMisplaced(false);
+    }
+  };
+
   const pct =
     progress && progress.total > 0
       ? Math.round((progress.done / progress.total) * 100)
@@ -343,6 +446,17 @@ export function BackfillView({
           >
             <RefreshCw size={13} aria-hidden="true" />
             刷新统计与作业
+          </Button>
+
+          <Button
+            size="sm"
+            loading={previewingMisplaced}
+            disabled={repairingMisplaced}
+            onClick={() => void handlePreviewMisplaced()}
+            data-testid="media-backfill-misplaced-preview-btn"
+          >
+            <FolderSync size={13} aria-hidden="true" />
+            整理错位封面目录
           </Button>
         </InlineRow>
 
@@ -490,6 +604,139 @@ export function BackfillView({
             </div>
           ) : null}
         </div>
+
+        {/* 错位封面目录预览与一键归位面板 */}
+        {misplacedPreview && misplacedPreview.items.length > 0 ? (
+          <div
+            className="media-surface-box"
+            data-testid="media-misplaced-preview-panel"
+          >
+            <InlineRow justify="between" wrap gap="2">
+              <InlineRow gap="2" wrap>
+                <strong className="t-section">错位封面目录整理预览</strong>
+                <Badge variant="warn">
+                  发现 {misplacedPreview.misplaced_dirs} 个错位目录
+                </Badge>
+                <Badge variant="brand">
+                  可搬回 {misplacedPreview.movable_files} 个文件
+                </Badge>
+                <Badge variant={misplacedPreview.missing_local_posters > 0 ? 'warn' : 'neutral'}>
+                  原 STRM 目录缺 poster.jpg {misplacedPreview.missing_local_posters} 处
+                </Badge>
+                <span className="t-meta">
+                  已检查 {misplacedPreview.total_items_checked} 部作品
+                </span>
+              </InlineRow>
+
+              <InlineRow gap="2" wrap>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={repairingMisplaced}
+                  onClick={() => setMisplacedPreview(null)}
+                  data-testid="media-misplaced-close-btn"
+                >
+                  <X size={13} aria-hidden="true" />
+                  关闭预览
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={repairingMisplaced}
+                  disabled={repairingMisplaced}
+                  onClick={() => void handleRepairMisplaced()}
+                  data-testid="media-misplaced-repair-btn"
+                >
+                  <FolderSync size={13} aria-hidden="true" />
+                  一键归位并清理错位目录
+                </Button>
+              </InlineRow>
+            </InlineRow>
+
+            {misplacedPreview.warnings && misplacedPreview.warnings.length > 0 ? (
+              <div className="u-grid u-gap-1">
+                {misplacedPreview.warnings.map((w, idx) => (
+                  <div
+                    key={idx}
+                    className="u-flex u-items-center u-gap-1 t-meta u-warn"
+                  >
+                    <AlertTriangle size={12} className="u-shrink-0" aria-hidden="true" />
+                    <span className="u-break-word">{w}</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            <label className="media-check-label">
+              <input
+                type="checkbox"
+                checked={syncMissingPoster}
+                disabled={repairingMisplaced}
+                onChange={(e) => setSyncMissingPoster(e.target.checked)}
+                data-testid="media-misplaced-sync-poster-checkbox"
+              />
+              <span>
+                同时为原 STRM 目录本地生成缺失的 poster.jpg（纯本地，不访问网盘与刮削站）
+              </span>
+            </label>
+
+            <div
+              className="u-grid u-gap-2"
+              style={{ maxHeight: 320, overflowY: 'auto' }}
+              data-testid="media-misplaced-preview-list"
+            >
+              {misplacedPreview.items.map((entry) => {
+                const entryTitle =
+                  entry.number && entry.title
+                    ? `${entry.number} · ${entry.title}`
+                    : entry.number || entry.title || `#${entry.item_id}`;
+                return (
+                  <div
+                    key={`${entry.item_id}-${entry.misplaced_dir}`}
+                    className="media-trace-detail u-grid u-gap-1"
+                  >
+                    <InlineRow justify="between" wrap gap="2">
+                      <span className="t-item u-break-word">{entryTitle}</span>
+                      <InlineRow gap="1" wrap>
+                        {entry.target_has_strm ? (
+                          <Badge variant="ok">原目录含 .strm</Badge>
+                        ) : !entry.target_exists ? (
+                          <Badge variant="warn">原目录未建</Badge>
+                        ) : (
+                          <Badge variant="neutral">原目录已建</Badge>
+                        )}
+                        {entry.missing_local_poster ? (
+                          <Badge variant="brand">缺本地 poster.jpg</Badge>
+                        ) : null}
+                        {entry.skip_reason ? (
+                          <Badge variant="warn">跳过：{entry.skip_reason}</Badge>
+                        ) : null}
+                      </InlineRow>
+                    </InlineRow>
+
+                    <div className="t-meta u-grid u-gap-1">
+                      <div className="u-flex u-items-center u-gap-1" style={{ flexWrap: 'wrap' }}>
+                        <span className="u-muted">错位目录：</span>
+                        <span className="mono u-break-all">{entry.misplaced_dir}</span>
+                        <ArrowRight size={12} className="u-shrink-0 u-muted" aria-hidden="true" />
+                        <span className="u-muted">原 STRM 目录：</span>
+                        <span className="mono u-break-all">{entry.target_dir}</span>
+                      </div>
+                      <div>
+                        <span className="u-muted">待搬回文件：</span>
+                        <span className="mono u-break-word">
+                          {(entry.files ?? []).length > 0
+                            ? entry.files.join(', ')
+                            : '无待搬回文件'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {/* scrape_jobs 作业队列 */}

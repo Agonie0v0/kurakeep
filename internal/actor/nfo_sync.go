@@ -137,7 +137,7 @@ func (s *Service) syncMoviesNFOAfterActorChange(ctx context.Context, movieIDs []
 			}
 		}
 
-		relDir := relativeDirForNFO(root, item.TargetDir)
+		relDir := relativeDirForNFO(cfg, configLoaded, root, item.CategoryID, item.TargetDir)
 		existingRaw, readStopErr := loadExistingNFOBytesForActorSync(ctx, cfg, configLoaded, item, assets, relDir, nfoFileName, cloudClient)
 		if readStopErr != nil {
 			errMsg := fmt.Sprintf("读取影片 %d (%s) 远端 NFO 中止: %v", item.ID, nfoFileName, readStopErr)
@@ -586,7 +586,7 @@ func resolveActorLocalStrm(cfg config.AppConfig, item *db.MediaItem, relDir stri
 		categoryID = item.CategoryID
 		targetDir = item.TargetDir
 	}
-	if resolved, err := strm.ResolveCategoryRelDir(cfg, categoryID, targetDir, relDir); err == nil && strings.TrimSpace(resolved) != "" {
+	if resolved, err := strm.ResolveCloudTargetRelDir(cfg, categoryID, targetDir, relDir); err == nil && strings.TrimSpace(resolved) != "" {
 		effRelDir = resolved
 	}
 	return root, effRelDir
@@ -674,12 +674,53 @@ func isSameOrSubPathActor(candidate, parent string) bool {
 	return c == p || strings.HasPrefix(c, p+"/")
 }
 
-func relativeDirForNFO(root *db.LibraryRoot, target string) string {
+func relativeDirForNFO(cfg config.AppConfig, configLoaded bool, root *db.LibraryRoot, categoryID, target string) string {
 	t := cleanSlashActor(target)
+	matchPrefix := func(prefix string) (string, bool) {
+		p := cleanSlashActor(prefix)
+		if p == "" || p == "/" {
+			return "", false
+		}
+		normT, normP := t, p
+		if filepath.VolumeName(normT) == "" && filepath.VolumeName(normP) == "" {
+			if strings.HasPrefix(normT, "/") != strings.HasPrefix(normP, "/") {
+				if !strings.HasPrefix(normT, "/") {
+					normT = "/" + normT
+				}
+				if !strings.HasPrefix(normP, "/") {
+					normP = "/" + normP
+				}
+			}
+		}
+		if strings.HasPrefix(strings.ToLower(normT), strings.ToLower(normP)+"/") {
+			return strings.TrimPrefix(normT[len(normP):], "/"), true
+		}
+		return "", false
+	}
+	if configLoaded {
+		if libDir := strings.TrimSpace(cfg.CategoryLibraryDir(categoryID)); libDir != "" {
+			if rel, ok := matchPrefix(libDir); ok && rel != "" {
+				return rel
+			}
+		}
+		var bestRel string
+		bestLen := -1
+		for _, c := range cfg.Categories {
+			if strings.TrimSpace(c.LibraryDir) == "" {
+				continue
+			}
+			if rel, ok := matchPrefix(c.LibraryDir); ok && rel != "" && len(c.LibraryDir) > bestLen {
+				bestRel = rel
+				bestLen = len(c.LibraryDir)
+			}
+		}
+		if bestRel != "" {
+			return bestRel
+		}
+	}
 	if root != nil {
-		rp := cleanSlashActor(root.RootPath)
-		if rp != "" && rp != "/" && strings.HasPrefix(strings.ToLower(t), strings.ToLower(rp)+"/") {
-			return strings.TrimPrefix(t[len(rp):], "/")
+		if rel, ok := matchPrefix(root.RootPath); ok && rel != "" {
+			return rel
 		}
 	}
 	if t == "" || t == "/" {

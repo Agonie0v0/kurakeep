@@ -111,6 +111,7 @@ type Service struct {
 	backfillMu   sync.Mutex
 	backfill     BackfillProgress
 	backfillStop context.CancelFunc
+	repairMu     sync.Mutex
 
 	schedMu          sync.Mutex
 	schedCancel      context.CancelFunc
@@ -375,19 +376,94 @@ func (s *Service) itemCtx(ctx context.Context, id int64) (*itemContext, error) {
 		}
 	}
 	ic.client = client
-	ic.relDir = relativeDir(ic.root, it.TargetDir)
+	ic.relDir = relativeDirForItem(cfg, ic.root, it.CategoryID, it.TargetDir)
 	return ic, nil
+}
+
+func matchRelativeSubPath(target, base string) (string, bool) {
+	t := cleanSlash(target)
+	b := cleanSlash(base)
+	if t == "" || b == "" || b == "/" {
+		return "", false
+	}
+	tVol := filepath.VolumeName(t)
+	bVol := filepath.VolumeName(b)
+	if (tVol == "") != (bVol == "") {
+		return "", false
+	}
+	if tVol == "" {
+		if !strings.HasPrefix(t, "/") {
+			t = "/" + t
+		}
+		if !strings.HasPrefix(b, "/") {
+			b = "/" + b
+		}
+	}
+	tParts := strings.Split(strings.Trim(t, "/"), "/")
+	bParts := strings.Split(strings.Trim(b, "/"), "/")
+	if len(bParts) == 0 || len(tParts) <= len(bParts) {
+		return "", false
+	}
+	for i := range bParts {
+		if !strings.EqualFold(tParts[i], bParts[i]) {
+			return "", false
+		}
+	}
+	rel := strings.Join(tParts[len(bParts):], "/")
+	if rel == "" {
+		return "", false
+	}
+	return rel, true
+}
+
+func matchCategoryLibraryRelDir(cfg config.AppConfig, categoryID, target string) (string, bool) {
+	if libDir := strings.TrimSpace(cfg.CategoryLibraryDir(categoryID)); libDir != "" {
+		if rel, ok := matchRelativeSubPath(target, libDir); ok {
+			return rel, true
+		}
+	}
+	var (
+		bestPrefixLen int
+		bestRel       string
+		found         bool
+	)
+	for _, cat := range cfg.Categories {
+		libDir := strings.TrimSpace(cat.LibraryDir)
+		if libDir == "" {
+			continue
+		}
+		if rel, ok := matchRelativeSubPath(target, libDir); ok {
+			normLib := cleanSlash(libDir)
+			if filepath.VolumeName(normLib) == "" && !strings.HasPrefix(normLib, "/") {
+				normLib = "/" + normLib
+			}
+			if !found || len(normLib) > bestPrefixLen {
+				bestPrefixLen = len(normLib)
+				bestRel = rel
+				found = true
+			}
+		}
+	}
+	return bestRel, found
+}
+
+// relativeDirForItem returns target relative to the item's category library directory
+// (falling back to longest configured category library dir, then root.RootPath, then leaf name).
+func relativeDirForItem(cfg config.AppConfig, root *db.LibraryRoot, categoryID, target string) string {
+	if rel, ok := matchCategoryLibraryRelDir(cfg, categoryID, target); ok {
+		return rel
+	}
+	return relativeDir(root, target)
 }
 
 // relativeDir returns target relative to the root path (or the leaf name when unrelated).
 func relativeDir(root *db.LibraryRoot, target string) string {
-	t := cleanSlash(target)
 	if root != nil {
-		rp := cleanSlash(root.RootPath)
-		if rp != "" && rp != "/" && strings.HasPrefix(strings.ToLower(t), strings.ToLower(rp)+"/") {
-			return strings.TrimPrefix(t[len(rp):], "/")
+		if rel, ok := matchRelativeSubPath(target, root.RootPath); ok {
+			return rel
 		}
 	}
+	t := cleanSlash(target)
 	if t == "" || t == "/" {
 		return ""
 	}

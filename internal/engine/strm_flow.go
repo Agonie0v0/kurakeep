@@ -140,7 +140,7 @@ func resolveEngineLocalStrmRelDir(cfg config.AppConfig, categoryID, targetDir, r
 	if !cfg.Strm.Enabled {
 		return relDir
 	}
-	if resolved, err := strm.ResolveCategoryRelDir(cfg, categoryID, targetDir, relDir); err == nil && strings.TrimSpace(resolved) != "" {
+	if resolved, err := strm.ResolveCloudTargetRelDir(cfg, categoryID, targetDir, relDir); err == nil && strings.TrimSpace(resolved) != "" {
 		return resolved
 	}
 	return relDir
@@ -598,12 +598,12 @@ func (p *dbStrmIndexProvider) ListIndexItems(ctx context.Context) ([]strm.IndexI
 			}
 
 			backend := p.cfg.Backend
-			relDir := ""
+			relDir := deriveCategoryMatchedRelDir(p.cfg, catID, item.TargetDir)
 			if rt, ok := rootsByID[item.RootID]; ok {
 				if strings.TrimSpace(rt.Backend) != "" {
 					backend = rt.Backend
 				}
-				if strings.TrimSpace(rt.RootPath) != "" {
+				if relDir == "" && strings.TrimSpace(rt.RootPath) != "" {
 					relDir = relPathUnderLib(item.TargetDir, rt.RootPath)
 				}
 			}
@@ -676,7 +676,7 @@ func (p *dbStrmIndexProvider) ListIndexItems(ctx context.Context) ([]strm.IndexI
 	return records, nil
 }
 
-func deriveMediaItemRelDir(cfg config.AppConfig, categoryID, targetDir string) string {
+func deriveCategoryMatchedRelDir(cfg config.AppConfig, categoryID, targetDir string) string {
 	libRaw := strings.TrimSpace(cfg.CategoryLibraryDir(categoryID))
 	if libRaw == "" {
 		switch strings.ToLower(strings.TrimSpace(categoryID)) {
@@ -692,6 +692,13 @@ func deriveMediaItemRelDir(cfg config.AppConfig, categoryID, targetDir string) s
 		if normLib != "" && strings.HasPrefix(normTarget, normLib+"/") {
 			return strings.Trim(strings.TrimPrefix(normTarget, normLib+"/"), "/")
 		}
+	}
+	return ""
+}
+
+func deriveMediaItemRelDir(cfg config.AppConfig, categoryID, targetDir string) string {
+	if matched := deriveCategoryMatchedRelDir(cfg, categoryID, targetDir); matched != "" {
+		return matched
 	}
 	normTarget := normalizeDisplaySlash(targetDir)
 	if normTarget != "" && normTarget != "/" {

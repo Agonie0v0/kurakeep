@@ -813,6 +813,8 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/media/backfill/summary", s.handleBackfillSummary)
 			priv.Post("/media/backfill/run", s.handleBackfillRun)
 			priv.Get("/media/backfill/status", s.handleBackfillStatus)
+			priv.Get("/media/backfill/misplaced/preview", s.handleBackfillMisplacedPreview)
+			priv.Post("/media/backfill/misplaced/repair", s.handleBackfillMisplacedRepair)
 			priv.Post("/media/batch/rescrape", s.handleBatchRescrape)
 			priv.Post("/media/batch/rescrape/start", s.handleBatchRescrapeStart)
 			priv.Post("/media/batch/probe", s.handleBatchProbe)
