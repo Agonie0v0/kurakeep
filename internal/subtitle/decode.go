@@ -5,10 +5,14 @@ import (
 	"errors"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 )
 
 // MaxSubtitleBytes 是字幕输入/输出的最大字节数（5 MiB）。
@@ -18,11 +22,14 @@ const MaxSubtitleBytes = 5 << 20
 type Encoding string
 
 const (
-	EncUTF8    Encoding = "utf-8"
-	EncUTF8BOM Encoding = "utf-8-bom"
-	EncUTF16LE Encoding = "utf-16le"
-	EncUTF16BE Encoding = "utf-16be"
-	EncGBK     Encoding = "gbk"
+	EncUTF8     Encoding = "utf-8"
+	EncUTF8BOM  Encoding = "utf-8-bom"
+	EncUTF16LE  Encoding = "utf-16le"
+	EncUTF16BE  Encoding = "utf-16be"
+	EncGBK      Encoding = "gbk"
+	EncBig5     Encoding = "big5"
+	EncShiftJIS Encoding = "shift-jis"
+	EncEUCJP    Encoding = "euc-jp"
 )
 
 var (
@@ -52,22 +59,26 @@ func Decode(data []byte) (text string, enc Encoding, err error) {
 		text, enc = decodeUTF16(data[2:], false), EncUTF16LE
 	case bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
 		text, enc = decodeUTF16(data[2:], true), EncUTF16BE
-	case utf8.Valid(data):
-		text, enc = string(data), EncUTF8
-		if bytes.IndexByte(data, 0) >= 0 { // 无 BOM 的 UTF-16：大量 NUL 字节
-			if be, ok := guessUTF16(data); ok {
-				text, enc = decodeUTF16(data, be), EncUTF16LE
+	case bytes.IndexByte(data, 0) >= 0:
+		// 无 BOM 的 UTF-16（含 CJK 字符时 utf8.Valid(data) 为 false，因此必须先于 utf8.Valid 检测）。
+		if be, ok := guessUTF16(data); ok {
+			decoded := decodeUTF16(data, be)
+			if plausible(decoded) {
 				if be {
-					enc = EncUTF16BE
+					return decoded, EncUTF16BE, nil
 				}
+				return decoded, EncUTF16LE, nil
 			}
 		}
+		return "", "", ErrUnknownEncoding
+	case utf8.Valid(data):
+		text, enc = string(data), EncUTF8
 	default:
-		dec, derr := simplifiedchinese.GB18030.NewDecoder().Bytes(data)
-		if derr != nil {
+		var ok bool
+		text, enc, ok = decodeLegacyEastAsian(data)
+		if !ok {
 			return "", "", ErrUnknownEncoding
 		}
-		text, enc = string(dec), EncGBK
 	}
 	if !plausible(text) {
 		return "", "", ErrUnknownEncoding
@@ -75,28 +86,148 @@ func Decode(data []byte) (text string, enc Encoding, err error) {
 	return text, enc, nil
 }
 
-func guessUTF16(data []byte) (be bool, ok bool) {
-	var even, odd int
-	n := len(data) / 2 * 2
-	for i := 0; i < n; i += 2 {
-		if data[i] == 0 {
-			even++
+type legacyEncodingCandidate struct {
+	enc    Encoding
+	dec    encoding.Encoding
+	prefer int // 优先级，越小越优先（同分时保持 GBK 优先）
+}
+
+var legacyEastAsianEncodings = []legacyEncodingCandidate{
+	{enc: EncGBK, dec: simplifiedchinese.GB18030, prefer: 0},
+	{enc: EncBig5, dec: traditionalchinese.Big5, prefer: 1},
+	{enc: EncShiftJIS, dec: japanese.ShiftJIS, prefer: 2},
+	{enc: EncEUCJP, dec: japanese.EUCJP, prefer: 3},
+}
+
+type legacyScoredDecoding struct {
+	text     string
+	enc      Encoding
+	bad      int
+	fullKana int
+	halfKana int
+	cjk      int
+	subFmt   bool
+	prefer   int
+}
+
+func decodeLegacyEastAsian(data []byte) (string, Encoding, bool) {
+	var best *legacyScoredDecoding
+	for _, cand := range legacyEastAsianEncodings {
+		raw, err := cand.dec.NewDecoder().Bytes(data)
+		if err != nil {
+			continue
 		}
-		if data[i+1] == 0 {
-			odd++
+		txt := string(raw)
+		if !plausible(txt) {
+			continue
+		}
+		bad, fullKana, halfKana, cjk := inspectDecodedRunes(txt)
+		fmtName, _ := detectFormat(txt)
+		cur := legacyScoredDecoding{
+			text:     txt,
+			enc:      cand.enc,
+			bad:      bad,
+			fullKana: fullKana,
+			halfKana: halfKana,
+			cjk:      cjk,
+			subFmt:   fmtName != "unknown",
+			prefer:   cand.prefer,
+		}
+		if best == nil || isBetterLegacyDecoding(cur, *best) {
+			cp := cur
+			best = &cp
 		}
 	}
-	pairs := n / 2
-	if pairs == 0 {
+	if best == nil {
+		return "", "", false
+	}
+	return best.text, best.enc, true
+}
+
+func inspectDecodedRunes(text string) (bad, fullKana, halfKana, cjk int) {
+	for _, r := range text {
+		if r == utf8.RuneError || (r < 0x20 && r != '\n' && r != '\r' && r != '\t') {
+			bad++
+			continue
+		}
+		switch {
+		case r >= 0xFF61 && r <= 0xFF9F:
+			// 半角片假名：真实字幕极少出现，常为 GBK/Big5 被 Shift-JIS 误解的乱码特征。
+			halfKana++
+		case (r >= 0x3041 && r <= 0x3096) || (r >= 0x30A1 && r <= 0x30FA) || r == 0x30FC:
+			fullKana++
+		case unicode.Is(unicode.Han, r):
+			cjk++
+		}
+	}
+	return bad, fullKana, halfKana, cjk
+}
+
+func isBetterLegacyDecoding(a, b legacyScoredDecoding) bool {
+	// 1. 明显更少的非法/替换字符优先（如 Shift-JIS/Big5 用 GB18030 硬解出现 U+FFFD）。
+	if a.bad != b.bad {
+		return a.bad < b.bad
+	}
+	// 2. 能识别出字幕时间轴/格式结构的优先。
+	if a.subFmt != b.subFmt {
+		return a.subFmt
+	}
+	// 3. 半角片假名（Shift-JIS 误解中文 GBK/Big5 的典型乱码）降权。
+	if (a.halfKana == 0) != (b.halfKana == 0) {
+		return a.halfKana == 0
+	}
+	if a.halfKana != b.halfKana {
+		return a.halfKana < b.halfKana
+	}
+	// 4. 高密度全角假名（真实日文字幕特征：Shift-JIS / EUC-JP）在零半角乱码时优先于中文编码；
+	//    同时兼容 EUC-JP 平假名与 GB18030 码位重合的情况。
+	aIsJP := a.enc == EncShiftJIS || a.enc == EncEUCJP
+	bIsJP := b.enc == EncShiftJIS || b.enc == EncEUCJP
+	aLooksJP := aIsJP && a.fullKana >= 6 && a.fullKana*2 >= a.cjk
+	bLooksJP := bIsJP && b.fullKana >= 6 && b.fullKana*2 >= b.cjk
+	if aLooksJP && !bIsJP {
+		return true
+	}
+	if bLooksJP && !aIsJP {
+		return false
+	}
+	// 5. 其余情况按预设优先级（GBK > Big5 > Shift-JIS > EUC-JP），保证中文 GBK 字幕行为稳定。
+	return a.prefer < b.prefer
+}
+
+func guessUTF16(data []byte) (be bool, ok bool) {
+	if len(data) < 4 || len(data)%2 != 0 {
 		return false, false
 	}
+	var evenNul, oddNul int
+	var evenASCII, oddASCII int
+	pairs := len(data) / 2
+	for i := 0; i < len(data); i += 2 {
+		b0, b1 := data[i], data[i+1]
+		if b0 == 0 {
+			evenNul++
+			if isUTF16PrintableASCII(b1) {
+				evenASCII++
+			}
+		}
+		if b1 == 0 {
+			oddNul++
+			if isUTF16PrintableASCII(b0) {
+				oddASCII++
+			}
+		}
+	}
 	switch {
-	case even*10 >= pairs*3 && odd*20 < pairs:
+	case evenNul*100 >= pairs*15 && oddNul*50 < pairs && evenASCII*2 >= evenNul && evenASCII >= 2:
 		return true, true
-	case odd*10 >= pairs*3 && even*20 < pairs:
+	case oddNul*100 >= pairs*15 && evenNul*50 < pairs && oddASCII*2 >= oddNul && oddASCII >= 2:
 		return false, true
 	}
 	return false, false
+}
+
+func isUTF16PrintableASCII(b byte) bool {
+	return b == '\n' || b == '\r' || b == '\t' || (b >= 0x20 && b <= 0x7E)
 }
 
 func decodeUTF16(b []byte, be bool) string {

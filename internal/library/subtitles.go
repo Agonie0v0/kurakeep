@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 
@@ -422,35 +423,60 @@ func dedupeStringsFold(in []string) []string {
 	return out
 }
 
-func pickMatchedSubtitleCandidate(cands []subtitle.Result, canAutoTranslate bool, translateMode string) (subtitle.Result, string, bool) {
+const maxSubtitleCandidateAttempts = 5
+
+type matchedSubtitleCandidate struct {
+	result        subtitle.Result
+	translateMode string
+}
+
+func rankMatchedSubtitleCandidates(cands []subtitle.Result, canAutoTranslate bool, translateMode string) []matchedSubtitleCandidate {
 	if len(cands) == 0 {
-		return subtitle.Result{}, subtitle.TranslateModeNone, false
+		return nil
 	}
-	bestZhIdx := -1
+	zhIndices := make([]int, 0, len(cands))
+	otherIndices := make([]int, 0, len(cands))
 	for i, c := range cands {
 		if isChineseSubtitleLang(c.Lang) {
-			if bestZhIdx < 0 || c.Score > cands[bestZhIdx].Score {
-				bestZhIdx = i
-			}
+			zhIndices = append(zhIndices, i)
+		} else {
+			otherIndices = append(otherIndices, i)
 		}
 	}
-	if bestZhIdx >= 0 {
-		return cands[bestZhIdx], subtitle.TranslateModeNone, true
+	sort.SliceStable(zhIndices, func(a, b int) bool {
+		return cands[zhIndices[a]].Score > cands[zhIndices[b]].Score
+	})
+	out := make([]matchedSubtitleCandidate, 0, len(cands))
+	for _, idx := range zhIndices {
+		out = append(out, matchedSubtitleCandidate{
+			result:        cands[idx],
+			translateMode: subtitle.TranslateModeNone,
+		})
 	}
-	if !canAutoTranslate {
+	if canAutoTranslate && len(otherIndices) > 0 {
+		sort.SliceStable(otherIndices, func(a, b int) bool {
+			return cands[otherIndices[a]].Score > cands[otherIndices[b]].Score
+		})
+		mode := strings.TrimSpace(translateMode)
+		if mode == "" {
+			mode = subtitle.TranslateModeZhHans
+		}
+		for _, idx := range otherIndices {
+			out = append(out, matchedSubtitleCandidate{
+				result:        cands[idx],
+				translateMode: mode,
+			})
+		}
+	}
+	return out
+}
+
+func pickMatchedSubtitleCandidate(cands []subtitle.Result, canAutoTranslate bool, translateMode string) (subtitle.Result, string, bool) {
+	ranked := rankMatchedSubtitleCandidates(cands, canAutoTranslate, translateMode)
+	if len(ranked) == 0 {
 		return subtitle.Result{}, subtitle.TranslateModeNone, false
 	}
-	bestIdx := 0
-	for i := 1; i < len(cands); i++ {
-		if cands[i].Score > cands[bestIdx].Score {
-			bestIdx = i
-		}
-	}
-	mode := strings.TrimSpace(translateMode)
-	if mode == "" {
-		mode = subtitle.TranslateModeZhHans
-	}
-	return cands[bestIdx], mode, true
+	return ranked[0].result, ranked[0].translateMode, true
 }
 
 func pickBestSubtitleCandidate(cands []subtitle.Result, autoTranslate bool, translateMode string) (subtitle.Result, string) {
@@ -1017,8 +1043,8 @@ func (s *Service) matchSingleMediaSubtitle(ctx context.Context, cfg config.AppCo
 		}
 	}
 
-	picked, dlTrMode, ok := pickMatchedSubtitleCandidate(cands, canAutoTranslate, trMode)
-	if !ok {
+	ranked := rankMatchedSubtitleCandidates(cands, canAutoTranslate, trMode)
+	if len(ranked) == 0 {
 		return SubtitleBatchMatchItemResult{
 			ItemID: item.ID,
 			Number: itemNumber,
@@ -1033,37 +1059,77 @@ func (s *Service) matchSingleMediaSubtitle(ctx context.Context, cfg config.AppCo
 		syncStrm = &v
 	}
 
-	view, dErr := s.DownloadSubtitle(ctx, item.ID, picked, SubtitleDownloadOptions{
-		OverwritePolicy: policy,
-		TranslateMode:   dlTrMode,
-		SyncStrm:        syncStrm,
-	})
-	if dErr != nil {
-		status := "failed"
-		if errors.Is(dErr, storage.ErrAlreadyExists) {
-			status = "skipped"
+	limit := len(ranked)
+	if limit > maxSubtitleCandidateAttempts {
+		limit = maxSubtitleCandidateAttempts
+	}
+	var (
+		lastErr  error
+		lastCand subtitle.Result
+		tried    int
+	)
+	for i := 0; i < limit; i++ {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			break
 		}
-		return SubtitleBatchMatchItemResult{
-			ItemID:   item.ID,
-			Number:   itemNumber,
-			Title:    itemTitle,
-			Status:   status,
-			Provider: picked.Provider,
-			Lang:     picked.Lang,
-			Error:    dErr.Error(),
+		cand := ranked[i]
+		tried++
+		view, dErr := s.DownloadSubtitle(ctx, item.ID, cand.result, SubtitleDownloadOptions{
+			OverwritePolicy: policy,
+			TranslateMode:   cand.translateMode,
+			SyncStrm:        syncStrm,
+		})
+		if dErr == nil {
+			return SubtitleBatchMatchItemResult{
+				ItemID:     item.ID,
+				Number:     itemNumber,
+				Title:      itemTitle,
+				Status:     "ok",
+				FileName:   view.FileName,
+				Provider:   cand.result.Provider,
+				Lang:       view.Lang,
+				Translated: view.Translated,
+				StrmSynced: view.StrmSynced,
+			}
+		}
+		if errors.Is(dErr, storage.ErrAlreadyExists) {
+			return SubtitleBatchMatchItemResult{
+				ItemID:   item.ID,
+				Number:   itemNumber,
+				Title:    itemTitle,
+				Status:   "skipped",
+				Provider: cand.result.Provider,
+				Lang:     cand.result.Lang,
+				Error:    dErr.Error(),
+			}
+		}
+		lastErr = dErr
+		lastCand = cand.result
+		if ctx.Err() != nil {
+			break
+		}
+		if i+1 < limit {
+			s.logWarn(ctx, "subtitle", "%s: 候选字幕下载/校验失败 (%s)，自动尝试下一条候选 (%d/%d): %v",
+				firstNonEmpty(itemNumber, itemTitle), cand.result.Provider, i+2, limit, dErr)
 		}
 	}
 
+	errText := ""
+	if lastErr != nil {
+		errText = lastErr.Error()
+		if tried > 1 {
+			errText = fmt.Sprintf("已尝试 %d 条候选均失败，最后错误: %s", tried, errText)
+		}
+	}
 	return SubtitleBatchMatchItemResult{
-		ItemID:     item.ID,
-		Number:     itemNumber,
-		Title:      itemTitle,
-		Status:     "ok",
-		FileName:   view.FileName,
-		Provider:   picked.Provider,
-		Lang:       view.Lang,
-		Translated: view.Translated,
-		StrmSynced: view.StrmSynced,
+		ItemID:   item.ID,
+		Number:   itemNumber,
+		Title:    itemTitle,
+		Status:   "failed",
+		Provider: lastCand.Provider,
+		Lang:     lastCand.Lang,
+		Error:    errText,
 	}
 }
 

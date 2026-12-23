@@ -944,36 +944,75 @@ func (e *Engine) executeScrapeAssetDelivery(
 				Part:   st.Parsed.Part,
 			})
 			if len(res) > 0 {
-				var chosen subtitle.Result
-				foundZh := false
+				orderedCands := make([]subtitle.Result, 0, len(res))
 				for _, cand := range res {
 					if isChineseSubtitleCandidate(cand) {
+						orderedCands = append(orderedCands, cand)
+					}
+				}
+				if canAutoTranslate {
+					for _, cand := range res {
+						if !isChineseSubtitleCandidate(cand) {
+							orderedCands = append(orderedCands, cand)
+						}
+					}
+				}
+				if len(orderedCands) == 0 {
+					e.logf("INFO", "subtitle", runID, "%s: 未检索到中文字幕且未开启自动机翻，跳过外语字幕", st.RelDir)
+					st.CompletedSteps["subtitle"] = true
+				} else {
+					const maxIngestSubAttempts = 5
+					attemptLimit := len(orderedCands)
+					if attemptLimit > maxIngestSubAttempts {
+						attemptLimit = maxIngestSubAttempts
+					}
+					var (
+						chosen   subtitle.Result
+						rawSub   []byte
+						subName  string
+						lastErr  error
+						fetched  bool
+					)
+					for i := 0; i < attemptLimit; i++ {
+						if ctx.Err() != nil {
+							lastErr = ctx.Err()
+							break
+						}
+						cand := orderedCands[i]
+						data, name, fErr := reg.FetchWithHint(ctx, cand.Provider, cand, subtitle.ExtractHint{
+							Number: st.Number,
+							Part:   st.Parsed.Part,
+							Langs:  cfg.Subtitle.PreferredLangs,
+						})
+						if fErr != nil {
+							lastErr = fErr
+							if i+1 < attemptLimit && ctx.Err() == nil {
+								e.logf("WARN", "subtitle", runID, "%s: 候选字幕获取失败 (%s)，自动尝试下一条 (%d/%d): %v",
+									st.RelDir, cand.Provider, i+2, attemptLimit, fErr)
+							}
+							continue
+						}
+						utf8Sub, _, cErr := subtitle.ConvertToUTF8(data)
+						if cErr != nil || len(utf8Sub) == 0 {
+							if cErr == nil {
+								cErr = subtitle.ErrEmpty
+							}
+							lastErr = cErr
+							if i+1 < attemptLimit && ctx.Err() == nil {
+								e.logf("WARN", "subtitle", runID, "%s: 候选字幕转码失败 (%s)，自动尝试下一条 (%d/%d): %v",
+									st.RelDir, cand.Provider, i+2, attemptLimit, cErr)
+							}
+							continue
+						}
 						chosen = cand
-						foundZh = true
+						rawSub = utf8Sub
+						subName = name
+						fetched = true
 						break
 					}
-				}
-				if !foundZh {
-					if canAutoTranslate {
-						chosen = res[0]
+					if !fetched {
+						recordFailure("subtitle", lastErr)
 					} else {
-						e.logf("INFO", "subtitle", runID, "%s: 未检索到中文字幕且未开启自动机翻，跳过外语字幕", st.RelDir)
-						st.CompletedSteps["subtitle"] = true
-					}
-				}
-				if foundZh || canAutoTranslate {
-					rawSub, subName, fErr := reg.FetchWithHint(ctx, chosen.Provider, chosen, subtitle.ExtractHint{
-						Number: st.Number,
-						Part:   st.Parsed.Part,
-						Langs:  cfg.Subtitle.PreferredLangs,
-					})
-					if fErr != nil {
-						recordFailure("subtitle", fErr)
-					} else {
-						utf8Sub, _, cErr := subtitle.ConvertToUTF8(rawSub)
-						if cErr == nil && len(utf8Sub) > 0 {
-							rawSub = utf8Sub
-						}
 						ext := filepathExtLower(firstNonEmpty(subName, chosen.Filename))
 						switch ext {
 						case ".srt", ".ass", ".ssa", ".vtt":

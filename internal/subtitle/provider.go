@@ -1,8 +1,11 @@
 package subtitle
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -452,6 +455,14 @@ func (r *Registry) FetchWithHint(ctx context.Context, providerName string, res R
 	if err != nil {
 		return nil, "", fmt.Errorf("%s: %w", providerName, err)
 	}
+	if isGzipData(data) {
+		unz, gerr := gunzipBounded(data, MaxSubtitleBytes)
+		if gerr != nil {
+			return nil, "", fmt.Errorf("%s: %w", providerName, gerr)
+		}
+		data = unz
+		name = strings.TrimSuffix(name, ".gz")
+	}
 	if IsZipData(data) {
 		def := defaultExtractHint(res)
 		if strings.TrimSpace(hint.Number) == "" {
@@ -473,6 +484,26 @@ func (r *Registry) FetchWithHint(ctx context.Context, providerName string, res R
 		return nil, "", fmt.Errorf("%s: %w", providerName, err)
 	}
 	return data, name, nil
+}
+
+func isGzipData(data []byte) bool {
+	return len(data) >= 2 && data[0] == 0x1F && data[1] == 0x8B
+}
+
+func gunzipBounded(data []byte, maxBytes int) ([]byte, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, ErrUnknownEncoding
+	}
+	defer gr.Close()
+	out, err := io.ReadAll(io.LimitReader(gr, int64(maxBytes)+1))
+	if err != nil {
+		return nil, ErrUnknownEncoding
+	}
+	if len(out) > maxBytes {
+		return nil, ErrTooLarge
+	}
+	return out, nil
 }
 
 // FetchPreview 下载字幕并解码生成在线预览，返回 (*PreviewResult, filename, rawSize, error)。

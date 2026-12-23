@@ -16,6 +16,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/nfo"
 	"github.com/Agonie0v0/kurakeep/internal/scraper"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"github.com/Agonie0v0/kurakeep/internal/subtitle"
 )
 
@@ -599,12 +600,40 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 			} else if len(cands) == 0 {
 				stepErr = subtitle.ErrEmpty
 			} else {
-				chosen, trMode := pickBestSubtitleCandidate(cands, canAutoTranslate, firstNonEmpty(ic.cfg.Subtitle.TranslateMode, subtitle.TranslateModeZhHans))
-				_, derr := s.DownloadSubtitle(ctx, ic.item.ID, chosen, SubtitleDownloadOptions{
-					OverwritePolicy: state.OverwritePolicy,
-					TranslateMode:   trMode,
-				})
-				stepErr = derr
+				trModeDef := firstNonEmpty(ic.cfg.Subtitle.TranslateMode, subtitle.TranslateModeZhHans)
+				ordered := rankMatchedSubtitleCandidates(cands, true, trModeDef)
+				if !canAutoTranslate {
+					for i := range ordered {
+						ordered[i].translateMode = subtitle.TranslateModeNone
+					}
+				}
+				limit := len(ordered)
+				if limit > maxSubtitleCandidateAttempts {
+					limit = maxSubtitleCandidateAttempts
+				}
+				var lastErr error
+				succeeded := false
+				for i := 0; i < limit; i++ {
+					if ctx.Err() != nil {
+						lastErr = ctx.Err()
+						break
+					}
+					_, derr := s.DownloadSubtitle(ctx, ic.item.ID, ordered[i].result, SubtitleDownloadOptions{
+						OverwritePolicy: state.OverwritePolicy,
+						TranslateMode:   ordered[i].translateMode,
+					})
+					if derr == nil {
+						succeeded = true
+						break
+					}
+					lastErr = derr
+					if errors.Is(derr, storage.ErrAlreadyExists) || ctx.Err() != nil {
+						break
+					}
+				}
+				if !succeeded {
+					stepErr = lastErr
+				}
 			}
 		}
 

@@ -2,12 +2,16 @@ package subtitle
 
 import (
 	"bytes"
+	"compress/gzip"
+	"context"
 	"errors"
 	"strings"
 	"testing"
 	"unicode/utf16"
 
+	"golang.org/x/text/encoding/japanese"
 	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/traditionalchinese"
 )
 
 const sampleSRT = "1\n00:00:01,000 --> 00:00:02,500\n你好，世界\n\n2\n00:00:03,000 --> 00:00:04,000\nこんにちは\n"
@@ -49,6 +53,8 @@ func TestDecode(t *testing.T) {
 		{"utf16be", utf16Bytes(sampleSRT, true, true), EncUTF16BE, sampleSRT},
 		{"utf16le-nobom-ascii", utf16Bytes(sampleSRT[:30], false, false), EncUTF16LE, sampleSRT[:30]},
 		{"utf16be-nobom-ascii", utf16Bytes(sampleSRT[:30], true, false), EncUTF16BE, sampleSRT[:30]},
+		{"utf16le-nobom-cjk", utf16Bytes(sampleSRT, false, false), EncUTF16LE, sampleSRT},
+		{"utf16be-nobom-cjk", utf16Bytes(sampleSRT, true, false), EncUTF16BE, sampleSRT},
 		{"gbk", []byte(gbk), EncGBK, sampleSRT[:30] + "你好，世界\n"},
 	}
 	for _, c := range cases {
@@ -142,5 +148,92 @@ func TestValidateDownloaded(t *testing.T) {
 	}
 	if err := ValidateDownloaded([]byte("PK\x03\x04\x00\x00\x00zipdata")); err == nil {
 		t.Error("zip should be rejected")
+	}
+}
+
+func TestDecodeEastAsianEncodings(t *testing.T) {
+	// 短 GBK 中文绝不能被 Shift-JIS 误解成半角片假名
+	shortGBKText := "1\n00:00:01,000 --> 00:00:03,000\n中文字幕测试\n"
+	shortGBKBytes, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(shortGBKText))
+	if err != nil {
+		t.Fatalf("encode short GBK: %v", err)
+	}
+	if got, enc, err := Decode(shortGBKBytes); err != nil || enc != EncGBK || got != shortGBKText {
+		t.Fatalf("short GBK decode = (%q, %s, %v), want (%q, %s, nil)", got, enc, err, shortGBKText, EncGBK)
+	}
+
+	// Shift-JIS 日文字幕（含大量假名，GB18030 解码会产生异常字符或无假名）
+	jpSRT := "1\n00:00:01,000 --> 00:00:03,000\nおはようございます、今日もよろしくおねがいします。\n\n2\n00:00:04,000 --> 00:00:06,000\nありがとう、またあした会いましょう。\n"
+	sjisBytes, err := japanese.ShiftJIS.NewEncoder().Bytes([]byte(jpSRT))
+	if err != nil {
+		t.Fatalf("encode Shift-JIS: %v", err)
+	}
+	got, enc, err := Decode(sjisBytes)
+	if err != nil || enc != EncShiftJIS || got != jpSRT {
+		t.Fatalf("Shift-JIS decode = (%q, %s, %v), want (%q, %s, nil)", got, enc, err, jpSRT, EncShiftJIS)
+	}
+
+	eucBytes, err := japanese.EUCJP.NewEncoder().Bytes([]byte(jpSRT))
+	if err != nil {
+		t.Fatalf("encode EUC-JP: %v", err)
+	}
+	got, enc, err = Decode(eucBytes)
+	if err != nil || enc != EncEUCJP || got != jpSRT {
+		t.Fatalf("EUC-JP decode = (%q, %s, %v), want (%q, %s, nil)", got, enc, err, jpSRT, EncEUCJP)
+	}
+
+	// Big5 繁体中文字幕（包含 Big5 专有字节序列）
+	big5SRT := "1\n00:00:01,000 --> 00:00:03,000\n這是一段繁體中文字幕測試，請確認編碼正確顯示！\n\n2\n00:00:04,000 --> 00:00:06,000\n謝謝觀賞，下回見。\n"
+	big5Bytes, err := traditionalchinese.Big5.NewEncoder().Bytes([]byte(big5SRT))
+	if err != nil {
+		t.Fatalf("encode Big5: %v", err)
+	}
+	got, enc, err = Decode(big5Bytes)
+	if err != nil {
+		t.Fatalf("Big5 decode failed: %v", err)
+	}
+	if !strings.Contains(got, "00:00:01,000 --> 00:00:03,000") {
+		t.Fatalf("Big5 decoded text missing timeline: enc=%s got=%q", enc, got)
+	}
+}
+
+type stubBytesProvider struct {
+	name string
+	data []byte
+	file string
+}
+
+func (s stubBytesProvider) Name() string                                       { return s.name }
+func (s stubBytesProvider) Search(context.Context, Query) ([]Result, error)    { return nil, nil }
+func (s stubBytesProvider) Download(context.Context, Result) ([]byte, string, error) {
+	return s.data, s.file, nil
+}
+
+func TestRegistryFetchGunzip(t *testing.T) {
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	if _, err := zw.Write([]byte(sampleSRT)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reg := NewRegistry()
+	reg.Register(stubBytesProvider{name: "xunlei", data: gzBuf.Bytes(), file: "FNS-154.srt.gz"})
+
+	got, name, err := reg.Fetch(context.Background(), "xunlei", Result{Provider: "xunlei", Filename: "FNS-154.srt.gz"})
+	if err != nil {
+		t.Fatalf("Fetch gunzip failed: %v", err)
+	}
+	if string(got) != sampleSRT || name != "FNS-154.srt" {
+		t.Fatalf("Fetch gunzip = (%q, %q), want (%q, %q)", string(got), name, sampleSRT, "FNS-154.srt")
+	}
+
+	// 损坏的 gzip 头部必须返回 ErrUnknownEncoding
+	regBad := NewRegistry()
+	regBad.Register(stubBytesProvider{name: "xunlei", data: []byte{0x1F, 0x8B, 0x08, 0x00, 0xDE, 0xAD}, file: "bad.srt"})
+	if _, _, err := regBad.Fetch(context.Background(), "xunlei", Result{Provider: "xunlei"}); !errors.Is(err, ErrUnknownEncoding) {
+		t.Fatalf("broken gzip err = %v, want ErrUnknownEncoding", err)
 	}
 }
