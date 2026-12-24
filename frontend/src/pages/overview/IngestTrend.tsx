@@ -1,20 +1,17 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { BarChart3, TrendingUp } from 'lucide-react';
 import { useCategories } from '../../lib/categories';
 import type { DailyStat } from '../../types/api';
 
-function categoryCounts(day: DailyStat) {
-  if (day.by_category && Object.keys(day.by_category).length) return day.by_category;
+function categoryCounts(day: DailyStat): Record<string, number> {
+  if (day.by_category && Object.keys(day.by_category).length > 0) {
+    return day.by_category;
+  }
   return { jav: day.jav, cn: day.cn };
 }
 
-const W = 320;
-const H = 114;
-const PX = 10;
-const PY = 12;
-
 type RangeDays = 7 | 14 | 30;
-type WaveMode = 'curve' | 'bars';
+type ChartMode = 'curve' | 'bars';
 
 interface PointDatum {
   date: string;
@@ -26,16 +23,26 @@ interface PointDatum {
   day: DailyStat;
 }
 
-function buildSmoothPath(points: ReadonlyArray<{ x: number; y: number }>): string {
+const PAD_LEFT = 28;
+const PAD_RIGHT = 14;
+const PAD_TOP = 14;
+const PAD_BOTTOM = 24;
+
+function buildSmoothPath(
+  points: ReadonlyArray<{ x: number; y: number }>,
+  leftX: number,
+  rightX: number,
+): string {
   const first = points[0];
   if (!first) return '';
   if (points.length === 1) {
-    return `M ${PX} ${first.y.toFixed(1)} L ${(W - PX).toFixed(1)} ${first.y.toFixed(1)}`;
+    return `M ${leftX.toFixed(1)} ${first.y.toFixed(1)} L ${rightX.toFixed(1)} ${first.y.toFixed(1)}`;
   }
   let d = `M ${first.x.toFixed(1)} ${first.y.toFixed(1)}`;
   for (let i = 0; i < points.length - 1; i += 1) {
-    const curr = points[i]!;
-    const next = points[i + 1]!;
+    const curr = points[i];
+    const next = points[i + 1];
+    if (!curr || !next) continue;
     const cx = ((curr.x + next.x) / 2).toFixed(1);
     d += ` C ${cx} ${curr.y.toFixed(1)}, ${cx} ${next.y.toFixed(1)}, ${next.x.toFixed(1)} ${next.y.toFixed(1)}`;
   }
@@ -44,84 +51,193 @@ function buildSmoothPath(points: ReadonlyArray<{ x: number; y: number }>): strin
 
 export interface IngestTrendProps {
   days: DailyStat[];
-  /** 嵌入 Crystal Lens 卡片内部时省略外层卡片壳与标题 */
+  /** 嵌入外层卡片内部时省略外层玻璃卡片壳与标题 */
   compact?: boolean;
 }
 
+const numberFmt = new Intl.NumberFormat('zh-CN');
+
 export function IngestTrend({ days, compact = false }: IngestTrendProps) {
   const [range, setRange] = useState<RangeDays>(14);
-  const [mode, setMode] = useState<WaveMode>('curve');
+  const [mode, setMode] = useState<ChartMode>('curve');
   const [cursor, setCursor] = useState<number | null>(null);
+  const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: 640, h: 164 });
+  const chartBoxRef = useRef<HTMLDivElement | null>(null);
   const uid = useId().replace(/:/g, '');
   const { getMeta } = useCategories();
 
-  const series = days.slice(-range);
-  const ingestedList = series.map((day) =>
-    Object.values(categoryCounts(day)).reduce((a, b) => a + b, 0),
-  );
-  const reviewList = series.map((day) => day.review ?? 0);
-  const totalIngested = ingestedList.reduce((a, b) => a + b, 0);
-  const totalReview = reviewList.reduce((a, b) => a + b, 0);
-  const maxVal = Math.max(1, ...ingestedList, ...reviewList) * 1.15;
-
-  const usableW = W - PX * 2;
-  const usableH = H - PY * 2;
-
-  const points: PointDatum[] = series.map((day, i) => {
-    const val = ingestedList[i] ?? 0;
-    const rev = reviewList[i] ?? 0;
-    const x =
-      series.length <= 1
-        ? W / 2
-        : PX + (i * usableW) / (series.length - 1);
-    const y = H - PY - (val / maxVal) * usableH;
-    return {
-      date: day.date,
-      shortDate: day.date.slice(5),
-      ingested: val,
-      review: rev,
-      x,
-      y,
-      day,
+  useEffect(() => {
+    const el = chartBoxRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const sync = () => {
+      const rect = el.getBoundingClientRect();
+      const nextW = Math.max(240, Math.round(rect.width));
+      const nextH = Math.max(132, Math.round(rect.height));
+      setBoxSize((prev) =>
+        Math.abs(prev.w - nextW) > 2 || Math.abs(prev.h - nextH) > 2
+          ? { w: nextW, h: nextH }
+          : prev,
+      );
     };
-  });
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-  const reviewPoints = series.map((_, i) => ({
-    x:
-      series.length <= 1
-        ? W / 2
-        : PX + (i * usableW) / (series.length - 1),
-    y: H - PY - ((reviewList[i] ?? 0) / maxVal) * usableH,
-  }));
+  const series = useMemo(() => days.slice(-range), [days, range]);
+  const ingestedList = useMemo(
+    () =>
+      series.map((day) =>
+        Object.values(categoryCounts(day)).reduce((a, b) => a + b, 0),
+      ),
+    [series],
+  );
+  const reviewList = useMemo(() => series.map((day) => day.review ?? 0), [series]);
 
-  const curvePath = buildSmoothPath(points);
+  const totalIngested = useMemo(
+    () => ingestedList.reduce((a, b) => a + b, 0),
+    [ingestedList],
+  );
+  const totalReview = useMemo(
+    () => reviewList.reduce((a, b) => a + b, 0),
+    [reviewList],
+  );
+  const rawMax = Math.max(1, ...ingestedList, ...reviewList);
+  const maxVal = rawMax <= 4 ? Math.max(4, rawMax + 1) : Math.ceil(rawMax * 1.15);
+  const midVal = Math.round(maxVal / 2);
+
+  const W = boxSize.w;
+  const H = boxSize.h;
+  const usableW = Math.max(80, W - PAD_LEFT - PAD_RIGHT);
+  const usableH = Math.max(60, H - PAD_TOP - PAD_BOTTOM);
+  const baselineY = H - PAD_BOTTOM;
+  const midY = PAD_TOP + usableH / 2;
+
+  const points: PointDatum[] = useMemo(
+    () =>
+      series.map((day, i) => {
+        const val = ingestedList[i] ?? 0;
+        const rev = reviewList[i] ?? 0;
+        const x =
+          series.length <= 1
+            ? PAD_LEFT + usableW / 2
+            : PAD_LEFT + (i * usableW) / (series.length - 1);
+        const y = baselineY - (val / maxVal) * usableH;
+        const safeDate = typeof day.date === 'string' ? day.date : '';
+        return {
+          date: safeDate,
+          shortDate: safeDate.slice(5) || safeDate,
+          ingested: val,
+          review: rev,
+          x,
+          y,
+          day,
+        };
+      }),
+    [series, ingestedList, reviewList, usableW, baselineY, maxVal, usableH],
+  );
+
+  const reviewPoints = useMemo(
+    () =>
+      series.map((_, i) => ({
+        x:
+          series.length <= 1
+            ? PAD_LEFT + usableW / 2
+            : PAD_LEFT + (i * usableW) / (series.length - 1),
+        y: baselineY - ((reviewList[i] ?? 0) / maxVal) * usableH,
+      })),
+    [series, reviewList, usableW, baselineY, maxVal, usableH],
+  );
+
+  const curvePath = buildSmoothPath(points, PAD_LEFT, W - PAD_RIGHT);
   const firstPt = points[0];
   const lastPt = points[points.length - 1];
   const areaPath =
     curvePath && firstPt && lastPt
-      ? `${curvePath} L ${lastPt.x.toFixed(1)} ${(H - PY).toFixed(1)} L ${firstPt.x.toFixed(1)} ${(H - PY).toFixed(1)} Z`
+      ? `${curvePath} L ${lastPt.x.toFixed(1)} ${baselineY.toFixed(1)} L ${firstPt.x.toFixed(1)} ${baselineY.toFixed(1)} Z`
       : '';
-  const reviewPath = totalReview > 0 ? buildSmoothPath(reviewPoints) : '';
+  const reviewPath =
+    totalReview > 0 ? buildSmoothPath(reviewPoints, PAD_LEFT, W - PAD_RIGHT) : '';
 
   const hovered = cursor !== null ? points[cursor] : undefined;
   const barSlot = usableW / Math.max(1, points.length);
-  const barWidth = Math.max(6, Math.min(20, barSlot - 4));
+  const barWidth = Math.max(8, Math.min(28, barSlot * 0.62));
+
+  const xLabelIndices = useMemo(() => {
+    const n = points.length;
+    if (n <= 1) return n === 1 ? [0] : [];
+    const maxLabels = W >= 620 ? 7 : W >= 420 ? 5 : 3;
+    if (n <= maxLabels) return points.map((_, idx) => idx);
+    const step = (n - 1) / (maxLabels - 1);
+    const picked = new Set<number>([0, n - 1]);
+    for (let k = 1; k < maxLabels - 1; k += 1) {
+      picked.add(Math.round(k * step));
+    }
+    return Array.from(picked).sort((a, b) => a - b);
+  }, [points, W]);
 
   const strokeGradId = `wv-stroke-${uid}`;
   const fillGradId = `wv-fill-${uid}`;
   const barGradId = `wv-bar-${uid}`;
 
+  const avgPerDay =
+    series.length > 0 ? (totalIngested / series.length).toFixed(1) : '0.0';
+
+  const headerControls = (
+    <div className="trend-controls">
+      <div className="lens-seg-mini" role="group" aria-label="图表样式">
+        <button
+          type="button"
+          className={mode === 'curve' ? 'is-active' : ''}
+          aria-pressed={mode === 'curve'}
+          onClick={() => setMode('curve')}
+        >
+          <TrendingUp size={12} />
+          曲线
+        </button>
+        <button
+          type="button"
+          className={mode === 'bars' ? 'is-active' : ''}
+          aria-pressed={mode === 'bars'}
+          onClick={() => setMode('bars')}
+        >
+          <BarChart3 size={12} />
+          柱状
+        </button>
+      </div>
+      <div className="lens-seg-mini" role="group" aria-label="统计周期">
+        {([7, 14, 30] as const).map((d) => (
+          <button
+            key={d}
+            type="button"
+            className={range === d ? 'is-active' : ''}
+            aria-pressed={range === d}
+            onClick={() => {
+              setRange(d);
+              setCursor(null);
+            }}
+          >
+            {d}天
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
   const chartBody = (
     <>
       <div
+        ref={chartBoxRef}
         className="wave-chart"
         data-range={range}
         onMouseLeave={() => setCursor(null)}
       >
         {points.length > 0 ? (
           <svg
-            viewBox={`0 0 ${W} ${H + 14}`}
-            preserveAspectRatio="none"
+            width={W}
+            height={H}
+            viewBox={`0 0 ${W} ${H}`}
             aria-label={`近 ${range} 天入库趋势图`}
           >
             <defs>
@@ -131,7 +247,7 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                 <stop offset="100%" stopColor="var(--dyn-b)" />
               </linearGradient>
               <linearGradient id={fillGradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--dyn-b)" stopOpacity="0.34" />
+                <stop offset="0%" stopColor="var(--dyn-b)" stopOpacity="0.3" />
                 <stop offset="100%" stopColor="var(--dyn-b)" stopOpacity="0.01" />
               </linearGradient>
               <linearGradient id={barGradId} x1="0" y1="0" x2="0" y2="1">
@@ -140,39 +256,92 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
               </linearGradient>
             </defs>
 
-            {/* Subtle horizontal reference rails */}
+            {/* 水平参考线与刻度 */}
             <line
-              x1={PX}
-              y1={PY}
-              x2={W - PX}
-              y2={PY}
+              x1={PAD_LEFT}
+              y1={PAD_TOP}
+              x2={W - PAD_RIGHT}
+              y2={PAD_TOP}
               stroke="var(--prism-hairline)"
               strokeDasharray="3 4"
             />
+            <text
+              x={PAD_LEFT - 6}
+              y={PAD_TOP + 3}
+              textAnchor="end"
+              fill="var(--muted)"
+              fontSize="10"
+              fontFamily="var(--mono)"
+            >
+              {maxVal}
+            </text>
+
             <line
-              x1={PX}
-              y1={H - PY}
-              x2={W - PX}
-              y2={H - PY}
+              x1={PAD_LEFT}
+              y1={midY}
+              x2={W - PAD_RIGHT}
+              y2={midY}
               stroke="var(--prism-hairline)"
+              strokeDasharray="3 4"
+              opacity="0.7"
             />
+            <text
+              x={PAD_LEFT - 6}
+              y={midY + 3}
+              textAnchor="end"
+              fill="var(--muted)"
+              fontSize="10"
+              fontFamily="var(--mono)"
+            >
+              {midVal}
+            </text>
+
+            <line
+              x1={PAD_LEFT}
+              y1={baselineY}
+              x2={W - PAD_RIGHT}
+              y2={baselineY}
+              stroke="var(--prism-hairline-hi)"
+            />
+            <text
+              x={PAD_LEFT - 6}
+              y={baselineY + 3}
+              textAnchor="end"
+              fill="var(--muted)"
+              fontSize="10"
+              fontFamily="var(--mono)"
+            >
+              0
+            </text>
+
+            {hovered && mode === 'curve' ? (
+              <line
+                x1={hovered.x.toFixed(1)}
+                y1={PAD_TOP}
+                x2={hovered.x.toFixed(1)}
+                y2={baselineY}
+                stroke="var(--prism-hairline-hi)"
+                strokeDasharray="2 3"
+              />
+            ) : null}
 
             {mode === 'bars' ? (
               points.map((pt, i) => {
-                const slotX = PX + i * barSlot + (barSlot - barWidth) / 2;
+                const slotX = PAD_LEFT + i * barSlot + (barSlot - barWidth) / 2;
                 const bh = Math.max(
-                  pt.ingested > 0 ? 4 : 2,
+                  pt.ingested > 0 ? 5 : 2,
                   (pt.ingested / maxVal) * usableH,
                 );
-                const by = H - PY - bh;
-                const isActive = cursor === i || (cursor === null && i === points.length - 1);
+                const by = baselineY - bh;
+                const isActive =
+                  cursor === i || (cursor === null && i === points.length - 1);
                 return (
                   <g
                     key={pt.date}
                     className="wv-pt"
                     tabIndex={0}
                     role="button"
-                    aria-label={`${pt.date}，入库 ${pt.ingested}，转待确认 ${pt.review}`}
+                    aria-label={`${pt.date}，入库 ${pt.ingested}，待确认 ${pt.review}`}
                     onMouseEnter={() => setCursor(i)}
                     onFocus={() => setCursor(i)}
                     onBlur={() => setCursor(null)}
@@ -182,9 +351,9 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                     }}
                   >
                     <rect
-                      x={slotX.toFixed(1)}
-                      y={PY}
-                      width={barWidth.toFixed(1)}
+                      x={(PAD_LEFT + i * barSlot).toFixed(1)}
+                      y={PAD_TOP}
+                      width={barSlot.toFixed(1)}
                       height={usableH}
                       fill="transparent"
                     />
@@ -193,7 +362,7 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                       y={by.toFixed(1)}
                       width={barWidth.toFixed(1)}
                       height={bh.toFixed(1)}
-                      rx="4.5"
+                      rx="4"
                       fill={`url(#${barGradId})`}
                       opacity={isActive ? 1 : 0.72}
                     />
@@ -209,9 +378,9 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                     fill="none"
                     stroke="var(--warn)"
                     strokeWidth="1.6"
-                    strokeDasharray="3 3"
+                    strokeDasharray="4 3"
                     strokeLinecap="round"
-                    opacity="0.72"
+                    opacity="0.78"
                   />
                 ) : null}
                 {curvePath ? (
@@ -219,7 +388,7 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                     d={curvePath}
                     fill="none"
                     stroke={`url(#${strokeGradId})`}
-                    strokeWidth="2.8"
+                    strokeWidth="2.5"
                     strokeLinecap="round"
                   />
                 ) : null}
@@ -231,7 +400,7 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                       className="wv-pt"
                       tabIndex={0}
                       role="button"
-                      aria-label={`${pt.date}，入库 ${pt.ingested}，转待确认 ${pt.review}`}
+                      aria-label={`${pt.date}，入库 ${pt.ingested}，待确认 ${pt.review}`}
                       onMouseEnter={() => setCursor(i)}
                       onFocus={() => setCursor(i)}
                       onBlur={() => setCursor(null)}
@@ -240,11 +409,17 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                         if (e.key === 'Escape') setCursor(null);
                       }}
                     >
-                      <circle cx={pt.x.toFixed(1)} cy={pt.y.toFixed(1)} r="10" fill="transparent" />
+                      <rect
+                        x={(pt.x - Math.max(10, barSlot / 2)).toFixed(1)}
+                        y={PAD_TOP}
+                        width={Math.max(20, barSlot).toFixed(1)}
+                        height={usableH}
+                        fill="transparent"
+                      />
                       <circle
                         cx={pt.x.toFixed(1)}
                         cy={pt.y.toFixed(1)}
-                        r={isActive ? '4.8' : '3.2'}
+                        r={isActive ? '4.8' : '3'}
                         fill={isActive ? 'var(--dyn-c)' : 'var(--prism-lens-strong)'}
                         stroke="var(--dyn-c)"
                         strokeWidth="2"
@@ -255,29 +430,32 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
               </>
             )}
 
-            {firstPt ? (
-              <text
-                x={PX}
-                y={H + 10}
-                fill="var(--muted)"
-                fontSize="9.5"
-                fontFamily="var(--mono)"
-              >
-                {firstPt.shortDate}
-              </text>
-            ) : null}
-            {lastPt && lastPt !== firstPt ? (
-              <text
-                x={W - PX}
-                y={H + 10}
-                textAnchor="end"
-                fill="var(--muted)"
-                fontSize="9.5"
-                fontFamily="var(--mono)"
-              >
-                {lastPt.shortDate}
-              </text>
-            ) : null}
+            {/* 日期横轴标签 */}
+            {xLabelIndices.map((idx) => {
+              const pt = points[idx];
+              if (!pt) return null;
+              const barCenterX = PAD_LEFT + idx * barSlot + barSlot / 2;
+              const tx = mode === 'bars' ? barCenterX : pt.x;
+              const anchor =
+                idx === 0
+                  ? 'start'
+                  : idx === points.length - 1
+                    ? 'end'
+                    : 'middle';
+              return (
+                <text
+                  key={pt.date}
+                  x={tx.toFixed(1)}
+                  y={H - 5}
+                  textAnchor={anchor}
+                  fill="var(--muted)"
+                  fontSize="10"
+                  fontFamily="var(--mono)"
+                >
+                  {pt.shortDate}
+                </text>
+              );
+            })}
           </svg>
         ) : null}
 
@@ -290,15 +468,15 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
             className="wave-tip is-show"
             style={{
               left: `${Math.min(82, Math.max(18, (hovered.x / W) * 100))}%`,
-              top: `${Math.max(16, (hovered.y / H) * 100)}%`,
+              top: `${Math.max(18, (hovered.y / H) * 100)}%`,
             }}
           >
             <strong className="mono">{hovered.shortDate}</strong>
             <span> · +{hovered.ingested} 部</span>
-            {hovered.review > 0 ? <span> · 待审 {hovered.review}</span> : null}
+            {hovered.review > 0 ? <span> · 待确认 {hovered.review}</span> : null}
             {Object.entries(categoryCounts(hovered.day))
               .filter(([, count]) => count > 0)
-              .slice(0, 2)
+              .slice(0, 3)
               .map(([id, count]) => (
                 <span key={id} className="wave-tip-cat">
                   · {getMeta(id).name} {count}
@@ -311,41 +489,18 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
       <div className="wave-footer" data-testid="overview-trend-legend">
         <div className="wave-legend-badges">
           <span className="prism-badge b-accent tnum">
-            近 {range} 天 +{totalIngested.toLocaleString('zh-CN')} 部
+            近 {range} 天共入库 {numberFmt.format(totalIngested)} 部
           </span>
+          <span className="prism-badge tnum">日均 {avgPerDay} 部</span>
           {totalReview > 0 ? (
             <span className="prism-badge b-warn tnum">
-              待审 {totalReview.toLocaleString('zh-CN')}
+              转待确认 {numberFmt.format(totalReview)}
             </span>
           ) : null}
         </div>
-        <div className="wave-controls">
-          <button
-            type="button"
-            className="prism-glass-orb wave-mode-btn"
-            onClick={() => setMode((m) => (m === 'curve' ? 'bars' : 'curve'))}
-            title={mode === 'curve' ? '切换为晶体柱状图' : '切换为流光曲线图'}
-            aria-label={mode === 'curve' ? '切换为柱状图' : '切换为曲线图'}
-          >
-            {mode === 'curve' ? <BarChart3 size={13} /> : <TrendingUp size={13} />}
-          </button>
-          <div className="lens-seg-mini" role="group" aria-label="统计周期">
-            {([7, 14, 30] as const).map((d) => (
-              <button
-                key={d}
-                type="button"
-                className={range === d ? 'is-active' : ''}
-                aria-pressed={range === d}
-                onClick={() => {
-                  setRange(d);
-                  setCursor(null);
-                }}
-              >
-                {d}D
-              </button>
-            ))}
-          </div>
-        </div>
+        {compact ? headerControls : (
+          <span className="wave-hint">悬停节点查看分类明细</span>
+        )}
       </div>
     </>
   );
@@ -359,14 +514,15 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
   }
 
   return (
-    <section className="crystal-lens" data-testid="overview-trend-chart">
-      <div className="lens-head">
+    <div className="trend-panel" data-testid="overview-trend-chart">
+      <div className="lens-head trend-head">
         <span className="lens-title">
           <TrendingUp size={15} />
-          入库光波趋势
+          入库趋势
         </span>
+        {headerControls}
       </div>
       {chartBody}
-    </section>
+    </div>
   );
 }

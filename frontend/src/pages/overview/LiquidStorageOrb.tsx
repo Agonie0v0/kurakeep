@@ -20,9 +20,9 @@ function splitFormattedBytes(bytes: number): { num: string; unit: string } {
 }
 
 /**
- * PRISM OS v2.5 液态水晶容量球：
- * - 双层动态旋转液面波纹 + 三颗上升微气泡
- * - 有总量上限时显示真实占用百分比；否则基于对数水位平滑映射并直接展示真实容量读数
+ * 容量球指示器：
+ * - 双层旋转水位波纹与上升微气泡
+ * - 有总量上限时显示真实占用百分比；否则基于对数水位平滑映射并直接展示当前容量读数
  */
 export function LiquidStorageOrb({
   totalBytes,
@@ -39,10 +39,10 @@ export function LiquidStorageOrb({
   const pct = hasCapacity
     ? Math.min(98, Math.max(4, Math.round((safeBytes / capacityBytes) * 100)))
     : safeBytes <= 0
-      ? 12
+      ? 14
       : Math.min(82, Math.max(24, Math.round(Math.log10(safeBytes / (1024 ** 3) + 1) * 30)));
 
-  // 波峰 top 偏移：fill 越高，top 越小（范围 78% -> 14%）
+  // 波峰 top 偏移：占比越高，top 越小（范围 78% -> 14%）
   const waveTopPct = Math.round(82 - pct * 0.68);
   const { num, unit } = splitFormattedBytes(safeBytes);
   const formattedTotal = safeBytes > 0 ? formatBytes(safeBytes) : '0 B';

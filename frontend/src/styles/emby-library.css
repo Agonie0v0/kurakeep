@@ -95,8 +95,8 @@
 }
 
 .emby-toolbar .kk-search-field {
-  flex: 1 1 12rem;
-  max-width: 20rem;
+  flex: 1 1 13rem;
+  max-width: 26rem;
   margin-left: auto;
   min-width: 0;
 }
@@ -315,8 +315,8 @@
 /* ---- 2:3 竖版海报墙 ---- */
 .emby-poster-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(10.75rem, 1fr));
-  gap: 1.25rem 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 1.125rem 1rem;
   padding: 1.25rem;
 }
 
@@ -521,8 +521,8 @@
 /* ---- 16:9 宽屏剧照网格 ---- */
 .emby-backdrop-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(18.5rem, 1fr));
-  gap: 1.25rem;
+  grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr));
+  gap: 1.125rem;
   padding: 1.25rem;
 }
 
@@ -578,7 +578,7 @@
 /* ---- Emby 圆形演员头像墙 ---- */
 .emby-actor-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));
   gap: 1.125rem 0.875rem;
   padding: 1.25rem;
 }
@@ -1136,6 +1136,19 @@
   border-radius: 50%;
 }
 
+/* ---- 宽屏容器密度平衡（2K@100% / 超宽屏保持 6–9 列均衡比例） ---- */
+@container (min-width: 112rem) {
+  .emby-poster-grid {
+    grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+    gap: 1.25rem 1.125rem;
+  }
+
+  .emby-backdrop-grid {
+    grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+    gap: 1.25rem;
+  }
+}
+
 /* ---- 响应式 ---- */
 @container (max-width: 48rem) {
   .emby-toolbar {
@@ -1253,6 +1266,7 @@
   .emby-library-panel .emby-poster-grid,
   .emby-library-panel .emby-actor-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
     padding: var(--sp-3);
   }
 
@@ -1298,7 +1312,7 @@
   }
 
   .emby-poster-grid {
-    grid-template-columns: repeat(auto-fill, minmax(8.75rem, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 0.875rem;
     padding: 1rem;
   }
@@ -2097,14 +2111,14 @@
 /* ---- 首页骨架屏 ---- */
 .emby-home-skeleton-views {
   display: grid;
-  grid-template-columns: repeat(4, minmax(12rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
   gap: 1rem;
   overflow: hidden;
 }
 
 .emby-home-skeleton-posters {
   display: grid;
-  grid-template-columns: repeat(6, minmax(8.5rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
   gap: 1rem;
   overflow: hidden;
 }
@@ -2194,7 +2208,7 @@
 }
 
 /* ============================================================================
-   PRISM OS v2.5 · Holographic Vault, 3-Tier Optic Veil & Refractive Drawers
+   Media Library Glass Surfaces, 3-Tier Privacy Veil & Detail Drawers
    ============================================================================ */
 
 /* Panel-level Crystal Lens reset so flush toolbars/tables preserve clean geometry */
@@ -2220,7 +2234,7 @@
   background: var(--prism-lens-soft);
 }
 
-/* PRISM Toolbar Controls + 3-Tier Privacy Switcher */
+/* Toolbar Controls + 3-Tier Privacy Switcher */
 .prism-toolbar-controls {
   display: flex;
   align-items: center;
@@ -2276,7 +2290,7 @@
   object-fit: cover;
 }
 
-/* PRISM Holographic Poster & Backdrop Cards */
+/* Poster & Backdrop Cards */
 .emby-poster-card.poster-card,
 .emby-backdrop-card.poster-card {
   position: relative;

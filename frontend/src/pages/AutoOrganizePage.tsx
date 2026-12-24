@@ -9,6 +9,7 @@ import {
   ArrowDown,
   ArrowRight,
   Check,
+  Clock3,
   FolderCheck,
   FolderGit2,
   History,
@@ -19,6 +20,7 @@ import {
   RotateCcw,
   Save,
   ScanEye,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Terminal,
@@ -781,21 +783,66 @@ export function AutoOrganizePage({
     );
   };
 
+  if (currentTab === 'inbox') {
+    return (
+      <div className="ow-page" data-testid="organize-inbox-tab">
+        <InboxPage
+          activeSubTab={inboxMode}
+          onTabChange={(tab) => {
+            if (tab === 'browse' || tab === 'manual') {
+              setInboxMode(tab);
+              onNavigate('organize', tab === 'manual' ? 'manual' : 'inbox');
+            }
+          }}
+          counts={counts}
+          onNavigate={onNavigate}
+          onPendingCountChange={onPendingCountChange}
+          onLearnCountChange={onLearnCountChange}
+          status={status}
+          liveLogs={liveLogs}
+          sseConnected={sseConnected}
+          onCancelRun={onCancelRun}
+          refreshNonce={refreshNonce}
+        />
+      </div>
+    );
+  }
+
   return (
     <div
       className={`ow-page${anyDirty ? ' is-dirty' : ''}`}
       data-testid="auto-organize-page"
     >
       <PageHeader
-        title="整理中心"
+        title="自动整理"
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('settings', 'storage')}
+            >
+              <SlidersHorizontal size={13} aria-hidden="true" />
+              目录与分类设置
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('settings', 'organize')}
+            >
+              <Clock3 size={13} aria-hidden="true" />
+              定时与自动化设置
+            </Button>
+          </>
+        }
       />
 
       <div className="ow-tabs-wrap">
         <SectionTabs<OrganizeTabId>
           id="organize"
-          label="整理中心"
+          label="自动整理"
           className="prism-seg-glass"
-          active={currentTab}
+          active={currentTab === 'runs' ? 'runs' : 'run'}
           onChange={onTabChange}
           tabs={[
             {
@@ -803,28 +850,6 @@ export function AutoOrganizePage({
               label: '自动执行',
               dot: isRunning || hasError,
               dotTone: isRunning ? 'ok' : 'danger',
-            },
-            {
-              id: 'inbox',
-              label: '手动整理',
-              badge: counts?.pendingCount,
-              warn: (counts?.pendingCount ?? 0) > 0,
-            },
-            {
-              id: 'routes',
-              label: '分类路由',
-              dot: routesDirty,
-              dotTone: 'warn',
-            },
-            {
-              id: 'schedule',
-              label: '定时计划',
-              dot: scheduleDirty,
-              dotTone: 'warn',
-            },
-            {
-              id: 'article',
-              label: 'Article 联动',
             },
             {
               id: 'runs',
@@ -838,7 +863,7 @@ export function AutoOrganizePage({
         <div className="stack" data-testid="auto-organize-run-tab">
           <section
             className="crystal-lens ow-optical-shell"
-            aria-label="五段光学整理管线"
+            aria-label="整理流程"
             data-testid="auto-organize-optical-rail"
           >
             <div className="ow-optical-head">
@@ -847,7 +872,7 @@ export function AutoOrganizePage({
                   tone={isCancelling ? 'warn' : isRunning ? 'ok' : hasError ? 'danger' : 'neutral'}
                   live={isRunning}
                 />
-                PRISM 五段光学整理管线
+                整理流程
               </span>
               <span className="ow-pill mono tnum">
                 {isRunning
@@ -856,7 +881,7 @@ export function AutoOrganizePage({
                     ? '上次运行异常'
                     : status?.last_run_at
                       ? `就绪 · 上次 ${formatShortTime(status.last_run_at)}`
-                      : '管线待命'}
+                      : '等待执行'}
               </span>
             </div>
 
@@ -961,9 +986,13 @@ export function AutoOrganizePage({
                   )
                 ) : needsDrive ? (
                   <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}>连接云盘</Button>
-                ) : needsFolders || needsSave ? (
-                  <Button variant="primary" onClick={() => onTabChange(routesDirty || needsFolders ? 'routes' : 'schedule')}>
-                    {routesDirty || needsFolders ? '分类路由' : '定时计划'}
+                ) : needsFolders && !needsSave ? (
+                  <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}>
+                    目录与分类设置
+                  </Button>
+                ) : needsSave ? (
+                  <Button variant="primary" onClick={() => onTabChange(routesDirty ? 'routes' : 'schedule')}>
+                    {routesDirty ? '分类路由' : '定时计划'}
                   </Button>
                 ) : (
                   <>
@@ -1198,7 +1227,7 @@ export function AutoOrganizePage({
               title="整理目录"
               icon={<FolderGit2 size={15} aria-hidden="true" />}
               actions={
-                <Button size="sm" variant="secondary" onClick={() => onTabChange('routes')}>修改目录</Button>
+                <Button size="sm" variant="secondary" onClick={() => onNavigate('settings', 'storage')}>修改目录</Button>
               }
               flush
             >
@@ -1411,30 +1440,6 @@ export function AutoOrganizePage({
         </div>
       ) : null}
 
-      {currentTab === 'inbox' ? (
-        <div className="stack" data-testid="organize-inbox-tab">
-          <InboxPage
-            embedded
-            activeSubTab={inboxMode}
-            onTabChange={(tab) => {
-              if (tab === 'browse' || tab === 'manual') {
-                setInboxMode(tab);
-                onNavigate('organize', tab === 'manual' ? 'manual' : 'inbox');
-              }
-            }}
-            counts={counts}
-            onNavigate={onNavigate}
-            onPendingCountChange={onPendingCountChange}
-            onLearnCountChange={onLearnCountChange}
-            status={status}
-            liveLogs={liveLogs}
-            sseConnected={sseConnected}
-            onCancelRun={onCancelRun}
-            refreshNonce={refreshNonce}
-          />
-        </div>
-      ) : null}
-
       {currentTab === 'routes' ? (
         <div className="ow-routes-stack" data-testid="auto-organize-routes-tab">
           {config ? (
@@ -1571,7 +1576,7 @@ export function AutoOrganizePage({
         <div
           className="kk-dirty-bar"
           role="region"
-          aria-label="未保存的整理中心更改"
+          aria-label="未保存的自动整理更改"
           data-testid="auto-organize-cross-tab-dirty-bar"
         >
           <span className="kk-dirty-bar-text">

@@ -1519,6 +1519,16 @@ export function InboxPage({
           meta={inboxMetaText}
           actions={
             <>
+              {onNavigate && effectivePendingCount > 0 ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="inbox-goto-review"
+                  onClick={() => onNavigate('review')}
+                >
+                  待确认 ({effectivePendingCount})
+                </Button>
+              ) : null}
               <Button data-testid="inbox-refresh" loading={rescanBusy} disabled={bulkBusy} onClick={handleRescan}>
                 <RefreshCw size={14} aria-hidden="true" />
                 刷新收件箱
@@ -1556,10 +1566,10 @@ export function InboxPage({
           <Button
             size="sm"
             data-testid="inbox-goto-routes"
-            onClick={() => onNavigate?.('organize', 'routes')}
+            onClick={() => onNavigate?.('settings', 'storage')}
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
-            分类路由
+            目录与分类设置
           </Button>
         </div>
       </section>

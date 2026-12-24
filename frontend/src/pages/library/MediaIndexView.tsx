@@ -84,9 +84,9 @@ const SUBTITLE_OPTIONS = [
 ] as const;
 
 const PRIVACY_LEVEL_OPTIONS: ReadonlyArray<{ value: PrivacyLevel; label: string }> = [
-  { value: 'hover', label: '悬停揭幕' },
-  { value: 'strict', label: '完全隐身' },
-  { value: 'open', label: '全清影院' },
+  { value: 'hover', label: '悬停查看' },
+  { value: 'strict', label: '始终遮罩' },
+  { value: 'open', label: '关闭遮罩' },
 ];
 
 function MediaSearchBox({
@@ -748,7 +748,7 @@ export function MediaIndexView({
           <div
             className="prism-seg-glass prism-privacy-seg"
             role="group"
-            aria-label="三档光学隐私模式"
+            aria-label="隐私遮罩模式"
             data-testid="media-privacy-switcher"
           >
             {PRIVACY_LEVEL_OPTIONS.map((opt) => (

@@ -98,7 +98,7 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
             <h1 className="prism-login-title" id="kurakeep-login-title">
               KuraKeep
             </h1>
-            <p className="prism-login-sub">流光棱镜影音资产空间</p>
+            <p className="prism-login-sub">私有媒体库管理</p>
           </div>
 
           <form
@@ -201,7 +201,7 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
               loading={submitting}
               className="login-submit prism-btn is-prism"
             >
-              {submitting ? '正在登录…' : <>进入空间 <ArrowRight size={16} aria-hidden="true" /></>}
+              {submitting ? '正在登录…' : <>登录 <ArrowRight size={16} aria-hidden="true" /></>}
             </Button>
           </form>
 
@@ -213,7 +213,7 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
               onClick={handleToggleTheme}
             >
               {dark ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
-              <span>{dark ? '切换浅色流光' : '切换深空暗房'}</span>
+              <span>{dark ? '浅色模式' : '深色模式'}</span>
             </button>
           </div>
         </div>

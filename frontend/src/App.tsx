@@ -85,7 +85,11 @@ function parseHashRoute(): ResolvedNavRoute {
   const pathPart = rawPath.split('/')[0]?.trim().toLowerCase() || '';
   const params = new URLSearchParams(rawQuery);
   const queryTab = params.get('tab')?.trim() || undefined;
-  const base = resolveNavRoute(pathPart, queryTab);
+  const querySub = params.get('sub')?.trim() || undefined;
+  const base = resolveNavRoute(
+    pathPart,
+    queryTab && querySub ? `${queryTab}&sub=${querySub}` : queryTab,
+  );
   const queryCleanup = params.get('cleanup')?.trim().toLowerCase();
   if (
     base.page === 'maintenance' &&
@@ -116,10 +120,16 @@ function parseHashRoute(): ResolvedNavRoute {
 
 const GUARD_LABELS: Record<string, string> = {
   settings: '系统设置',
-  scraper: '刮削中心',
+  'settings:storage': '存储与目录设置',
+  'settings:organize': '整理与自动化设置',
+  'settings:scraper': '刮削与元数据设置',
+  'settings:streaming': 'Emby、STRM 与字幕设置',
+  'settings:notify': '消息通知设置',
+  'settings:security': '对外 API 与安全设置',
+  scraper: '刮削配置',
   subtitles: '字幕设置',
-  strm: 'STRM 与直链配置',
-  organize: '整理中心',
+  strm: 'STRM 与 302 配置',
+  organize: '整理配置',
   'organize:article': 'Article 联动',
   'rules:jav': '日区命名模板',
   'rules:words': '识别词与命名规则',
@@ -136,6 +146,18 @@ function guardBlocksTransition(key: string, next: ResolvedNavRoute): boolean {
   }
   if (key === 'rules:words' || key === 'rules:replay') {
     return !(next.page === 'rules' && (next.tab === 'words' || next.tab === 'replay'));
+  }
+  if (key === 'scraper') {
+    return !(next.page === 'settings' && next.tab === 'scraper');
+  }
+  if (key === 'strm') {
+    return !(next.page === 'settings' && next.tab === 'streaming');
+  }
+  if (key === 'subtitles') {
+    return !(next.page === 'settings' && next.tab === 'streaming');
+  }
+  if (key === 'organize:article') {
+    return !(next.page === 'settings' && next.tab === 'organize');
   }
   if (guardTab) {
     return !(next.page === guardPage && next.tab === guardTab);
@@ -770,7 +792,7 @@ function AppContent() {
         onLogout={handleLogout}
         versionInfo={versionInfo}
         updateCheck={updateCheck}
-        onOpenUpdate={() => navigate('settings', 'system')}
+        onOpenUpdate={() => navigate('settings', 'appearance&sub=update')}
         onOpenCommandPalette={handleOpenCommandPalette}
         onLibrarySearch={(query) => openLibrary({ query })}
         commandItems={commandItems}
@@ -797,7 +819,7 @@ function AppContent() {
 
       {route.page === 'scraper' ? (
         <ScraperCenterPage
-          activeTab={(route.tab as ScraperTabId) ?? 'sources'}
+          activeTab={(route.tab as ScraperTabId) ?? 'search'}
           onTabChange={(tab) => navigate('scraper', tab)}
           versionInfo={versionInfo}
           onNavigate={navigate}
@@ -976,13 +998,19 @@ function AppContent() {
       {route.page === 'settings' ? (
         <SettingsPage
           activeTab={(route.tab as SettingsTabId) ?? 'storage'}
+          activeSubSection={route.settingsSub}
           anchorScrollNonce={settingsScrollNonce}
-          onTabChange={(tab) => navigate('settings', tab)}
+          onTabChange={(tab, sub) =>
+            navigate('settings', sub ? `${tab}&sub=${sub}` : tab)
+          }
           counts={{
             hasUpdate: Boolean(updateCheck?.update_available),
             hasCredentialAlert: Boolean(defaultCredentials || defaultPassword),
           }}
           appearance={appearance}
+          status={status}
+          liveStrmProgress={liveStrmProgress}
+          onCancelRun={handleCancelRun}
           versionInfo={versionInfo}
           updateCheck={updateCheck}
           liveUpdateState={liveUpdateState}

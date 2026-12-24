@@ -37,13 +37,13 @@ const DENSITY_OPTIONS = [
 const SHADER_GAIN_OPTIONS: ReadonlyArray<{ value: ShaderGain; label: string }> = [
   { value: 0.65, label: '柔和' },
   { value: 1.0, label: '标准' },
-  { value: 1.38, label: '炫彩' },
+  { value: 1.38, label: '增强' },
 ];
 
 const PRIVACY_LEVEL_OPTIONS: ReadonlyArray<{ value: PrivacyLevel; label: string }> = [
-  { value: 'hover', label: '光学雾幕 · 悬停揭幕' },
-  { value: 'strict', label: '完全隐身 · 锁死' },
-  { value: 'open', label: '影院全清' },
+  { value: 'hover', label: '悬停查看' },
+  { value: 'strict', label: '始终遮罩' },
+  { value: 'open', label: '关闭遮罩' },
 ];
 
 export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
@@ -108,7 +108,7 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
       <div className="appearance-studio-head">
         <div className="appearance-studio-title-wrap">
           <Palette size={16} className="u-accent" aria-hidden="true" />
-          <h2 className="appearance-studio-title">活态光场材质主题</h2>
+          <h2 className="appearance-studio-title">主题与外观</h2>
         </div>
         <div className="appearance-studio-head-right">
           <Segmented
@@ -216,10 +216,10 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
         })}
       </div>
 
-      {/* PRISM OS 核心视觉控制三栏：自定义主色 / 透镜凝实度 / WebGL 光场强度 */}
+      {/* 核心视觉控制三栏：自定义主题色 / 界面透明度 / 背景动效强度 */}
       <div className="prism-appearance-controls">
         <div className="prism-appearance-cell">
-          <span className="appearance-ctl-label">自定义棱镜主色</span>
+          <span className="appearance-ctl-label">自定义主题色</span>
           <div className="accent-row" role="group" aria-label="强调色">
             <Chip
               active={!appearance.customAccent}
@@ -287,14 +287,14 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
           <div className="prism-appearance-cell-head">
             <span className="appearance-ctl-label u-inline-flex u-items-center u-gap-1">
               <Sparkles size={13} className="u-accent" aria-hidden="true" />
-              WebGL 光场强度
+              背景动效强度
             </span>
             <span className="t-meta mono">{shaderGain.toFixed(2)}×</span>
           </div>
           <div
             className="prism-seg-glass"
             role="group"
-            aria-label="WebGL 光场强度"
+            aria-label="背景动效强度"
             data-testid="prism-shader-gain"
           >
             {SHADER_GAIN_OPTIONS.map((opt) => (
@@ -312,17 +312,17 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
         </div>
       </div>
 
-      {/* 三级隐私光学面纱 + 界面密度 & 背景光效 */}
+      {/* 默认隐私遮罩 + 界面密度 & 背景光效 */}
       <div className="prism-privacy-bar">
         <div className="prism-privacy-left">
           <span className="appearance-ctl-label u-inline-flex u-items-center u-gap-1">
             <ShieldCheck size={14} className="u-accent" aria-hidden="true" />
-            三级隐私光学面纱
+            默认隐私遮罩
           </span>
           <div
             className="prism-seg-glass"
             role="group"
-            aria-label="三级隐私光学面纱"
+            aria-label="默认隐私遮罩"
             data-testid="prism-privacy-level"
           >
             {PRIVACY_LEVEL_OPTIONS.map((opt) => (
@@ -338,8 +338,8 @@ export function AppearanceSettings({ controller }: AppearanceSettingsProps) {
               </button>
             ))}
           </div>
-          <span className="badge mono" title="随时按 Shift+P 一键锁死全站封面">
-            Shift+P 急锁
+          <span className="badge mono" title="随时按 Shift+P 快捷切换全站封面遮罩">
+            快捷键 Shift+P
           </span>
         </div>
 

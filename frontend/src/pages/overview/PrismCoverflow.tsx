@@ -8,7 +8,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
-  ArrowRight,
   ChevronLeft,
   ChevronRight,
   Clapperboard,
@@ -21,11 +20,10 @@ import {
   RefreshCw,
   ScanEye,
   Sparkles,
-  Square,
-  Zap,
 } from 'lucide-react';
 import { coverSources } from '../../components/HistoryDetailDrawer';
 import { OpticVeil } from '../../components/OpticVeil';
+import { useCategories } from '../../lib/categories';
 import { formatBytes, formatShortTime, phaseLabel } from '../../lib/format';
 import {
   PRIVACY_LEVEL_META,
@@ -107,7 +105,7 @@ function ArcPosterImage({
       ) : null}
       {!loaded ? (
         <span className="arc-placeholder-icon" aria-hidden="true">
-          <Clapperboard size={34} />
+          <Clapperboard size={28} />
         </span>
       ) : null}
     </div>
@@ -120,8 +118,6 @@ export function PrismCoverflow({
   panel,
   refreshing,
   onRefresh,
-  onConfirmRun,
-  onCancelRun,
   onNavigate,
   onNewOffline,
   onOpenLibrary,
@@ -130,10 +126,10 @@ export function PrismCoverflow({
   const arcItems = useMemo(() => items.slice(0, 7), [items]);
   const count = arcItems.length;
   const { privacyLevel } = usePrismState();
+  const { getMeta } = useCategories();
 
   const [arcIdx, setArcIdx] = useState<number>(() => (count >= 3 ? 2 : 0));
   const [peekFront, setPeekFront] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
 
   const arenaRef = useRef<HTMLDivElement | null>(null);
   const dragStartXRef = useRef<number | null>(null);
@@ -141,7 +137,7 @@ export function PrismCoverflow({
   const wheelLockRef = useRef(0);
   const initializedRef = useRef(false);
 
-  // 首次有数据时居中定位到第 3 张（7 卡对称弧心）；后续数量变化时安全夹紧
+  // 首次有数据时居中定位到第 3 张（7 卡对称中心）；后续数量变化时安全夹紧
   useEffect(() => {
     if (count === 0) {
       setArcIdx(0);
@@ -157,13 +153,14 @@ export function PrismCoverflow({
 
   const safeIdx = count > 0 ? ((arcIdx % count) + count) % count : 0;
   const focusedItem = count > 0 ? arcItems[safeIdx] : undefined;
+  const focusedCategory = focusedItem ? getMeta(focusedItem.media_type) : null;
 
-  // 切换隐私层级时重置单卡揭幕状态
+  // 切换隐私模式时重置单卡查看状态
   useEffect(() => {
     setPeekFront(false);
   }, [privacyLevel]);
 
-  // 实时将当前焦点的三色调色板同步给全局 PRISM WebGL 丝绸光场；卸载时复原
+  // 将当前焦点的配色同步到全局背景调色板，卸载时复原
   const activePalette = useMemo(
     () =>
       focusedItem
@@ -191,7 +188,7 @@ export function PrismCoverflow({
     [count],
   );
 
-  // 键盘左右方向键旋转 3D 弧形舞台（输入框或弹窗打开时自动避让）
+  // 键盘左右方向键切换焦点卡片（输入框或弹窗打开时自动避让）
   useEffect(() => {
     if (count <= 1) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -215,7 +212,7 @@ export function PrismCoverflow({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [count, stepArc]);
 
-  // 非被动滚轮监听：横向/纵向滚轮流畅旋转弧形展台
+  // 非被动滚轮监听：横向/纵向滚轮切换轮播卡片
   useEffect(() => {
     const el = arenaRef.current;
     if (!el || count <= 1) return;
@@ -235,14 +232,22 @@ export function PrismCoverflow({
     return () => el.removeEventListener('wheel', onWheel);
   }, [count, stepArc]);
 
+  const handleCardPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    const el = e.currentTarget;
+    const r = el.getBoundingClientRect();
+    el.style.setProperty('--mx', `${Math.round(e.clientX - r.left)}px`);
+    el.style.setProperty('--my', `${Math.round(e.clientY - r.top)}px`);
+  };
+
   const handleArenaPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const el = arenaRef.current;
     if (!el) return;
     if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
-    const px = ((e.clientX - r.left) / r.width - 0.5) * 10;
-    const py = -((e.clientY - r.top) / r.height - 0.5) * 7;
+    const px = ((e.clientX - r.left) / r.width - 0.5) * 9;
+    const py = -((e.clientY - r.top) / r.height - 0.5) * 6;
     el.style.setProperty('--px', `${px.toFixed(2)}deg`);
     el.style.setProperty('--py', `${py.toFixed(2)}deg`);
   };
@@ -272,34 +277,51 @@ export function PrismCoverflow({
     }
   };
 
-  const handleCancel = async () => {
-    if (cancelling) return;
-    setCancelling(true);
-    try {
-      await onCancelRun();
-    } finally {
-      setCancelling(false);
-    }
-  };
-
   const running = Boolean(status?.running);
   const configured = Boolean(status?.configured);
   const hasDrive = Boolean(panel?.storage_configured);
   const showNext = Boolean(status?.scheduler_enabled && status?.next_run_at);
   const privacyMeta = PRIVACY_LEVEL_META[privacyLevel];
 
-  const privacyHintText =
-    privacyLevel === 'open'
-      ? '影院全清模式 · Shift+P 急锁'
-      : privacyLevel === 'strict'
-        ? '全站隐身锁定中 · Shift+P 恢复'
-        : '光学雾幕防社死 · 悬停主卡或点按单卡揭幕';
-
   return (
-    <section className="coverflow-stage" aria-label="PRISM 光学剧场">
+    <section
+      className="crystal-lens coverflow-card"
+      aria-label="最近入库封面轮播"
+      onPointerMove={handleCardPointerMove}
+    >
       <div className="coverflow-halo" aria-hidden="true" />
-      <div className="coverflow-floor" aria-hidden="true" />
 
+      {/* Header Micro-Row */}
+      <div className="coverflow-head">
+        <div className="coverflow-head-left">
+          <span className="lens-title">
+            <Clapperboard size={15} />
+            最近入库
+          </span>
+          <span className="prism-badge tnum">
+            {count > 0 ? `最新 ${count} 部` : '0 部'}
+          </span>
+        </div>
+
+        <div className="coverflow-head-right">
+          <span className="coverflow-privacy-note trunc" title={privacyMeta.tip}>
+            隐私遮罩：{privacyMeta.label}
+          </span>
+          <button
+            type="button"
+            className="prism-glass-orb coverflow-icon-btn"
+            data-testid="overview-refresh-btn"
+            disabled={refreshing}
+            onClick={onRefresh}
+            aria-label="刷新概览"
+            title="刷新概览"
+          >
+            <RefreshCw size={13} className={refreshing ? 'kk-spin' : ''} />
+          </button>
+        </div>
+      </div>
+
+      {/* Main 3D Carousel or Clean Empty Onboarding */}
       {count > 0 ? (
         <div
           ref={arenaRef}
@@ -318,7 +340,9 @@ export function PrismCoverflow({
             const isFront = off === 0;
             const pal = paletteForKey(item.jav_number || item.id || item.original_name);
             const actorsText =
-              item.jav_actors?.length ? item.jav_actors.slice(0, 2).join(' / ') : item.jav_provider || '媒体库';
+              item.jav_actors?.length
+                ? item.jav_actors.slice(0, 2).join(' / ')
+                : item.jav_provider || '媒体库';
 
             const cardStyle = {
               '--i': off,
@@ -381,252 +405,173 @@ export function PrismCoverflow({
           })}
         </div>
       ) : (
-        <div className="prism-empty-stage crystal-lens" data-testid="overview-poster-wall">
-          <div className="prism-empty-emblem" aria-hidden="true">
-            <Clapperboard size={28} />
+        <div className="coverflow-empty" data-testid="overview-poster-wall">
+          <div className="coverflow-empty-emblem" aria-hidden="true">
+            <Clapperboard size={24} />
           </div>
-          <h2>欢迎进入 KuraKeep 光学剧场</h2>
-          <p>
-            媒体库目前尚无已入库影片。完成目录配置、提交离线任务，或从收件箱手动整理后，最新馆藏将以 3D 光学剧场弧形展台呈现。
-          </p>
-          <div className="prism-empty-actions">
+          <div className="coverflow-empty-copy">
+            <h2>欢迎使用 KuraKeep</h2>
+            <p>
+              媒体库暂无已入库影片。完成目录配置、新建离线下载，或从收件箱手动整理后，最新入库封面将在此展示。
+            </p>
+          </div>
+          <div className="coverflow-empty-actions">
             {!configured && onOpenSetupWizard ? (
               <button
                 type="button"
-                className="p-btn is-prism"
+                className="p-btn is-sm is-prism"
                 onClick={onOpenSetupWizard}
               >
-                <Sparkles size={15} />
+                <Sparkles size={14} />
                 首次配置引导
               </button>
             ) : !configured && hasDrive ? (
               <button
                 type="button"
-                className="p-btn is-prism"
+                className="p-btn is-sm is-prism"
                 onClick={() => onNavigate('organize', 'routes')}
               >
-                <FolderOpen size={15} />
+                <FolderOpen size={14} />
                 设置整理目录
               </button>
             ) : !configured ? (
               <button
                 type="button"
-                className="p-btn is-prism"
+                className="p-btn is-sm is-prism"
                 onClick={() => onNavigate('settings', 'storage')}
               >
-                <Cloud size={15} />
+                <Cloud size={14} />
                 连接云盘
               </button>
             ) : null}
-            <button
-              type="button"
-              className="p-btn"
-              onClick={onNewOffline}
-            >
-              <Download size={15} />
+            <button type="button" className="p-btn is-sm" onClick={onNewOffline}>
+              <Download size={14} />
               新建离线
             </button>
             <button
               type="button"
-              className="p-btn"
-              data-testid="overview-goto-manual-inbox"
+              className="p-btn is-sm"
               onClick={() => onNavigate('organize', 'inbox')}
             >
-              <Inbox size={15} />
+              <Inbox size={14} />
               手动整理
             </button>
           </div>
         </div>
       )}
 
-      {/* Floating Capsule Hero Ribbon */}
-      <div className="hero-ribbon" data-testid="overview-engine-bar" aria-label="光学剧场控制条">
-        <div className="hero-ribbon-left">
-          <div className="hero-step-group">
+      {/* Integrated Sleek Bottom Strip */}
+      <div className="coverflow-strip" aria-label="轮播控制条">
+        <div className="coverflow-strip-left">
+          <div className="coverflow-step-group">
             <button
               type="button"
-              className="prism-glass-orb hero-step-btn"
+              className="prism-glass-orb coverflow-icon-btn"
               disabled={count <= 1}
               onClick={() => stepArc(-1)}
               aria-label="上一部"
             >
-              <ChevronLeft size={16} />
+              <ChevronLeft size={15} />
             </button>
             <button
               type="button"
-              className="prism-glass-orb hero-step-btn"
+              className="prism-glass-orb coverflow-icon-btn"
               disabled={count <= 1}
               onClick={() => stepArc(1)}
               aria-label="下一部"
             >
-              <ChevronRight size={16} />
+              <ChevronRight size={15} />
             </button>
           </div>
 
-          <div className="hero-ribbon-info">
-            {focusedItem ? (
-              <>
-                <div className="hero-title-row">
-                  <strong className="hero-title trunc">{itemDisplayTitle(focusedItem)}</strong>
-                  <span className="prism-badge b-accent mono">{itemDisplayCode(focusedItem)}</span>
-                  <span className="prism-badge b-ok">
-                    {itemQualityBadge(focusedItem)}
-                    {focusedItem.file_size && focusedItem.file_size > 0
-                      ? ` · ${formatBytes(focusedItem.file_size)}`
-                      : ''}
-                  </span>
-                  {count > 1 ? (
-                    <span className="arc-dots" role="tablist" aria-label="剧场焦点切换">
-                      {arcItems.map((m, i) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={i === safeIdx}
-                          className={i === safeIdx ? 'is-on' : ''}
-                          onClick={() => {
-                            setArcIdx(i);
-                            setPeekFront(false);
-                          }}
-                          aria-label={itemDisplayTitle(m)}
-                        />
-                      ))}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="hero-sub-row trunc" title={privacyMeta.tip}>
-                  {focusedItem.jav_actors?.length
-                    ? `${focusedItem.jav_actors.slice(0, 3).join(' / ')} · `
-                    : focusedItem.jav_provider
-                      ? `${focusedItem.jav_provider} · `
-                      : ''}
-                  {running
-                    ? `${phaseLabel(status?.phase ?? '')} (${status?.processed ?? 0}/${status?.total || '—'})`
-                    : privacyHintText}
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="hero-title-row">
-                  <strong className="hero-title">
-                    {running ? phaseLabel(status?.phase ?? '') : '整理引擎就绪'}
-                  </strong>
-                  <span className={`prism-badge ${running ? 'b-prism' : configured ? 'b-ok' : 'b-warn'}`}>
-                    {running ? `${status?.processed ?? 0}/${status?.total || '—'}` : configured ? '已配置' : '待配置'}
-                  </span>
-                </div>
-                <div className="hero-sub-row trunc">
-                  {configured && (showNext || status?.last_run_at)
+          {focusedItem ? (
+            <div className="coverflow-strip-meta">
+              <span className="prism-badge b-accent mono">
+                {itemDisplayCode(focusedItem)}
+              </span>
+              <strong className="coverflow-strip-title trunc" title={itemDisplayTitle(focusedItem)}>
+                {itemDisplayTitle(focusedItem)}
+              </strong>
+              {focusedCategory ? (
+                <span
+                  className="prism-badge cat-pill"
+                  style={{
+                    background: focusedCategory.colorMeta.bg,
+                    color: focusedCategory.colorMeta.text,
+                    borderColor: focusedCategory.colorMeta.border,
+                  }}
+                >
+                  {focusedCategory.name}
+                </span>
+              ) : null}
+              {focusedItem.file_size && focusedItem.file_size > 0 ? (
+                <span className="coverflow-strip-size mono tnum">
+                  {formatBytes(focusedItem.file_size)}
+                </span>
+              ) : null}
+              {count > 1 ? (
+                <span className="arc-dots" role="tablist" aria-label="切换封面焦点">
+                  {arcItems.map((m, i) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={i === safeIdx}
+                      className={i === safeIdx ? 'is-on' : ''}
+                      onClick={() => {
+                        setArcIdx(i);
+                        setPeekFront(false);
+                      }}
+                      aria-label={itemDisplayTitle(m)}
+                    />
+                  ))}
+                </span>
+              ) : null}
+            </div>
+          ) : (
+            <div className="coverflow-strip-meta">
+              <span className="coverflow-strip-empty-note trunc">
+                {running
+                  ? `${phaseLabel(status?.phase ?? '')} (${status?.processed ?? 0}/${status?.total || '—'})`
+                  : configured && (showNext || status?.last_run_at)
                     ? showNext
-                      ? `下次自动整理 ${formatShortTime(status?.next_run_at)}`
-                      : `上次整理 ${formatShortTime(status?.last_run_at)}`
-                    : privacyHintText}
-                </div>
-              </>
-            )}
-          </div>
+                      ? `下次自动整理：${formatShortTime(status?.next_run_at)}`
+                      : `上次整理：${formatShortTime(status?.last_run_at)}`
+                    : '完成配置并整理影片后将在此轮播最新封面'}
+              </span>
+            </div>
+          )}
         </div>
 
-        <div className="hero-ribbon-actions">
+        <div className="coverflow-strip-actions">
           {focusedItem && privacyLevel === 'hover' ? (
             <button
               type="button"
-              className={`p-btn is-sm${peekFront ? ' is-ok' : ''}`}
+              className={`p-btn is-xs${peekFront ? ' is-ok' : ''}`}
               onClick={() => setPeekFront((v) => !v)}
             >
-              {peekFront ? <EyeOff size={14} /> : <Eye size={14} />}
-              {peekFront ? '合上雾幕' : '单卡揭幕'}
+              {peekFront ? <EyeOff size={13} /> : <Eye size={13} />}
+              {peekFront ? '恢复遮罩' : '查看封面'}
             </button>
           ) : null}
 
           {focusedItem ? (
             <button
               type="button"
-              className="p-btn is-sm"
+              className="p-btn is-xs"
               onClick={() => onOpenLibrary({ focusId: focusedItem.id })}
             >
-              <ScanEye size={14} />
-              光学详情
+              <ScanEye size={13} />
+              查看详情
             </button>
           ) : null}
 
-          {running ? (
-            <>
-              <button
-                type="button"
-                className="p-btn is-sm is-prism"
-                onClick={() => onNavigate('organize', 'run')}
-              >
-                查看进度
-                <ArrowRight size={14} />
-              </button>
-              <button
-                type="button"
-                className="p-btn is-sm is-danger"
-                data-testid="overview-cancel-run"
-                disabled={cancelling}
-                onClick={() => void handleCancel()}
-              >
-                <Square size={13} />
-                停止
-              </button>
-            </>
-          ) : configured ? (
-            <button
-              type="button"
-              className="p-btn is-sm is-prism"
-              data-testid="overview-live-run"
-              onClick={onConfirmRun}
-            >
-              <Zap size={14} />
-              一键整理
-            </button>
-          ) : (
-            <>
-              {onOpenSetupWizard ? (
-                <button
-                  type="button"
-                  className="p-btn is-sm is-prism"
-                  data-testid="overview-open-setup-wizard"
-                  onClick={onOpenSetupWizard}
-                >
-                  <Sparkles size={14} />
-                  首次配置引导
-                </button>
-              ) : null}
-              {hasDrive ? (
-                <button
-                  type="button"
-                  className={`p-btn is-sm${onOpenSetupWizard ? '' : ' is-prism'}`}
-                  data-testid="overview-goto-auto-organize"
-                  onClick={() => onNavigate('organize', 'routes')}
-                >
-                  <FolderOpen size={14} />
-                  设置整理目录
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className={`p-btn is-sm${onOpenSetupWizard ? '' : ' is-prism'}`}
-                  onClick={() => onNavigate('settings', 'storage')}
-                >
-                  <Cloud size={14} />
-                  连接云盘
-                </button>
-              )}
-            </>
-          )}
-
           <button
             type="button"
-            className="prism-glass-orb hero-refresh-orb"
-            data-testid="overview-refresh-btn"
-            disabled={refreshing}
-            onClick={onRefresh}
-            aria-label="刷新工作台"
-            title="刷新工作台"
+            className="overview-link-btn"
+            onClick={() => onNavigate('library')}
           >
-            <RefreshCw size={14} className={refreshing ? 'kk-spin' : ''} />
+            进入媒体库 ›
           </button>
         </div>
       </div>

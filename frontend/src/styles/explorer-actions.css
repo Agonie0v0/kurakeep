@@ -1,5 +1,5 @@
 /* ==================== explorer-actions.css ====================
-   云盘浏览增强区样式：PRISM OS v2.5 磨砂玻璃透镜、容量条、面包屑胶囊、批量栏、单行「更多」浮层与属性弹窗。 */
+   云盘浏览增强区样式：容量条、面包屑胶囊、批量栏、单行「更多」浮层与属性弹窗。 */
 
 /* ---- 左侧分组快捷目录导航 ---- */
 .panel-body.explorer-nav {
@@ -68,7 +68,7 @@
   display: flex;
 }
 
-/* ---- PRISM 面包屑胶囊 ---- */
+/* ---- 面包屑胶囊 ---- */
 .prism-crumb-pill {
   display: inline-flex;
   align-items: center;
@@ -116,7 +116,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
   max-width: 100%;
 }
 
-/* ---- 容量进度条（PRISM 发光进度槽） ---- */
+/* ---- 容量进度条 ---- */
 .explorer-space-bar {
   display: flex;
   align-items: center;
@@ -213,7 +213,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
   flex-wrap: wrap;
 }
 
-/* ---- 单行「更多 ▾」Portal 菜单（PRISM 磨砂透镜） ---- */
+/* ---- 单行「更多 ▾」Portal 菜单 ---- */
 .explorer-menu-popover {
   position: fixed;
   z-index: 220;
@@ -382,6 +382,26 @@ button.prism-crumb-pill:hover:not(:disabled) {
   font-size: 0.78125rem;
   color: #e4eeff;
   word-break: break-all;
+}
+
+@media (min-width: 1281px) {
+  [data-testid="explorer-page"] .split-exp {
+    grid-template-columns: clamp(14.5rem, 16%, 18rem) minmax(0, 1fr);
+    gap: 1rem;
+  }
+}
+
+@media (min-width: 1680px) {
+  [data-testid="explorer-page"] .split-exp {
+    grid-template-columns: clamp(16rem, 15.5%, 19.5rem) minmax(0, 1fr);
+    gap: 1.25rem;
+  }
+  .explorer-search-input {
+    width: 16rem;
+  }
+  .explorer-space-track {
+    max-width: 22rem;
+  }
 }
 
 @media (max-width: 720px) {

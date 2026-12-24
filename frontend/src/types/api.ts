@@ -110,12 +110,30 @@ export type RulesTabId = 'sandbox' | 'words' | 'learning' | 'blacklist' | 'repla
 export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
 export type SettingsTabId =
   | 'storage'
+  | 'organize'
+  | 'scraper'
+  | 'streaming'
   | 'notify'
+  | 'security'
   | 'appearance'
   | 'system'
   | 'engine'
   | 'media'
   | 'emby';
+
+export type SettingsSubSectionId =
+  | 'sources'
+  | 'translate'
+  | 'media'
+  | 'emby'
+  | 'strm'
+  | 'subtitles'
+  | 'schedule'
+  | 'article'
+  | 'routes'
+  | 'openapi'
+  | 'account'
+  | 'update';
 
 export type AutoOrganizeTabId = 'run' | 'routes' | 'schedule' | 'runs';
 export type InboxTabId = 'browse' | 'manual' | 'queue' | 'learn' | 'blacklist';

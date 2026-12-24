@@ -493,7 +493,7 @@ export function OfflinePage({
       <section className="stitch-card crystal-lens stitch-card-pad" aria-label="新建离线任务">
         <div className="stitch-card-head">
           <h2 className="stitch-card-title">新建离线任务</h2>
-          <Button size="sm" variant="ghost" onClick={() => onNavigate('organize', 'article')}><Workflow />整理中心 · Article</Button>
+          <Button size="sm" variant="ghost" onClick={() => onNavigate('settings', 'organize?sub=article')}><Workflow />Article 联动设置</Button>
         </div>
         <OfflineComposer
           targets={targets}

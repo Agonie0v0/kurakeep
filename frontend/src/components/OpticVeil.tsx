@@ -7,17 +7,17 @@ export interface OpticVeilProps {
   className?: string;
   /** 极小缩略图隐藏文字胶囊，只保留透色磨砂 */
   mini?: boolean;
-  /** 单卡手动揭幕覆盖（如首页主卡点按「单卡揭幕」） */
+  /** 单卡临时显示封面开关（如首页主卡点按「查看封面」） */
   peek?: boolean;
-  /** 是否允许自身作为悬停揭幕容器（3D 弧形侧卡传 false） */
+  /** 是否允许自身作为悬停查看容器（3D 弧形侧卡传 false） */
   allowHoverReveal?: boolean;
 }
 
 /**
- * 透色不透图的 PRISM 光学雾幕包装器：
- * - hover（默认）：饱满色彩折射雾化，悬停单卡或 peek 时清晰揭幕
- * - strict：完全隐身锁死，悬停不透出
- * - open：影院全清无罩
+ * 三级隐私遮罩包装器：
+ * - hover（默认）：封面柔化模糊，悬停单卡或 peek 时清晰查看
+ * - strict：始终遮罩，悬停不会显示原图
+ * - open：关闭遮罩，直接显示原图
  */
 export function OpticVeil({
   children,
@@ -47,12 +47,12 @@ export function OpticVeil({
             {privacyLevel === 'strict' ? (
               <>
                 <Lock size={12} />
-                隐身锁定
+                已遮罩
               </>
             ) : (
               <>
                 <Eye size={12} />
-                悬停揭幕
+                悬停查看
               </>
             )}
           </span>

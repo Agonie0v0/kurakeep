@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, FolderOpen, QrCode, TestTube2, Workflow } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Badge, Button, InlineRow, Segmented } from '../../components/ui';
+import { Button, InlineRow, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
-import { DEFAULT_CATEGORIES, cloneCategories, getCategoryColorMeta } from '../../lib/categories';
+import { DEFAULT_CATEGORIES, cloneCategories } from '../../lib/categories';
 import type {
   BackendType,
   CategoryConfig,
@@ -15,7 +15,6 @@ import { P115QRLoginModal } from './P115QRLoginModal';
 import {
   Block,
   CLEAR_SECRET_SENTINEL,
-  Divider,
   Field,
   ResultNote,
   SecretStatusExtra,
@@ -96,7 +95,7 @@ export interface StorageSectionProps {
   onCookies115Change: (val: string) => void;
   onP115QRSuccess?: (switchedBackend: boolean) => Promise<void> | void;
   onPickDir?: PickDirHandler;
-  onArticle: () => void;
+  onArticle?: () => void;
   onOpenRoutes?: () => void;
 }
 
@@ -109,8 +108,6 @@ export function StorageSection({
   onCd2TokenChange,
   onCookies115Change,
   onP115QRSuccess,
-  onArticle,
-  onOpenRoutes,
 }: StorageSectionProps) {
   const toast = useToast();
   const [testingStorage, setTestingStorage] = useState(false);
@@ -310,14 +307,6 @@ export function StorageSection({
         ) : null}
       </Block>
 
-      <Divider />
-
-      <CategoryRoutesSummary
-        config={config}
-        onOpenRoutes={onOpenRoutes ?? onArticle}
-        onArticle={onArticle}
-      />
-
       <P115QRLoginModal
         open={qrModalOpen}
         currentBackend={baselineBackend ?? config.backend}
@@ -332,87 +321,14 @@ export function StorageSection({
   );
 }
 
-function CategoryRoutesSummary({
-  config,
-  onOpenRoutes,
-  onArticle,
-}: {
-  config: PublicAppConfig;
-  onOpenRoutes: () => void;
-  onArticle: () => void;
-}) {
-  const categories = resolveFallbackCategories(config);
-  const enabledCount = categories.filter((c) => c.enabled).length;
-
-  return (
-    <Block
-      title="分类路由"
-      hint="收件箱与分类存放目录统一在「整理中心 → 分类路由」配置与编辑。"
-      actions={
-        <InlineRow gap="2">
-          <Button size="sm" onClick={onArticle}>
-            <Workflow size={14} aria-hidden="true" />
-            Article 联动
-          </Button>
-          <Button size="sm" variant="primary" onClick={onOpenRoutes}>
-            前往分类路由
-            <ChevronRight size={14} aria-hidden="true" />
-          </Button>
-        </InlineRow>
-      }
-    >
-      <div className="kv u-gap-2" data-testid="settings-routes-summary">
-        <InlineRow justify="between" gap="2" wrap>
-          <span className="t-meta">
-            共用收件箱：<code className="mono">{config.mixed_inbox || '未配置'}</code>
-          </span>
-          <span className="t-meta">
-            已启用分类：<strong className="u-ink tnum">{enabledCount}</strong> / {categories.length}
-          </span>
-        </InlineRow>
-        <div className="cat-list">
-          {categories.map((cat) => {
-            const colorMeta = getCategoryColorMeta(cat.color);
-            return (
-              <div
-                key={cat.id}
-                className="cat-row"
-                data-disabled={!cat.enabled ? 'true' : undefined}
-              >
-                <div className="cat-row-main">
-                  <span
-                    className="cat-color-dot"
-                    style={{ backgroundColor: colorMeta.dot }}
-                    aria-hidden="true"
-                  />
-                  <div className="cat-row-copy">
-                    <div className="cat-row-title">
-                      <span className="cat-row-name">{cat.name}</span>
-                      <Badge variant={cat.enabled ? 'ok' : 'neutral'}>
-                        {cat.enabled ? '已启用' : '已停用'}
-                      </Badge>
-                    </div>
-                    <span className="t-meta mono u-break-word">
-                      存放目录：{cat.library_dir || '未选存放目录'}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    </Block>
-  );
-}
-
 export function OrganizingFolders({
   config,
   onChange,
   onPickDir,
   onArticle,
-}: Pick<StorageSectionProps, 'config' | 'onChange' | 'onArticle'> & {
+}: Pick<StorageSectionProps, 'config' | 'onChange'> & {
   onPickDir: PickDirHandler;
+  onArticle: () => void;
 }) {
   const categories = resolveFallbackCategories(config);
   return (
@@ -458,8 +374,8 @@ export function OrganizingFolders({
 
       <button type="button" className="article-link" onClick={onArticle}>
         <Workflow size={19} aria-hidden="true" />
-        <strong>Article 联动（整理中心）</strong>
-        <span>{config.article?.inbox || '前往整理中心设置专用收件箱与分类映射'}</span>
+        <strong>Article 联动</strong>
+        <span>{config.article?.inbox || '前往「整理与自动化 → Article 联动」设置专用收件箱与分类映射'}</span>
         <ChevronRight size={16} aria-hidden="true" />
       </button>
 

@@ -1,5 +1,5 @@
 /* ==================== article.css ====================
-   PRISM OS v2.5 — Article 联动工作台（Crystal Lens + 透明磨砂映射行） */
+   Article 联动设置样式（收件箱配置、板块映射与试分） */
 
 .article-page {
   --art-gap: clamp(0.75rem, 1.25vw, 1.125rem);
@@ -41,16 +41,32 @@
   box-shadow: var(--prism-shadow);
 }
 
-.article-head.is-embedded {
+.article-head.is-embedded,
+.settings-embedded-host .article-head {
   position: static;
-  padding: 0.625rem 1rem;
-  border-radius: 18px;
+  padding: 0.625rem 0.9375rem;
+  border-radius: 16px;
+}
+
+.article-head-copy {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
 }
 
 .article-head h1 {
   margin: 0;
   font: 730 clamp(1.25rem, 2vw, 1.65rem)/1.2 var(--sans);
   letter-spacing: -0.025em;
+}
+
+.article-embedded-title,
+.settings-embedded-host .article-head h1 {
+  margin: 0;
+  font: 700 1rem/1.3 var(--sans);
+  letter-spacing: -0.015em;
+  color: var(--ink);
 }
 
 .article-heading {
@@ -362,6 +378,25 @@
 
 .article-library .cat-row[data-disabled="true"] {
   opacity: 0.65;
+}
+
+@container (min-width: 60rem) {
+  .article-library .cat-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.625rem;
+  }
+}
+
+@container (min-width: 76rem) {
+  .article-workspace {
+    grid-template-columns: minmax(0, 1.8fr) clamp(21rem, 29%, 28rem);
+  }
+}
+
+@container (min-width: 96rem) {
+  .article-library .cat-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @container (max-width: 35rem) {

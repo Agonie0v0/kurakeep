@@ -76,12 +76,12 @@ export interface CoverArtProps {
   top?: ReactNode;
   alt?: string;
   className?: string;
-  /** 缩略图隐藏雾幕胶囊文案，仅保留透色磨砂 */
+  /** 缩略图隐藏隐私遮罩胶囊文案，仅保留模糊效果 */
   miniVeil?: boolean;
 }
 
 /**
- * 封面：有真实图片时通过 <OpticVeil> 光学雾幕包装展示（hover 透色悬停揭幕 / strict 锁定 / open 全清），
+ * 封面：有真实图片时通过 <OpticVeil> 隐私遮罩包装展示（hover 悬停查看 / strict 锁定 / open 显示原图），
  * 加载失败或无图时回退到渐变占位（.art-n）。
  */
 export function CoverArt({

@@ -705,7 +705,7 @@ export function StrmSection({
         {strm.clean_orphans ? (
           <Callout tone="warn" title="已开启自动清理失效孤儿 .strm">
             <span className="t-meta">
-              建议先在「补齐与洗版 → STRM 同步」执行一次试运行预览，确认输出目录与映射规则无误后再启用定时清理。
+              建议先在「STRM 同步」页面执行一次试运行预览，确认输出目录与映射规则无误后再启用定时清理。
             </span>
           </Callout>
         ) : null}

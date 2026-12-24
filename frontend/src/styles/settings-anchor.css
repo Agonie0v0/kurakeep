@@ -1,23 +1,22 @@
-/* ==================== settings-anchor.css：锚点双栏系统设置与日志终端精修 ====================
-   全部配色、间距与圆角引用 tokens.css / themes.css 中的 OKLCH 语义令牌，
-   适配全部 10 套主题预设（含 7 套液态玻璃预设与 3 套纯色预设）。
-   遵循设计红线：内容区实底、无左侧装饰竖条、无渐变文字裁切、最小字号 >= 0.75rem (12px)。 */
+/* ==================== settings-anchor.css：双栏系统设置中心与日志终端样式 ====================
+   全部配色、间距与圆角引用 tokens.css / themes.css 中的语义令牌，
+   适配全部 10 套主题预设（含 7 套磨砂玻璃预设与 3 套纯色预设）。 */
 
-/* ==================== 1. 系统设置：左侧 200px 粘性锚点导航 + 右侧双栏堆叠 ==================== */
+/* ==================== 1. 系统设置：左侧 212px 粘性分类栏 + 右侧自适应双栏 ==================== */
 .settings-anchor-page {
   width: 100%;
   min-width: 0;
   display: grid;
-  gap: 1.25rem;
+  gap: 1.125rem;
 }
 
 .settings-anchor-page.is-dirty {
-  padding-bottom: 4.75rem;
+  padding-bottom: 5rem;
 }
 
 .settings-layout {
   display: grid;
-  grid-template-columns: 12.5rem minmax(0, 1fr);
+  grid-template-columns: 212px minmax(0, 1fr);
   gap: 1.25rem;
   align-items: start;
   min-width: 0;
@@ -25,15 +24,17 @@
 
 .settings-anchor-nav {
   position: sticky;
-  top: calc(var(--top-h, 3.5rem) + 1.25rem);
+  top: calc(var(--prism-top-h, var(--top-h, 3.5rem)) + 1.125rem);
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-  padding: 0.625rem;
-  border-radius: var(--r-panel);
-  background: var(--content-bg);
-  border: 1px solid var(--content-border);
-  box-shadow: var(--content-shadow);
+  padding: 0.5625rem;
+  border-radius: 1.25rem;
+  background: var(--prism-lens, var(--content-bg));
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid var(--prism-hairline, var(--content-border));
+  box-shadow: var(--prism-shadow, var(--content-shadow));
   min-width: 0;
 }
 
@@ -44,7 +45,7 @@
   gap: 0.5rem;
   width: 100%;
   padding: 0.5625rem 0.75rem;
-  border-radius: var(--r-ctl);
+  border-radius: 0.75rem;
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-2);
@@ -59,16 +60,39 @@
     border-color 140ms var(--ease);
 }
 
+.settings-anchor-btn-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.settings-anchor-icon {
+  flex-shrink: 0;
+  opacity: 0.82;
+}
+
+.settings-anchor-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .settings-anchor-btn:hover {
-  background: var(--surface-2);
+  background: var(--prism-lens-soft, var(--surface-2));
   color: var(--ink);
 }
 
+.settings-anchor-btn[aria-current="page"],
 .settings-anchor-btn[aria-current="true"] {
   background: var(--accent-soft);
   color: var(--accent);
   border-color: var(--accent-line);
   font-weight: 650;
+}
+
+.settings-anchor-btn[aria-current="page"] .settings-anchor-icon,
+.settings-anchor-btn[aria-current="true"] .settings-anchor-icon {
+  opacity: 1;
 }
 
 .settings-anchor-dot {
@@ -79,15 +103,35 @@
   flex-shrink: 0;
 }
 
+.settings-anchor-dot.is-danger {
+  background: var(--danger);
+}
+
 .settings-main-stack {
   min-width: 0;
   display: grid;
-  gap: 1.5rem;
+  gap: 1.125rem;
   align-content: start;
 }
 
+.settings-sub-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  min-width: 0;
+}
+
+.settings-embedded-host {
+  min-width: 0;
+}
+
+.settings-embedded-host > * > .page-head,
+.settings-embedded-host > * > .section-tabs {
+  display: none;
+}
+
 .settings-section-anchor {
-  scroll-margin-top: calc(var(--top-h, 3.5rem) + 1.25rem);
+  scroll-margin-top: calc(var(--prism-top-h, var(--top-h, 3.5rem)) + 1.25rem);
   display: grid;
   gap: 0.875rem;
   min-width: 0;
@@ -113,30 +157,20 @@
 .settings-layout .settings-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-  align-items: stretch;
+  gap: 1.125rem;
+  align-items: start;
 }
 
 .settings-layout .settings-col {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 1.125rem;
   min-width: 0;
-  height: 100%;
 }
 
 .settings-layout .panel {
   display: flex;
   flex-direction: column;
-  height: 100%;
-}
-
-.settings-layout .settings-col > .panel {
-  height: auto;
-}
-
-.settings-layout .settings-col > .panel:last-child {
-  flex: 1 1 auto;
 }
 
 .settings-layout .panel > .panel-body {
@@ -184,13 +218,34 @@
   border-top: 1px solid var(--line-soft);
 }
 
+/* 设置中心悬浮保存条：桌面端底距 18px，移动端避让底部导航栏 */
+.settings-anchor-page .kk-dirty-bar {
+  bottom: 18px;
+  left: calc(50% + var(--prism-side-w, 224px) / 2);
+  max-width: calc(100vw - var(--prism-side-w, 224px) - 2rem);
+}
+
+.prism-shell.is-collapsed .settings-anchor-page .kk-dirty-bar {
+  left: calc(50% + var(--prism-side-collapsed-w, 68px) / 2);
+  max-width: calc(100vw - var(--prism-side-collapsed-w, 68px) - 2rem);
+}
+
+@media (max-width: 1023px) {
+  .settings-anchor-page .kk-dirty-bar,
+  .prism-shell.is-collapsed .settings-anchor-page .kk-dirty-bar {
+    left: 50%;
+    bottom: calc(72px + env(safe-area-inset-bottom));
+    max-width: calc(100vw - 1.5rem);
+  }
+}
+
 @media (max-width: 640px) {
   .settings-layout .field-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
 
-@media (max-width: 1139px) {
+@media (max-width: 1119px) {
   .settings-layout .settings-grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -204,7 +259,7 @@
 
   .settings-anchor-nav {
     position: sticky;
-    top: calc(var(--top-h, 3.5rem) + 0.5rem);
+    top: calc(var(--prism-top-h, var(--top-h, 3.5rem)) + 0.5rem);
     z-index: 12;
     flex-direction: row;
     align-items: center;
@@ -212,6 +267,7 @@
     scrollbar-width: none;
     gap: 0.375rem;
     padding: 0.4375rem 0.5rem;
+    border-radius: 999px;
   }
 
   .settings-anchor-nav::-webkit-scrollbar {
@@ -226,11 +282,11 @@
   }
 
   .settings-section-anchor {
-    scroll-margin-top: calc(var(--top-h, 3.5rem) + 4.25rem);
+    scroll-margin-top: calc(var(--prism-top-h, var(--top-h, 3.5rem)) + 4.25rem);
   }
 }
 
-/* ==================== 2. 外观与主题全宽卡（10 预设 PRISM OS 迷你桌面缩略卡 + 活态控制条） ==================== */
+/* ==================== 2. 外观与主题全宽卡（10 预设缩略卡 + 控制条） ==================== */
 .appearance-studio {
   display: grid;
   gap: 1rem;
@@ -302,7 +358,7 @@
   box-shadow: 0 0 0 3px var(--accent-soft), 0 10px 24px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
-/* PRISM OS Mini Desktop Preview Swatch */
+/* Mini Desktop Preview Swatch */
 .th-mini-win {
   position: relative;
   height: 4.125rem;
@@ -427,8 +483,10 @@
   gap: 0.5rem;
 }
 
-.prism-appearance-cell .prism-seg-glass {
+.prism-appearance-cell .prism-seg-glass,
+.prism-privacy-left .prism-seg-glass {
   width: fit-content;
+  max-width: 100%;
 }
 
 .appearance-control-bar {
@@ -536,7 +594,7 @@
   }
 }
 
-/* ==================== 3. 日志与批次（PRISM 深色磨砂终端 + 批次审计表） ==================== */
+/* ==================== 3. 日志与批次（深色磨砂终端 + 批次审计表） ==================== */
 .logs-terminal-shell {
   margin: 0 1rem 1rem;
   border-radius: 0.9375rem;
@@ -950,7 +1008,7 @@
   }
 }
 
-/* ==================== 5. PRISM OS v2.5 空间面板、分段胶囊、代码控制台、洗版卡片与轨道登录页 ==================== */
+/* ==================== 5. 磨砂空间面板、分段胶囊、代码控制台、洗版卡片与登录页 ==================== */
 
 /* Panel 结合 .crystal-lens 时保持内部 panel-head / panel-body 边距不叠加 */
 .panel.crystal-lens {
@@ -974,7 +1032,7 @@
   border: 1px solid var(--prism-hairline);
 }
 
-/* SectionTabs & Segmented 升级为 PRISM 磨砂分段胶囊 */
+/* SectionTabs & Segmented 磨砂分段胶囊 */
 .section-tabs.prism-seg-glass {
   display: inline-flex;
   align-items: center;
@@ -1077,7 +1135,7 @@
   color: #ffffff;
 }
 
-/* PRISM 深色磨砂代码/路径面板 & 剥离词高亮 */
+/* 深色磨砂代码/路径面板 & 剥离词高亮 */
 .prism-code-panel {
   padding: 0.75rem 0.875rem;
   border-radius: 0.875rem;
@@ -1105,14 +1163,14 @@
   font-family: var(--mono);
 }
 
-/* PRISM 发光进度条包装 */
+/* 渐变进度条包装 */
 .prism-progress .progress-fill,
 .prism-progress [role="progressbar"] > * {
   background: linear-gradient(90deg, var(--dyn-b), var(--dyn-c), var(--dyn-a)) !important;
   box-shadow: 0 0 12px color-mix(in srgb, var(--dyn-b) 48%, transparent);
 }
 
-/* 洗版对比卡片 & 缩略图雾幕容器 */
+/* 洗版对比卡片 & 缩略图容器 */
 .prism-wash-old {
   border-radius: 0.9375rem;
   padding: 0.75rem 0.875rem;
@@ -1148,13 +1206,13 @@
   display: block;
 }
 
-/* ==================== 6. Iconic PRISM Orbital Login Page ==================== */
+/* ==================== 6. Login Page ==================== */
 .login-page.prism-login-page {
   position: relative;
   min-height: 100dvh;
   display: grid;
   place-items: center;
-  padding: 1.5rem 1rem;
+  padding: 1.25rem 1rem;
   overflow: hidden;
   background: transparent;
 }
@@ -1220,11 +1278,11 @@
   position: relative;
   z-index: 2;
   display: block;
-  width: min(25.5rem, 100%);
+  width: min(25rem, 100%);
   min-height: auto;
   height: auto;
-  padding: 2.125rem 1.875rem 1.75rem;
-  border-radius: 1.625rem;
+  padding: 1.875rem 1.75rem 1.5rem;
+  border-radius: 1.5rem;
   background: var(--prism-lens);
   backdrop-filter: blur(30px) saturate(195%);
   -webkit-backdrop-filter: blur(30px) saturate(195%);
@@ -1238,7 +1296,7 @@
   flex-direction: column;
   align-items: center;
   text-align: center;
-  margin-bottom: 1.625rem;
+  margin-bottom: 1.375rem;
 }
 
 .prism-login-gem {

@@ -1081,7 +1081,7 @@ export function MediaDetailDrawer({
                 } as CSSProperties
               }
             >
-              {/* 宽屏头图 + PRISM 柔和氛围光晕 + 海报 + 核心操作 */}
+              {/* 宽屏头图 + 柔和氛围背景 + 海报 + 核心操作 */}
               <div className="emby-hero-backdrop">
                 <div className="prism-drawer-halo" aria-hidden="true" />
                 <ArtCoverSources

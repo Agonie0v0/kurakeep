@@ -99,6 +99,10 @@
   padding-bottom: 4.75rem;
 }
 
+.settings-embedded-host .scraper-center-page.is-dirty {
+  padding-bottom: 5rem;
+}
+
 .scraper-providers-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -6,10 +6,27 @@
 .stitch-sandbox-split,
 .stitch-lab-split {
   display: grid;
-  grid-template-columns: minmax(18rem, 2fr) minmax(0, 3fr);
+  grid-template-columns: minmax(20rem, 2fr) minmax(0, 3fr);
   gap: var(--sp-4);
   align-items: start;
   min-width: 0;
+}
+
+@media (min-width: 1500px) {
+  .stitch-lab-split {
+    grid-template-columns: minmax(24rem, 38%) minmax(0, 1fr);
+    gap: var(--sp-5);
+  }
+
+  .stitch-sandbox-split {
+    grid-template-columns: minmax(24rem, 36%) minmax(0, 1fr);
+    gap: var(--sp-5);
+  }
+
+  .stitch-lab-split .lab-detail-grid {
+    grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr);
+    gap: var(--sp-5);
+  }
 }
 
 .stitch-sandbox-panel,
@@ -185,7 +202,7 @@
 }
 
 /* ============================================================================
-   PRISM OS v2.5 · ScraperCenter Orbital Constellation, Watermark Preview & Lab
+   Scraper Center Source Status Graph, Watermark Preview & Search Lab
    ============================================================================ */
 
 .scraper-center-page .kk-tabs {
@@ -237,7 +254,7 @@
   box-shadow: var(--prism-shadow);
 }
 
-/* ---- Interactive Orbital Multi-Source Constellation SVG Panel ---- */
+/* ---- Interactive Multi-Source Status & Speed Test Panel ---- */
 .prism-constellation-card {
   display: grid;
   gap: 0.875rem;
@@ -262,7 +279,7 @@
 
 .prism-constellation-grid {
   display: grid;
-  grid-template-columns: minmax(260px, 1.15fr) minmax(0, 1fr);
+  grid-template-columns: minmax(280px, 420px) minmax(0, 1fr);
   gap: 1rem;
   align-items: stretch;
 }
@@ -412,7 +429,7 @@
   background: var(--muted);
 }
 
-/* ---- PRISM Live Watermark Preview ---- */
+/* ---- Live Watermark Preview ---- */
 .prism-wm-preview-card {
   padding: 1rem 1.125rem;
 }
@@ -521,7 +538,7 @@
   border-radius: 6px;
 }
 
-/* ---- ScraperLabPage OpticVeil Covers & Candidate Rows ---- */
+/* ---- ScraperLabPage Covers & Candidate Rows ---- */
 .prism-scraper-cover {
   position: relative;
   border-radius: 12px;

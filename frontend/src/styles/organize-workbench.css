@@ -1,6 +1,5 @@
 /* ==================== organize-workbench.css ====================
-   PRISM OS v2.5 — 整理中心工作台样式层
-   5-Stage Luminous Optical Pipeline Rail · Crystal Lens Panels · PRISM Pill Tabs */
+   自动整理工作台样式：五步整理流程条、毛玻璃卡片面板与分段标签栏 */
 
 .ow-page {
   width: 100%;
@@ -15,18 +14,15 @@
 
 .ow-page .article-page.is-embedded .article-head.is-embedded {
   position: static;
-  justify-content: flex-end;
-  padding: 0 0 var(--sp-2);
-  background: transparent;
-  box-shadow: none;
-  border-bottom: 1px solid var(--prism-hairline);
+  justify-content: space-between;
+  padding: 0.5rem 0.875rem;
 }
 
 :root[data-density="compact"] .ow-page {
   gap: 0.6875rem;
 }
 
-/* ---- PRISM Segmented Pill Tabs Bridge (for SectionTabs) ---- */
+/* ---- 分段胶囊标签栏（SectionTabs） ---- */
 .ow-tabs-wrap {
   display: flex;
   align-items: center;
@@ -126,7 +122,7 @@
   color: var(--warn);
 }
 
-/* ---- Signature 5-Stage Luminous Optical Pipeline Rail ---- */
+/* ---- 五步整理流程进度条 ---- */
 .ow-optical-shell {
   padding: 0.9375rem 1.125rem;
 }
@@ -837,15 +833,39 @@
   align-content: start;
 }
 
-/* Keep floating dirty bar cleanly above the PRISM magnetic dock */
+/* 悬浮未保存提示栏（桌面端贴底 18px，移动端位于底栏上方 72px） */
 .ow-page .kk-dirty-bar {
-  bottom: 78px;
+  bottom: 18px;
   border-radius: 999px;
   background: var(--prism-dock-bg);
   backdrop-filter: blur(28px) saturate(200%);
   -webkit-backdrop-filter: blur(28px) saturate(200%);
   border: 1px solid var(--prism-border);
   box-shadow: var(--prism-dock-shadow);
+}
+
+/* ---- 宽屏比例优化（2K@125% / 2K@100%） ---- */
+@media (min-width: 1680px) {
+  .ow-optical-rail {
+    gap: 0.6875rem;
+  }
+
+  .ow-e-node {
+    padding: 0.875rem 1rem;
+  }
+
+  .ow-e-beam {
+    width: clamp(26px, 2.2vw, 44px);
+  }
+
+  .ow-monitor-grid {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  .ow-log-list {
+    max-height: 26rem;
+  }
 }
 
 /* ---- 响应式断点 ---- */
@@ -864,6 +884,12 @@
 
   .ow-monitor-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1023px) {
+  .ow-page .kk-dirty-bar {
+    bottom: 72px;
   }
 }
 
@@ -887,7 +913,6 @@
   }
 
   .ow-page .kk-dirty-bar {
-    bottom: 68px;
     border-radius: 20px;
   }
 }

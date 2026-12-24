@@ -18,7 +18,7 @@ export interface PrismBackdropProps {
 }
 
 /**
- * PRISM OS 实时 WebGL 丝绸焦散光场（自动平滑过渡主题与当前聚焦海报色域；
+ * 实时 WebGL 动态背景（自动平滑过渡主题与当前聚焦海报色调；
  * 在无 WebGL / ambientGlow 关闭 / prefers-reduced-motion 时优雅降级为静态 CSS 光晕）。
  */
 export function PrismBackdrop({

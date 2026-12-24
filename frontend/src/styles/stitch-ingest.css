@@ -1,6 +1,5 @@
 /* ==================== stitch-ingest.css ====================
-   PRISM OS v2.5 — 离线下载工作台、3-Column 手动整理收件箱、待确认审核工作台与洗版中心
-   Translucent Crystal Lenses · OpticVeil Cover Thumbs · Floating Pill Dock · Iridescent Progress */
+   离线下载工作台、三栏手动整理收件箱、待确认审核工作台与洗版中心样式 */
 
 /* ---- 通用容器与 Crystal Lens 卡片 ---- */
 .stitch-view {
@@ -153,17 +152,17 @@
   flex: 1 1 auto;
 }
 
-/* ==================== PRISM 3-Column Manual Browse Workspace ==================== */
+/* ==================== 三栏手动整理工作台 ==================== */
 .prism-inbox-grid {
   display: grid;
-  grid-template-columns: 224px minmax(0, 1.25fr) minmax(320px, 0.95fr);
+  grid-template-columns: clamp(216px, 16%, 272px) minmax(0, 1.3fr) minmax(340px, 0.95fr);
   gap: 0.875rem;
   align-items: start;
   min-width: 0;
 }
 
 .prism-inbox-grid.is-two-col {
-  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.95fr);
+  grid-template-columns: minmax(0, 1.25fr) minmax(350px, 0.95fr);
 }
 
 .prism-inbox-grid > * {
@@ -254,9 +253,9 @@
   box-shadow: inset 3px 0 0 var(--dyn-b);
 }
 
-/* Floating PRISM Pill Selection Bar (sits cleanly above Magnetic Dock) */
+/* 悬浮批量操作栏（桌面端贴底 18px，移动端位于底栏上方 72px） */
 .selection-bar.prism-selection-bar {
-  bottom: 78px;
+  bottom: 18px;
   border-radius: 999px;
   padding: 0.5rem 0.625rem 0.5rem 1.125rem;
   background: var(--prism-dock-bg);
@@ -373,7 +372,7 @@
   padding-inline-start: var(--sp-1);
 }
 
-/* PRISM Offline Glass Task Rows */
+/* 离线任务行 */
 .prism-offline-toolbar-filters {
   display: flex;
   align-items: center;
@@ -562,7 +561,7 @@
 
 .stitch-split-review {
   display: grid;
-  grid-template-columns: minmax(290px, 38%) minmax(0, 62%);
+  grid-template-columns: minmax(300px, 36%) minmax(0, 64%);
   gap: 0.875rem;
   align-items: start;
 }
@@ -716,7 +715,7 @@
 .stitch-review-detail.is-sticky {
   position: sticky;
   top: 4.5rem;
-  max-height: calc(100dvh - 10rem);
+  max-height: calc(100dvh - 5.75rem);
   display: flex;
   flex-direction: column;
 }
@@ -1096,6 +1095,36 @@
   font-size: 0.75rem;
 }
 
+/* ---- 宽屏比例优化（2K@125% / 2K@100%） ---- */
+@media (min-width: 1680px) {
+  .prism-inbox-grid {
+    grid-template-columns: clamp(240px, 15.5%, 296px) minmax(0, 1.38fr) minmax(420px, 1fr);
+    gap: 1rem;
+  }
+  .prism-inbox-grid.is-two-col {
+    grid-template-columns: minmax(0, 1.35fr) minmax(420px, 1fr);
+    gap: 1rem;
+  }
+  .stitch-split-review {
+    grid-template-columns: minmax(360px, 34%) minmax(0, 66%);
+    gap: 1rem;
+  }
+  .prism-offline-row {
+    grid-template-columns: minmax(0, 1.8fr) auto minmax(13rem, 0.85fr) auto;
+    gap: 0.875rem 1.25rem;
+    padding: 0.9375rem 1.25rem;
+  }
+  .gov-replace-grid {
+    gap: 1.125rem;
+  }
+}
+
+@media (min-width: 2100px) {
+  .stitch-split-review {
+    grid-template-columns: minmax(400px, 32%) minmax(0, 68%);
+  }
+}
+
 /* ---- 响应式降级 ---- */
 @media (max-width: 1200px) {
   .prism-inbox-grid,
@@ -1114,6 +1143,12 @@
   .stitch-review-detail.is-sticky {
     position: static;
     max-height: none;
+  }
+}
+
+@media (max-width: 1023px) {
+  .selection-bar.prism-selection-bar {
+    bottom: 72px;
   }
 }
 
@@ -1160,7 +1195,7 @@
     width: 5.5rem;
   }
   .selection-bar.prism-selection-bar {
-    bottom: 68px;
+    bottom: 72px;
     border-radius: 20px;
     padding: 0.5625rem 0.75rem;
   }

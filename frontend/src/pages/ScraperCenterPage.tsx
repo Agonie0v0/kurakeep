@@ -3,9 +3,9 @@ import {
   Activity,
   CheckCircle2,
   Radar,
-  RefreshCw,
   RotateCcw,
   Save,
+  Settings2,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -13,12 +13,9 @@ import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
-  Callout,
-  ConfirmDialog,
   InlineRow,
   PageHeader,
   Panel,
-  SectionTabs,
   Skeleton,
   Stack,
 } from '../components/ui';
@@ -426,7 +423,7 @@ function ScraperConstellationPanel({
           setResultsByProvider((prev) => ({ ...prev, [node.id]: hit }));
           if (hit.ok) {
             toast.success(
-              `${node.label} 星轨探测命中 (${hit.latency_ms}ms)`,
+              `${node.label} 测速正常 (${hit.latency_ms}ms)`,
               hit.title || hit.message || undefined,
             );
           } else {
@@ -449,7 +446,7 @@ function ScraperConstellationPanel({
             candidates: 0,
           },
         }));
-        toast.error(`${node.label} 星轨测速失败`, msg);
+        toast.error(`${node.label} 测速失败`, msg);
       } finally {
         setTestingId(null);
       }
@@ -481,12 +478,12 @@ function ScraperConstellationPanel({
       const passed = res.passed ?? (res.results ?? []).filter((r) => r.ok).length;
       const tested = res.tested ?? (res.results ?? []).length;
       if (res.ok || passed > 0) {
-        toast.success(`全源星轨巡检完成：${passed}/${tested} 通过`, res.message || undefined);
+        toast.success(`全部数据源测速完成：${passed}/${tested} 通过`, res.message || undefined);
       } else {
-        toast.warning('全源星轨巡检未通过', res.message);
+        toast.warning('数据源测速未通过', res.message);
       }
     } catch (err) {
-      toast.error('全源星轨巡检失败', err instanceof Error ? err.message : undefined);
+      toast.error('数据源测速失败', err instanceof Error ? err.message : undefined);
     } finally {
       setSweeping(false);
     }
@@ -495,13 +492,13 @@ function ScraperConstellationPanel({
   return (
     <section
       className={`crystal-lens prism-constellation-card${compact ? ' is-compact' : ''}`}
-      aria-label="多源融合星轨态势"
+      aria-label="数据源状态与测速"
       data-testid="scraper-constellation-panel"
     >
       <div className="prism-constellation-head">
         <div className="prism-constellation-title">
           <Sparkles size={16} className="u-accent" aria-hidden="true" />
-          <strong>PRISM 多源融合星轨</strong>
+          <strong>数据源状态与测速</strong>
           <Badge variant={config.scraper.enabled ? 'ok' : 'warn'}>
             {config.scraper.enabled
               ? `${activeCount} / ${nodes.length} 源在线`
@@ -518,19 +515,19 @@ function ScraperConstellationPanel({
             data-testid="constellation-sweep-btn"
           >
             <Radar size={13} aria-hidden="true" />
-            全源星轨测速
+            全部测速
           </Button>
         </InlineRow>
       </div>
 
       <div className="prism-constellation-grid">
-        {/* 左侧：实时轨道星座 SVG */}
+        {/* 左侧：实时数据源连接图 SVG */}
         <div className={`prism-orbit-box${sweeping ? ' is-sweeping' : ''}`}>
           <svg
             viewBox="0 0 360 216"
             className="prism-orbit-svg"
             role="img"
-            aria-label={`刮削数据源轨道图，已启用 ${activeCount} 个源`}
+            aria-label={`刮削数据源连接图，已启用 ${activeCount} 个源`}
           >
             <defs>
               <radialGradient id="prism-core-grad">
@@ -544,7 +541,7 @@ function ScraperConstellationPanel({
               </linearGradient>
             </defs>
 
-            {/* 双层星轨椭圆 */}
+            {/* 双层连接环 */}
             <ellipse
               cx="180"
               cy="108"
@@ -617,7 +614,7 @@ function ScraperConstellationPanel({
               );
             })}
 
-            {/* 中央 PRISM 融合核心 */}
+            {/* 中央多源聚合核心 */}
             <circle cx="180" cy="108" r="22" fill="url(#prism-core-grad)" opacity="0.18" />
             <circle cx="180" cy="108" r="11" fill="url(#prism-core-grad)" />
             <text
@@ -629,7 +626,7 @@ function ScraperConstellationPanel({
               fontWeight="700"
               fontFamily="var(--mono)"
             >
-              FUSION CORE
+              多源聚合
             </text>
 
             {/* 可点击的真实数据源节点 */}
@@ -699,7 +696,7 @@ function ScraperConstellationPanel({
           </svg>
         </div>
 
-        {/* 右侧：选中星轨节点遥测卡片 + 节点快捷胶囊 */}
+        {/* 右侧：选中数据源节点状态卡片 + 节点快捷胶囊 */}
         <div className="prism-constellation-telemetry">
           {selectedNode ? (
             <div className="prism-telemetry-box">
@@ -760,7 +757,7 @@ function ScraperConstellationPanel({
                 </div>
               ) : (
                 <div className="t-meta">
-                  点击轨道星点或右侧「单源测速」即可实时探测节点连通性与响应耗时。
+                  点击左侧节点或右侧「单源测速」即可实时测试连通性与响应耗时。
                 </div>
               )}
             </div>
@@ -841,7 +838,7 @@ function WatermarkLivePreview({ artwork }: { artwork: ArtworkConfig }) {
           <div className="prism-wm-poster-bg" aria-hidden="true" />
           <div className="prism-wm-poster-caption">
             <span className="mono">SONE-204</span>
-            <small>PRISM 4K HDR</small>
+            <small>4K HDR</small>
           </div>
           {artwork.watermark_enabled ? (
             <div className={`prism-wm-overlay ${posClass} is-style-${style}`}>
@@ -872,7 +869,6 @@ function WatermarkLivePreview({ artwork }: { artwork: ArtworkConfig }) {
 
 export function ScraperCenterPage({
   activeTab,
-  onTabChange,
   versionInfo,
   onNavigate,
   onRefreshAll,
@@ -888,7 +884,6 @@ export function ScraperCenterPage({
   const [secrets, setSecrets] = useState<ScraperSecrets>(EMPTY_SCRAPER_SECRETS);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [confirmRefreshOpen, setConfirmRefreshOpen] = useState(false);
   const [snapshotRevision, setSnapshotRevision] = useState(0);
 
   const applyConfigSnapshot = useCallback((rawCfg: PublicAppConfig) => {
@@ -942,7 +937,7 @@ export function ScraperCenterPage({
       applyConfigSnapshot(await api.updateConfig(patch));
       notifyConfigUpdated('scraper-center');
       await Promise.allSettled([onRefreshAll(), refreshDiagnosticsCache()]);
-      toast.success('刮削中心配置已保存');
+      toast.success('刮削配置已保存');
     } catch (err) {
       toast.error(
         '保存刮削配置失败',
@@ -976,13 +971,8 @@ export function ScraperCenterPage({
     });
   }, [loadConfig]);
 
-  const showDirtyBar = isDirty && activeTab !== 'search';
-
-  const enabledProvidersCount = config
-    ? Object.values(config.scraper?.providers ?? {}).filter((p) => p.enabled).length
-    : 0;
-  const translatorEnabled = Boolean(config?.translator?.enabled);
-  const openApiEnabled = Boolean(config?.openapi?.enabled);
+  const isSearchWorkspace = activeTab === 'search';
+  const showDirtyBar = isDirty && !isSearchWorkspace;
 
   const renderPlaceholder = () => {
     if (loadingConfig) {
@@ -1011,85 +1001,41 @@ export function ScraperCenterPage({
     );
   };
 
+  if (isSearchWorkspace) {
+    return (
+      <div
+        className="stack scraper-center-page prism-view-glide"
+        data-testid="scraper-center-page"
+      >
+        <PageHeader
+          title="番号查询"
+          actions={
+            <InlineRow gap="2" wrap>
+              {config && !config.scraper.enabled ? (
+                <Badge variant="warn">多源刮削已停用</Badge>
+              ) : null}
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => onNavigate('settings', 'scraper')}
+                data-testid="scraper-goto-settings-btn"
+              >
+                <Settings2 size={14} aria-hidden="true" />
+                刮削与水印设置
+              </Button>
+            </InlineRow>
+          }
+        />
+        <ScraperSearchLab onNavigate={onNavigate} />
+      </div>
+    );
+  }
+
   return (
     <div
       className={`stack scraper-center-page prism-view-glide${showDirtyBar ? ' is-dirty' : ''}`}
       data-testid="scraper-center-page"
     >
-      <PageHeader
-        title="刮削中心"
-        actions={
-          <InlineRow gap="2" wrap>
-            {config && !config.scraper.enabled ? (
-              <Badge variant="warn">多源刮削已停用</Badge>
-            ) : null}
-            <Button
-              size="sm"
-              variant="ghost"
-              loading={loadingConfig}
-              onClick={() => {
-                if (isDirty) setConfirmRefreshOpen(true);
-                else void loadConfig();
-              }}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-              刷新
-            </Button>
-          </InlineRow>
-        }
-      />
-
-      <SectionTabs<ScraperTabId>
-        id="scraper"
-        label="刮削中心分区"
-        active={activeTab}
-        onChange={onTabChange}
-        tabs={[
-          { id: 'sources', label: '数据源与优先级', badge: enabledProvidersCount },
-          { id: 'search', label: '番号直搜' },
-          { id: 'translate', label: '翻译与映射', dot: translatorEnabled, dotTone: 'ok' },
-          { id: 'media', label: '输出与水印' },
-          { id: 'openapi', label: '对外 API', dot: openApiEnabled, dotTone: 'ok' },
-        ]}
-      />
-
-      {activeTab === 'search' ? (
-        <Stack gap="3">
-          {isDirty ? (
-            <Callout
-              tone="warn"
-              title="刮削中心存在未保存配置"
-              actions={
-                <InlineRow gap="2">
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    disabled={saving}
-                    onClick={handleDiscard}
-                  >
-                    撤销更改
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    loading={saving}
-                    onClick={() => void handleSave()}
-                  >
-                    保存配置
-                  </Button>
-                </InlineRow>
-              }
-            >
-              测试将使用已保存配置（可直接点击保存使当前修改生效）。
-            </Callout>
-          ) : null}
-          {config ? (
-            <ScraperConstellationPanel config={config} secrets={secrets} compact />
-          ) : null}
-          <ScraperSearchLab embedded onNavigate={onNavigate} />
-        </Stack>
-      ) : null}
-
       {activeTab === 'sources' ? (
         config ? (
           <Stack gap="4">
@@ -1226,8 +1172,8 @@ export function ScraperCenterPage({
       ) : null}
 
       {showDirtyBar ? (
-        <div className="kk-dirty-bar" role="region" aria-label="刮削中心未保存更改">
-          <span className="kk-dirty-bar-text">刮削中心有未保存更改</span>
+        <div className="kk-dirty-bar" role="region" aria-label="刮削配置未保存更改">
+          <span className="kk-dirty-bar-text">刮削配置有未保存更改</span>
           <div className="kk-dirty-bar-actions">
             <Button
               size="sm"
@@ -1251,19 +1197,6 @@ export function ScraperCenterPage({
           </div>
         </div>
       ) : null}
-
-      <ConfirmDialog
-        open={confirmRefreshOpen}
-        title="放弃未保存的更改并刷新？"
-        tone="warning"
-        confirmLabel="放弃并刷新"
-        description="刷新配置将从服务端重新读取并覆盖当前未保存的草稿。"
-        onCancel={() => setConfirmRefreshOpen(false)}
-        onConfirm={() => {
-          setConfirmRefreshOpen(false);
-          void loadConfig();
-        }}
-      />
     </div>
   );
 }

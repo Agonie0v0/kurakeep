@@ -220,7 +220,7 @@ function collectionTypeBadge(collectionType?: string): string {
   }
 }
 
-/** 精致的 Emby 封面帧：有封面时展示高清图片并由 PRISM 三级 OpticVeil 保护，无封面时展示柔和渐变 + 轻量图标。 */
+/** 精致的 Emby 封面帧：有封面时展示高清图片并应用隐私遮罩保护，无封面时展示柔和渐变 + 轻量图标。 */
 function EmbyMediaCover({
   sources,
   alt,
@@ -311,7 +311,7 @@ function EmbyMediaCover({
   );
 }
 
-/** 桌面端带平滑左右翻页箭头的横向滚动轨道。 */
+/** 桌面端带平滑左右翻页箭头的横向滚动列表。 */
 function HorizontalShelf({
   label,
   testId,

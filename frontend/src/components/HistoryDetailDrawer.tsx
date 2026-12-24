@@ -241,7 +241,7 @@ export function ArtCoverSources({
   );
 }
 
-/** 演员圆形头像（修复浏览器同步缓存竞态，并支持 PRISM 三级光学雾幕） */
+/** 演员圆形头像（修复浏览器同步缓存竞态，并支持三级隐私遮罩） */
 export function ActorPortrait({
   name,
   imageUrl,
@@ -302,7 +302,7 @@ export function ActorPortrait({
   );
 }
 
-/** 媒体库海报 / 剧照全息卡片（PRISM OS v2.5 · 3D 倾角 + 镜面高光 + 氛围光晕） */
+/** 媒体库海报 / 剧照卡片（3D 倾角 + 镜面高光 + 氛围阴影） */
 export function MediaTile({
   variant,
   selected = false,
@@ -924,7 +924,7 @@ export function HistoryDetailContent({
         } as CSSProperties
       }
     >
-      {/* 全宽 16:9 模糊渐变头图 + PRISM 柔和氛围光晕 */}
+      {/* 全宽 16:9 模糊渐变头图 + 柔和氛围背景 */}
       <div className="emby-hero-backdrop">
         <div className="prism-drawer-halo" aria-hidden="true" />
         {isHistory ? (

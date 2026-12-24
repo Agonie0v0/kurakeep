@@ -19,7 +19,7 @@
 
 .sub-search-inputs {
   display: grid;
-  grid-template-columns: minmax(14rem, 1.15fr) minmax(12rem, 1fr) auto;
+  grid-template-columns: minmax(14rem, 1.15fr) minmax(14rem, 1.35fr) auto;
   gap: var(--sp-2);
   align-items: end;
 }
@@ -116,8 +116,8 @@
 
 .sub-matched-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
-  gap: 0.625rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: 0.75rem;
 }
 
 .sub-media-card {
@@ -206,7 +206,6 @@
 
 .sub-result-name-cell {
   min-width: 16rem;
-  max-width: 28rem;
 }
 
 .sub-result-filename {
@@ -473,7 +472,7 @@
 
 .sub-provider-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19.5rem), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
   gap: 0.875rem;
 }
 
@@ -719,7 +718,7 @@
 }
 
 /* ============================================================================
-   PRISM OS v2.5 · Subtitles Center Glass & Segmented Polish
+   Subtitles Center Glass & Segmented Polish
    ============================================================================ */
 .sub-page .kk-tabs {
   border-bottom: 0;

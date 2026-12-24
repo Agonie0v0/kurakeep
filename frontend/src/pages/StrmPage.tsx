@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RefreshCw, RotateCcw, Save } from 'lucide-react';
+import { RotateCcw, Save, Settings2 } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
-  Callout,
-  ConfirmDialog,
   InlineRow,
   PageHeader,
   Panel,
-  SectionTabs,
   Skeleton,
 } from '../components/ui';
 import { api } from '../lib/api';
@@ -60,7 +57,6 @@ function serializeStrmState(cfg: PublicAppConfig): string {
 
 export function StrmPage({
   activeTab,
-  onTabChange,
   status,
   liveStrmProgress,
   onCancelRun,
@@ -75,7 +71,6 @@ export function StrmPage({
   const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(null);
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [confirmRefreshOpen, setConfirmRefreshOpen] = useState(false);
 
   const applyConfigSnapshot = useCallback((rawCfg: PublicAppConfig) => {
     const normalized = normalizeStrmAppConfig(rawCfg);
@@ -174,97 +169,17 @@ export function StrmPage({
     });
   }, [loadConfig]);
 
-  const showDirtyBar = isDirty;
+  const isEmbeddedConfig = activeTab === 'config';
+  const showDirtyBar = isDirty && isEmbeddedConfig;
   const strmEnabled = Boolean(config?.strm?.enabled);
 
-  return (
-    <div
-      className={`stack prism-view-glide${showDirtyBar ? ' is-dirty' : ''}`}
-      data-testid="strm-page"
-    >
-      <PageHeader
-        title="STRM 与直链"
-        actions={
-          <InlineRow gap="2" wrap>
-            {config ? (
-              <Badge variant={strmEnabled ? 'ok' : 'neutral'}>
-                {strmEnabled ? 'STRM 已启用' : 'STRM 未启用'}
-              </Badge>
-            ) : null}
-            {activeTab === 'config' ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                loading={loadingConfig}
-                disabled={saving}
-                onClick={() => {
-                  if (isDirty) setConfirmRefreshOpen(true);
-                  else void loadConfig();
-                }}
-              >
-                <RefreshCw size={14} aria-hidden="true" />
-                刷新配置
-              </Button>
-            ) : null}
-          </InlineRow>
-        }
-      />
-
-      <SectionTabs<StrmTabId>
-        id="strm"
-        label="STRM 与直链标签"
-        className="prism-seg-glass"
-        active={activeTab}
-        onChange={onTabChange}
-        tabs={[
-          { id: 'sync', label: '同步与状态' },
-          { id: 'config', label: '生成与 302 配置', dot: isDirty, dotTone: 'warn' },
-        ]}
-      />
-
-      {activeTab === 'sync' ? (
-        <>
-          {isDirty ? (
-            <Callout
-              tone="warn"
-              title="STRM 配置有未保存更改"
-              data-testid="strm-sync-dirty-callout"
-              actions={
-                <InlineRow gap="2">
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    disabled={saving}
-                    onClick={() => onTabChange('config')}
-                  >
-                    查看配置
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    loading={saving}
-                    onClick={() => void handleSave()}
-                  >
-                    保存配置
-                  </Button>
-                </InlineRow>
-              }
-            >
-              当前同步任务将按服务端已保存的旧配置执行，建议先保存更改后再触发同步。
-            </Callout>
-          ) : null}
-          <StrmSyncTab
-            config={config}
-            onNavigate={onNavigate}
-            status={status}
-            liveProgress={liveStrmProgress}
-            onCancelRun={onCancelRun}
-          />
-        </>
-      ) : null}
-
-      {activeTab === 'config' ? (
-        config ? (
+  if (isEmbeddedConfig) {
+    return (
+      <div
+        className={`stack prism-view-glide${showDirtyBar ? ' is-dirty' : ''}`}
+        data-testid="strm-page"
+      >
+        {config ? (
           <Panel className="crystal-lens">
             <StrmSection
               config={config}
@@ -287,61 +202,71 @@ export function StrmPage({
               </Button>
             </div>
           </Panel>
-        )
-      ) : null}
+        )}
 
-      {showDirtyBar ? (
-        <div className="kk-dirty-bar" role="region" aria-label="STRM 配置未保存更改">
-          <span className="kk-dirty-bar-text">
-            {activeTab === 'sync'
-              ? 'STRM 与 302 配置有未保存更改（当前同步将使用旧配置）'
-              : 'STRM 与 302 配置有未保存更改'}
-          </span>
-          <div className="kk-dirty-bar-actions">
-            {activeTab !== 'config' ? (
+        {showDirtyBar ? (
+          <div className="kk-dirty-bar" role="region" aria-label="STRM 配置未保存更改">
+            <span className="kk-dirty-bar-text">STRM 与 302 配置有未保存更改</span>
+            <div className="kk-dirty-bar-actions">
               <Button
                 size="sm"
-                variant="ghost"
+                variant="secondary"
                 disabled={saving}
-                onClick={() => onTabChange('config')}
+                onClick={handleDiscard}
               >
-                查看配置
+                <RotateCcw size={14} aria-hidden="true" />
+                撤销更改
               </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={saving}
+                data-testid="strm-config-save"
+                onClick={() => void handleSave()}
+              >
+                <Save size={14} aria-hidden="true" />
+                保存配置
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="stack prism-view-glide"
+      data-testid="strm-page"
+    >
+      <PageHeader
+        title="STRM 同步"
+        actions={
+          <InlineRow gap="2" wrap>
+            {config ? (
+              <Badge variant={strmEnabled ? 'ok' : 'neutral'}>
+                {strmEnabled ? 'STRM 已启用' : 'STRM 未启用'}
+              </Badge>
             ) : null}
             <Button
               size="sm"
               variant="secondary"
-              disabled={saving}
-              onClick={handleDiscard}
+              onClick={() => onNavigate('settings', 'streaming&sub=strm')}
+              data-testid="strm-goto-settings-btn"
             >
-              <RotateCcw size={14} aria-hidden="true" />
-              撤销更改
+              <Settings2 size={14} aria-hidden="true" />
+              STRM 与 302 设置
             </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={saving}
-              data-testid="strm-config-save"
-              onClick={() => void handleSave()}
-            >
-              <Save size={14} aria-hidden="true" />
-              保存配置
-            </Button>
-          </div>
-        </div>
-      ) : null}
+          </InlineRow>
+        }
+      />
 
-      <ConfirmDialog
-        open={confirmRefreshOpen}
-        title="放弃未保存的更改并刷新？"
-        tone="warning"
-        confirmLabel="放弃并刷新"
-        description="刷新配置将从服务端重新读取并覆盖当前未保存的 STRM 草稿。"
-        onCancel={() => setConfirmRefreshOpen(false)}
-        onConfirm={() => {
-          setConfirmRefreshOpen(false);
-          void loadConfig();
-        }}
+      <StrmSyncTab
+        config={config}
+        onNavigate={onNavigate}
+        status={status}
+        liveProgress={liveStrmProgress}
+        onCancelRun={onCancelRun}
       />
     </div>
   );

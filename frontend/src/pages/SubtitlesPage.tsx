@@ -42,7 +42,6 @@ import {
   Callout,
   Chip,
   Cluster,
-  ConfirmDialog,
   EmptyState,
   FilterBar,
   InlineRow,
@@ -394,7 +393,7 @@ export function SubtitlesPage({
     void loadProviders();
   }, [loadProviders]);
 
-  // ---- Tab 4: 字幕设置生命周期 ----
+  // ---- 字幕设置生命周期 ----
   const [configShell, setConfigShell] = useState<PublicAppConfig | null>(null);
   const [baselineSubtitleConfig, setBaselineSubtitleConfig] =
     useState<SubtitleConfig | null>(null);
@@ -402,7 +401,6 @@ export function SubtitlesPage({
   const [githubTokenInput, setGithubTokenInput] = useState('');
   const [loadingSubtitleConfig, setLoadingSubtitleConfig] = useState(true);
   const [savingSubtitleConfig, setSavingSubtitleConfig] = useState(false);
-  const [confirmRefreshConfigOpen, setConfirmRefreshConfigOpen] = useState(false);
 
   const applySubtitleConfigSnapshot = useCallback((rawCfg: PublicAppConfig) => {
     const normalizedSub = normalizeSubtitleConfig(rawCfg.subtitle);
@@ -888,14 +886,15 @@ export function SubtitlesPage({
     [missingCategory, missingPage, missingPageSize, missingQuery],
   );
 
-  // 初始预加载一次缺字幕总数（便于 Tab badge 显示），且切换筛选/页码时刷新
+  // 初始预加载一次缺字幕总数（便于 Tab badge 显示），嵌入设置模式时不重复拉取媒体列表
   loadMissingItemsRef.current = () => loadMissingItems();
 
   useEffect(() => {
+    if (activeTab === 'settings') return;
     const controller = new AbortController();
     void loadMissingItems(controller.signal);
     return () => controller.abort();
-  }, [loadMissingItems]);
+  }, [activeTab, loadMissingItems]);
 
   // ---- 一键补全全部缺失字幕弹窗状态 ----
   const [backfillModalOpen, setBackfillModalOpen] = useState(false);
@@ -1283,9 +1282,78 @@ export function SubtitlesPage({
       }`
     : undefined;
 
+  const isEmbeddedSettings = activeTab === 'settings';
+
+  if (isEmbeddedSettings) {
+    return (
+      <div
+        className={`sub-page prism-view-glide${isSubtitleDirty ? ' is-dirty' : ''}`}
+        data-testid="subtitles-page"
+      >
+        <Stack gap="4" data-testid="subtitles-panel-settings">
+          {subtitleSectionConfig ? (
+            <Panel className="crystal-lens">
+              <MediaSubtitleSection
+                config={subtitleSectionConfig}
+                githubTokenInput={githubTokenInput}
+                onChange={(next) =>
+                  setSubtitleDraft(normalizeSubtitleConfig(next.subtitle))
+                }
+                onGithubTokenChange={setGithubTokenInput}
+                onNavigate={onNavigate}
+                hideCenterLink
+              />
+            </Panel>
+          ) : loadingSubtitleConfig ? (
+            <Panel>
+              <Skeleton size="title" width="sm" />
+              <Skeleton size="tall" />
+            </Panel>
+          ) : (
+            <Panel>
+              <div className="opt-row">
+                <span className="t-meta">字幕设置尚未加载</span>
+                <Button size="sm" onClick={() => void loadSubtitleConfig()}>
+                  重新加载
+                </Button>
+              </div>
+            </Panel>
+          )}
+        </Stack>
+
+        {isSubtitleDirty ? (
+          <div className="kk-dirty-bar" role="region" aria-label="字幕设置未保存更改">
+            <span className="kk-dirty-bar-text">字幕设置有未保存更改</span>
+            <div className="kk-dirty-bar-actions">
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={savingSubtitleConfig}
+                onClick={handleDiscardSubtitleConfig}
+              >
+                <RotateCcw size={14} aria-hidden="true" />
+                撤销更改
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={savingSubtitleConfig}
+                data-testid="subtitles-settings-save"
+                onClick={() => void handleSaveSubtitleConfig()}
+              >
+                <Save size={14} aria-hidden="true" />
+                保存字幕设置
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div
-      className={`sub-page prism-view-glide${isSubtitleDirty ? ' is-dirty' : ''}`}
+      className="sub-page prism-view-glide"
       data-testid="subtitles-page"
     >
       <PageHeader
@@ -1305,30 +1373,15 @@ export function SubtitlesPage({
                 </Badge>
               </>
             ) : null}
-            {activeTab === 'settings' ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                loading={loadingSubtitleConfig}
-                disabled={savingSubtitleConfig}
-                onClick={() => {
-                  if (isSubtitleDirty) setConfirmRefreshConfigOpen(true);
-                  else void loadSubtitleConfig();
-                }}
-              >
-                <RefreshCw size={14} aria-hidden="true" />
-                刷新配置
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => onTabChange('settings')}
-              >
-                <Settings2 size={14} aria-hidden="true" />
-                字幕设置
-              </Button>
-            )}
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('settings', 'streaming&sub=subtitles')}
+              data-testid="subtitles-goto-settings-btn"
+            >
+              <Settings2 size={14} aria-hidden="true" />
+              字幕设置
+            </Button>
             <Button
               size="sm"
               variant="primary"
@@ -1410,12 +1463,6 @@ export function SubtitlesPage({
             dot: Boolean(providersInfo && !providersInfo.online_enabled),
             dotTone: 'warn',
           },
-          {
-            id: 'settings',
-            label: '字幕设置',
-            dot: isSubtitleDirty,
-            dotTone: 'warn',
-          },
         ]}
       />
 
@@ -1431,14 +1478,14 @@ export function SubtitlesPage({
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => onTabChange('settings')}
+                  onClick={() => onNavigate('settings', 'streaming&sub=subtitles')}
                 >
                   <Settings2 size={13} aria-hidden="true" />
                   前往开启在线字幕
                 </Button>
               }
             >
-              请先在「字幕设置」页签中启用在线字幕搜索，并按需配置数据源与凭据。
+              请先在「系统设置 → Emby、STRM 与字幕」中启用在线字幕搜索，并按需配置数据源与凭据。
             </Callout>
           ) : null}
 
@@ -2519,7 +2566,7 @@ export function SubtitlesPage({
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => onTabChange('settings')}
+                  onClick={() => onNavigate('settings', 'streaming&sub=subtitles')}
                 >
                   <Settings2 size={13} aria-hidden="true" />
                   前往配置字幕源与密钥
@@ -2637,12 +2684,12 @@ export function SubtitlesPage({
               <EmptyState
                 icon={<Globe size={22} />}
                 title="暂无已注册字幕数据源"
-                description="请检查后端配置或前往「字幕设置」添加内置/自定义字幕源。"
+                description="请检查后端配置或前往「系统设置 → Emby、STRM 与字幕」添加内置/自定义字幕源。"
                 actions={
                   <Button
                     size="sm"
                     variant="primary"
-                    onClick={() => onTabChange('settings')}
+                    onClick={() => onNavigate('settings', 'streaming&sub=subtitles')}
                   >
                     前往配置字幕源
                   </Button>
@@ -2700,7 +2747,7 @@ export function SubtitlesPage({
                           <Button
                             size="sm"
                             variant="secondary"
-                            onClick={() => onTabChange('settings')}
+                            onClick={() => onNavigate('settings', 'streaming&sub=subtitles')}
                           >
                             <Settings2 size={13} aria-hidden="true" />
                             去启用 / 配置密钥
@@ -2713,40 +2760,6 @@ export function SubtitlesPage({
               </div>
             )}
           </Panel>
-        </Stack>
-      ) : null}
-
-      {/* ==================== Tab 4: 字幕设置 ==================== */}
-      {activeTab === 'settings' ? (
-        <Stack gap="4" data-testid="subtitles-panel-settings">
-          {subtitleSectionConfig ? (
-            <Panel className="crystal-lens">
-              <MediaSubtitleSection
-                config={subtitleSectionConfig}
-                githubTokenInput={githubTokenInput}
-                onChange={(next) =>
-                  setSubtitleDraft(normalizeSubtitleConfig(next.subtitle))
-                }
-                onGithubTokenChange={setGithubTokenInput}
-                onNavigate={onNavigate}
-                hideCenterLink
-              />
-            </Panel>
-          ) : loadingSubtitleConfig ? (
-            <Panel>
-              <Skeleton size="title" width="sm" />
-              <Skeleton size="tall" />
-            </Panel>
-          ) : (
-            <Panel>
-              <div className="opt-row">
-                <span className="t-meta">字幕设置尚未加载</span>
-                <Button size="sm" onClick={() => void loadSubtitleConfig()}>
-                  重新加载
-                </Button>
-              </div>
-            </Panel>
-          )}
         </Stack>
       ) : null}
 
@@ -2823,11 +2836,11 @@ export function SubtitlesPage({
                     variant="primary"
                     onClick={() => {
                       setTranslateMenu(null);
-                      onNavigate('scraper', 'translate');
+                      onNavigate('settings', 'scraper&sub=translate');
                     }}
                   >
                     <Languages size={13} aria-hidden="true" />
-                    前往刮削中心 → 翻译与映射
+                    前往系统设置 → 翻译与映射
                   </Button>
                 </div>
               )}
@@ -3043,7 +3056,7 @@ export function SubtitlesPage({
                   className="text-button"
                   onClick={() => {
                     setBackfillModalOpen(false);
-                    onTabChange('settings');
+                    onNavigate('settings', 'streaming&sub=subtitles');
                   }}
                 >
                   前往开启 →
@@ -3070,16 +3083,16 @@ export function SubtitlesPage({
 
                 {providersInfo && !providersInfo.translator_enabled ? (
                   <div className="sub-bf-inline-hint">
-                    <span>需先在刮削中心启用翻译器</span>
+                    <span>需先在系统设置中启用翻译器</span>
                     <button
                       type="button"
                       className="text-button"
                       onClick={() => {
                         setBackfillModalOpen(false);
-                        onNavigate('scraper', 'translate');
+                        onNavigate('settings', 'scraper&sub=translate');
                       }}
                     >
-                      前往刮削中心启用 →
+                      前往翻译设置 →
                     </button>
                   </div>
                 ) : null}
@@ -3265,56 +3278,6 @@ export function SubtitlesPage({
           </Stack>
         ) : null}
       </Modal>
-
-      {isSubtitleDirty ? (
-        <div className="kk-dirty-bar" role="region" aria-label="字幕设置未保存更改">
-          <span className="kk-dirty-bar-text">字幕设置有未保存更改</span>
-          <div className="kk-dirty-bar-actions">
-            {activeTab !== 'settings' ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={savingSubtitleConfig}
-                onClick={() => onTabChange('settings')}
-              >
-                查看设置
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={savingSubtitleConfig}
-              onClick={handleDiscardSubtitleConfig}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              撤销更改
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={savingSubtitleConfig}
-              data-testid="subtitles-settings-save"
-              onClick={() => void handleSaveSubtitleConfig()}
-            >
-              <Save size={14} aria-hidden="true" />
-              保存字幕设置
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      <ConfirmDialog
-        open={confirmRefreshConfigOpen}
-        title="放弃未保存的更改并刷新？"
-        tone="warning"
-        confirmLabel="放弃并刷新"
-        description="刷新配置将从服务端重新读取并覆盖当前未保存的字幕设置草稿。"
-        onCancel={() => setConfirmRefreshConfigOpen(false)}
-        onConfirm={() => {
-          setConfirmRefreshConfigOpen(false);
-          void loadSubtitleConfig();
-        }}
-      />
     </div>
   );
 }

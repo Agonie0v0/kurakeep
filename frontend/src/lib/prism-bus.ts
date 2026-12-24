@@ -36,19 +36,19 @@ export const PRIVACY_LEVEL_META: Record<
   { label: string; short: string; tip: string }
 > = {
   hover: {
-    label: '光学雾幕',
-    short: '悬停揭幕',
-    tip: '光学雾幕（默认）：透色不透图防社死，主卡/单卡悬停或点按揭幕（Shift+P 急锁）',
+    label: '悬停查看',
+    short: '悬停查看',
+    tip: '隐私遮罩（默认）：封面保持模糊，鼠标悬停或点击即可查看（Shift+P 快速锁罩）',
   },
   strict: {
-    label: '完全隐身',
-    short: '隐身锁定',
-    tip: '完全隐身：全站封面锁死磨砂，悬停也不透出（Shift+P 恢复）',
+    label: '始终遮罩',
+    short: '始终遮罩',
+    tip: '始终遮罩：全站封面保持模糊，悬停不会显示原图（Shift+P 恢复）',
   },
   open: {
-    label: '影院全清',
-    short: '全清展示',
-    tip: '影院全清：私密环境高清无罩展示（Shift+P 急锁）',
+    label: '关闭遮罩',
+    short: '原图显示',
+    tip: '关闭遮罩：直接显示全部清晰封面（Shift+P 快速锁罩）',
   },
 };
 

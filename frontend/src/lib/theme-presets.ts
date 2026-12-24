@@ -40,8 +40,8 @@ export interface ThemePresetMeta {
 export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   {
     id: 'liquid-glass',
-    name: '珍珠棱镜',
-    subtitle: '默认 · 浅色流光',
+    name: '默认浅色',
+    subtitle: '浅色玻璃 · 蓝调',
     scheme: 'light',
     preview: {
       bg: '#f6f7fc',
@@ -57,8 +57,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   },
   {
     id: 'liquid-aurora',
-    name: '极光薄荷',
-    subtitle: '液态玻璃 · 青绿',
+    name: '薄荷浅绿',
+    subtitle: '浅色玻璃 · 青绿',
     scheme: 'light',
     preview: {
       bg: '#dcf3ee',
@@ -74,8 +74,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   },
   {
     id: 'liquid-dusk',
-    name: '暮光蜜桃',
-    subtitle: '液态玻璃 · 暖粉',
+    name: '暖霞浅粉',
+    subtitle: '浅色玻璃 · 暖橙',
     scheme: 'light',
     preview: {
       bg: '#fbe6dc',
@@ -91,8 +91,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   },
   {
     id: 'sakura-mist',
-    name: '樱雪浅雾',
-    subtitle: '液态玻璃 · 樱粉',
+    name: '浅樱柔白',
+    subtitle: '浅色玻璃 · 樱粉',
     scheme: 'light',
     preview: {
       bg: '#fbe9f0',
@@ -108,8 +108,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   },
   {
     id: 'pure-light',
-    name: '纯净晨雾',
-    subtitle: '清爽浅蓝 · 低干扰',
+    name: '纯净浅蓝',
+    subtitle: '浅色纯底 · 清爽',
     scheme: 'light',
     preview: {
       bg: '#eef3fb',
@@ -124,8 +124,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   },
   {
     id: 'warm-parchment',
-    name: '暖砂纸韵',
-    subtitle: '暖调纸韵 · 琥珀',
+    name: '暖白纸感',
+    subtitle: '浅色纯底 · 护眼',
     scheme: 'light',
     preview: {
       bg: '#f1e8d8',
@@ -140,8 +140,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   },
   {
     id: 'liquid-dark',
-    name: '曜石极光',
-    subtitle: '暗色 · 深空棱镜',
+    name: '默认深色',
+    subtitle: '深色玻璃 · 蓝调',
     scheme: 'dark',
     preview: {
       bg: '#060912',
@@ -157,8 +157,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   },
   {
     id: 'midnight-emerald',
-    name: '深夜翠影',
-    subtitle: '深色玻璃 · 翠影',
+    name: '深海青绿',
+    subtitle: '深色玻璃 · 青绿',
     scheme: 'dark',
     preview: {
       bg: '#0b181b',
@@ -174,7 +174,7 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   },
   {
     id: 'velvet-crimson',
-    name: '绯夜丝绒',
+    name: '暗夜绯红',
     subtitle: '深色玻璃 · 绯红',
     scheme: 'dark',
     preview: {
@@ -191,8 +191,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   },
   {
     id: 'obsidian-amber',
-    name: '黑曜琥珀',
-    subtitle: '沉稳纯色 · 琥珀金',
+    name: '炭黑暖金',
+    subtitle: '深色纯底 · 暖金',
     scheme: 'dark',
     preview: {
       bg: '#14120f',

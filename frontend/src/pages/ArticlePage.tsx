@@ -153,7 +153,13 @@ export default function ArticlePage({
   return (
     <div className={`article-page${embedded ? ' is-embedded' : ''}`} data-testid="article-page">
       <header className={`article-head${embedded ? ' is-embedded' : ''}`}>
-        {!embedded ? <h1>Article 联动</h1> : null}
+        {embedded ? (
+          <div className="article-head-copy">
+            <h2 className="article-embedded-title">Article 联动</h2>
+          </div>
+        ) : (
+          <h1>Article 联动</h1>
+        )}
         <div className="article-actions">
           {dirty ? (
             <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(editable(config))}>
@@ -192,8 +198,8 @@ export default function ArticlePage({
             <h2><FolderOutput />分类存放目录汇总</h2>
             <div className="u-flex u-items-center u-gap-2 u-wrap">
               <span className="t-meta">{libraries.length} 个分类已指定目录 · 与分类路由共用</span>
-              <Button size="sm" onClick={() => onNavigate('organize', 'routes')}>
-                前往分类路由编辑
+              <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>
+                前往目录与分类设置
               </Button>
             </div>
           </div>
@@ -237,7 +243,7 @@ export default function ArticlePage({
       </fieldset>
       <div className="article-plan">
         <span><Clock3 />{plan}</span>
-        <button onClick={() => onNavigate('organize', 'schedule')}>定时计划<ArrowUpRight /></button>
+        <button onClick={() => onNavigate('settings', 'organize')}>定时与自动化设置<ArrowUpRight /></button>
         <button onClick={() => onNavigate('review')}>待确认<ArrowUpRight /></button>
       </div>
       <DirPickerDialog open={Boolean(picker)} title={picker ? '选择' + picker.label : '选择目录'}

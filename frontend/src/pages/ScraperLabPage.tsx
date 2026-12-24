@@ -41,7 +41,7 @@ function toFailure(err: unknown): SearchFailure {
   return { disabled, message };
 }
 
-/** 优先走 /api/scraper/image（或 TPDB）代理，加载失败回退渐变占位，并由 PRISM 三级 OpticVeil 保护 */
+/** 优先走 /api/scraper/image（或 TPDB）代理，加载失败回退渐变占位，并应用隐私遮罩保护 */
 function CoverImage({
   provider,
   id,
@@ -417,12 +417,12 @@ export function ScraperSearchLab({
                   type="button"
                   className="btn btn-sm"
                   onClick={() => {
-                    if (onNavigate) onNavigate('scraper', 'sources');
-                    else window.location.hash = '#/scraper?tab=sources';
+                    if (onNavigate) onNavigate('settings', 'scraper&sub=sources');
+                    else window.location.hash = '#/settings?tab=scraper&sub=sources';
                   }}
                 >
                   <Settings2 size={13} aria-hidden="true" />
-                  前往多源配置
+                  前往数据源配置
                 </button>
               ) : (
                 <button

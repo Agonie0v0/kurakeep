@@ -1764,7 +1764,7 @@ export function SetupWizardModal({
                           </span>
                         </div>
                         <p className="sw-launch-desc">
-                          每 30 分钟自动巡检收件箱并整理入库，适合配置已确认、希望全自动运行的场景。
+                          每 30 分钟自动检查收件箱并整理入库，适合配置已确认、希望全自动运行的场景。
                         </p>
                       </button>
 
@@ -1787,7 +1787,7 @@ export function SetupWizardModal({
                           </span>
                         </div>
                         <p className="sw-launch-desc">
-                          暂不开启定时巡检，先在工作台手工点击「预览整理」确认命名与分流规则无误后再切正式模式。
+                          暂不开启定时检查，先在工作台手工点击「预览整理」确认命名与分流规则无误后再切正式模式。
                         </p>
                       </button>
                     </div>
@@ -1806,7 +1806,7 @@ export function SetupWizardModal({
                             variant="secondary"
                             onClick={() => {
                               onClose();
-                              onNavigate('settings', 'system');
+                              onNavigate('settings', 'security');
                             }}
                           >
                             <AlertTriangle size={13} aria-hidden="true" />
@@ -1816,7 +1816,7 @@ export function SetupWizardModal({
                       }
                     >
                       <span className="t-meta">
-                        为了保障云盘与媒体库安全，建议完成配置后尽快前往「系统设置 → 系统与安全」修改默认密码。
+                        为了保障云盘与媒体库安全，建议完成配置后尽快前往「系统设置 → 对外 API 与安全」修改默认密码。
                       </span>
                     </Callout>
                   ) : null}
