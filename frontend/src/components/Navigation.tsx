@@ -58,14 +58,14 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'organize',
-    name: '自动整理',
+    name: '整理任务',
     icon: Zap,
     keywords: '自动整理 立即执行 预览整理 进度 运行记录 手动整理 收件箱 organize auto inbox manual',
     defaultTab: 'run',
     tabs: [
-      { id: 'run', label: '自动执行', keywords: '自动整理 立即执行 预览 监控 run' },
+      { id: 'run', label: '自动整理', keywords: '自动整理 立即执行 预览 监控 run' },
       { id: 'inbox', label: '手动整理', keywords: '手动整理 收件箱 指定目录 扫描 预览 inbox manual' },
-      { id: 'runs', label: '运行记录', keywords: '批次 运行记录 审计 回滚 runs rollback' },
+      { id: 'runs', label: '整理记录', keywords: '批次 运行记录 审计 回滚 runs rollback' },
     ],
   },
   {
@@ -129,15 +129,15 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'maintenance',
-    name: '补齐与洗版',
+    name: '媒体维护',
     icon: ShieldCheck,
-    keywords: '补齐 缺失 智能洗版 重复文件 死链 清理 二次洗版 Emby maintenance governance replacement backfill',
+    keywords: '补齐 缺失 画质升级 重复文件 死链 清理 重新整理 Emby maintenance governance replacement backfill',
     defaultTab: 'backfill',
     tabs: [
       { id: 'backfill', label: '缺失补齐', keywords: '补齐 缺失 海报 剧照 NFO 字幕 backfill' },
-      { id: 'replacement', label: '智能洗版', keywords: '洗版 升级 画质 回收 恢复 replacement' },
+      { id: 'replacement', label: '画质升级', keywords: '洗版 升级 画质 回收 恢复 replacement' },
       { id: 'cleanup', label: '重复与死链', keywords: '查重 重复文件 去重 指纹 失效 链接 strm 巡检 duplicates deadlinks cleanup' },
-      { id: 'rewash', label: '二次洗版', keywords: '重新清洗 批量重命名 存量 rewash' },
+      { id: 'rewash', label: '批量重命名', keywords: '重新清洗 批量重命名 存量 rewash' },
       { id: 'emby', label: 'Emby 同步', keywords: 'emby 同步 验收 定点刷新 可见性' },
     ],
   },
@@ -153,12 +153,12 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'rules',
-    name: '规则与测试',
+    name: '识别与命名',
     icon: FlaskConical,
-    keywords: '规则测试 编号测试 沙盒 命名规则 词表 别名学习 黑名单 队列回放 sandbox naming learning blacklist replay',
+    keywords: '规则测试 番号测试 沙盒 命名规则 词表 别名学习 黑名单 队列回放 sandbox naming learning blacklist replay',
     defaultTab: 'sandbox',
     tabs: [
-      { id: 'sandbox', label: '编号测试', keywords: '沙盒 批量测试 分流 洗名 sandbox' },
+      { id: 'sandbox', label: '番号测试', keywords: '沙盒 批量测试 分流 洗名 sandbox' },
       { id: 'words', label: '识别词与命名', keywords: '命名模板 广告词 技术词 括号词 繁简 rules words' },
       { id: 'learning', label: '别名学习', keywords: '修正 学习 候选 采纳 标题别名 规范名 映射 learn aliases' },
       { id: 'blacklist', label: '黑名单', keywords: '屏蔽 域名 发布组 拦截 blocked_sources blacklist' },
@@ -167,13 +167,13 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'ops',
-    name: '运维与日志',
+    name: '日志与备份',
     icon: Terminal,
     keywords: '运维 日志 SSE 运行记录 批次 回滚 体检 诊断 FFmpeg 备份 快照 恢复 ops logs runs health backup',
     defaultTab: 'logs',
     tabs: [
       { id: 'logs', label: '实时日志', keywords: '日志 SSE 排查 logs' },
-      { id: 'runs', label: '运行记录', keywords: '批次 任务 审计 有限回滚 rollback runs' },
+      { id: 'runs', label: '批次与回滚', keywords: '运行记录 批次 任务 审计 有限回滚 rollback runs' },
       { id: 'health', label: '系统体检', keywords: '全链路体检 诊断 连通性 FFmpeg health' },
       { id: 'backup', label: '备份与恢复', keywords: 'SQLite 快照 恢复 导出 导入 JSON backup' },
     ],
@@ -207,17 +207,18 @@ export const VALID_SECTIONS = new Set<CanonicalNavPage>(
 );
 
 export interface NavGroupDef {
-  id: 'workbench' | 'ingest' | 'media' | 'tools' | 'system';
+  id: 'workbench' | 'ingest' | 'media' | 'lookup' | 'tools' | 'system';
   label: string;
   sectionIds: readonly CanonicalNavPage[];
 }
 
 export const NAV_GROUPS: readonly NavGroupDef[] = [
-  { id: 'workbench', label: '工作台', sectionIds: ['overview'] },
-  { id: 'ingest', label: '入库与下载', sectionIds: ['organize', 'review', 'offline'] },
-  { id: 'media', label: '媒体资产', sectionIds: ['library', 'actors', 'subtitles', 'explorer'] },
-  { id: 'tools', label: '维护与工具', sectionIds: ['scraper', 'maintenance', 'strm', 'rules'] },
-  { id: 'system', label: '运维与设置', sectionIds: ['ops', 'settings'] },
+  { id: 'workbench', label: '概览', sectionIds: ['overview'] },
+  { id: 'ingest', label: '整理', sectionIds: ['organize', 'review', 'offline', 'rules'] },
+  { id: 'media', label: '媒体库', sectionIds: ['library', 'actors', 'explorer'] },
+  { id: 'lookup', label: '查询', sectionIds: ['scraper', 'subtitles'] },
+  { id: 'tools', label: '维护', sectionIds: ['maintenance', 'strm'] },
+  { id: 'system', label: '设置', sectionIds: ['settings', 'ops'] },
 ];
 
 export interface SidebarNavItemDef {
@@ -231,169 +232,143 @@ export interface SidebarNavItemDef {
 }
 
 export interface SidebarNavGroupDef {
-  id: 'workbench' | 'ingest' | 'media' | 'tools' | 'system';
+  id: 'workbench' | 'ingest' | 'media' | 'lookup' | 'tools' | 'system';
   label: string;
   items: readonly SidebarNavItemDef[];
 }
 
-/** 桌面悬浮侧栏与移动抽屉共用的 5 大用途分组（15 项直达入口） */
-export const SIDEBAR_GROUPS: readonly SidebarNavGroupDef[] = [
+const NAV_ITEMS: readonly SidebarNavItemDef[] = [
   {
-    id: 'workbench',
-    label: '工作台',
-    items: [
-      {
-        key: 'overview',
-        page: 'overview',
-        label: '概览',
-        icon: LayoutDashboard,
-        testId: 'nav-overview',
-        isActive: (p) => p === 'overview',
-      },
-    ],
+    key: 'overview',
+    page: 'overview',
+    label: '概览',
+    icon: LayoutDashboard,
+    testId: 'nav-overview',
+    isActive: (p) => p === 'overview',
   },
   {
-    id: 'ingest',
-    label: '入库与下载',
-    items: [
-      {
-        key: 'organize-run',
-        page: 'organize',
-        tab: 'run',
-        label: '自动整理',
-        icon: Zap,
-        testId: 'nav-organize',
-        isActive: (p, t) => p === 'organize' && t !== 'inbox',
-      },
-      {
-        key: 'organize-inbox',
-        page: 'organize',
-        tab: 'inbox',
-        label: '手动整理',
-        icon: Inbox,
-        testId: 'nav-manual-inbox',
-        isActive: (p, t) => p === 'organize' && t === 'inbox',
-      },
-      {
-        key: 'review',
-        page: 'review',
-        label: '待确认',
-        icon: ListChecks,
-        testId: 'nav-review',
-        isActive: (p) => p === 'review',
-      },
-      {
-        key: 'offline',
-        page: 'offline',
-        label: '离线下载',
-        icon: Download,
-        testId: 'nav-offline',
-        isActive: (p) => p === 'offline',
-      },
-    ],
+    key: 'organize-run',
+    page: 'organize',
+    tab: 'run',
+    label: '自动整理',
+    icon: Zap,
+    testId: 'nav-organize',
+    isActive: (p, t) => p === 'organize' && t !== 'inbox',
   },
   {
-    id: 'media',
-    label: '媒体资产',
-    items: [
-      {
-        key: 'library',
-        page: 'library',
-        label: '媒体库',
-        icon: Clapperboard,
-        testId: 'nav-library',
-        isActive: (p) => p === 'library',
-      },
-      {
-        key: 'actors',
-        page: 'actors',
-        label: '演员管理',
-        icon: Users,
-        testId: 'nav-actors',
-        isActive: (p) => p === 'actors',
-      },
-      {
-        key: 'subtitles',
-        page: 'subtitles',
-        label: '字幕中心',
-        icon: Subtitles,
-        testId: 'nav-subtitles',
-        isActive: (p) => p === 'subtitles',
-      },
-      {
-        key: 'explorer',
-        page: 'explorer',
-        label: '云盘浏览',
-        icon: FolderOpen,
-        testId: 'nav-explorer',
-        isActive: (p) => p === 'explorer',
-      },
-    ],
+    key: 'organize-inbox',
+    page: 'organize',
+    tab: 'inbox',
+    label: '手动整理',
+    icon: Inbox,
+    testId: 'nav-manual-inbox',
+    isActive: (p, t) => p === 'organize' && t === 'inbox',
   },
   {
-    id: 'tools',
-    label: '维护与工具',
-    items: [
-      {
-        key: 'scraper',
-        page: 'scraper',
-        tab: 'search',
-        label: '番号查询',
-        icon: Search,
-        testId: 'nav-scraper',
-        isActive: (p) => p === 'scraper',
-      },
-      {
-        key: 'maintenance',
-        page: 'maintenance',
-        label: '补齐与洗版',
-        icon: ShieldCheck,
-        testId: 'nav-maintenance',
-        isActive: (p) => p === 'maintenance',
-      },
-      {
-        key: 'strm',
-        page: 'strm',
-        tab: 'sync',
-        label: 'STRM 同步',
-        icon: Link2,
-        testId: 'nav-strm',
-        isActive: (p) => p === 'strm',
-      },
-      {
-        key: 'rules',
-        page: 'rules',
-        label: '规则与测试',
-        icon: FlaskConical,
-        testId: 'nav-rules',
-        isActive: (p) => p === 'rules',
-      },
-    ],
+    key: 'review',
+    page: 'review',
+    label: '待确认',
+    icon: ListChecks,
+    testId: 'nav-review',
+    isActive: (p) => p === 'review',
   },
   {
-    id: 'system',
-    label: '运维与设置',
-    items: [
-      {
-        key: 'ops',
-        page: 'ops',
-        label: '运维与日志',
-        icon: Terminal,
-        testId: 'nav-ops',
-        isActive: (p) => p === 'ops',
-      },
-      {
-        key: 'settings',
-        page: 'settings',
-        tab: 'storage',
-        label: '系统设置',
-        icon: Settings,
-        testId: 'nav-settings',
-        isActive: (p) => p === 'settings',
-      },
-    ],
+    key: 'offline',
+    page: 'offline',
+    label: '离线下载',
+    icon: Download,
+    testId: 'nav-offline',
+    isActive: (p) => p === 'offline',
+  },
+  {
+    key: 'library',
+    page: 'library',
+    label: '媒体库',
+    icon: Clapperboard,
+    testId: 'nav-library',
+    isActive: (p) => p === 'library',
+  },
+  {
+    key: 'actors',
+    page: 'actors',
+    label: '演员管理',
+    icon: Users,
+    testId: 'nav-actors',
+    isActive: (p) => p === 'actors',
+  },
+  {
+    key: 'subtitles',
+    page: 'subtitles',
+    label: '字幕中心',
+    icon: Subtitles,
+    testId: 'nav-subtitles',
+    isActive: (p) => p === 'subtitles',
+  },
+  {
+    key: 'explorer',
+    page: 'explorer',
+    label: '云盘浏览',
+    icon: FolderOpen,
+    testId: 'nav-explorer',
+    isActive: (p) => p === 'explorer',
+  },
+  {
+    key: 'scraper',
+    page: 'scraper',
+    tab: 'search',
+    label: '番号查询',
+    icon: Search,
+    testId: 'nav-scraper',
+    isActive: (p) => p === 'scraper',
+  },
+  {
+    key: 'maintenance',
+    page: 'maintenance',
+    label: '媒体维护',
+    icon: ShieldCheck,
+    testId: 'nav-maintenance',
+    isActive: (p) => p === 'maintenance',
+  },
+  {
+    key: 'strm',
+    page: 'strm',
+    tab: 'sync',
+    label: 'STRM 同步',
+    icon: Link2,
+    testId: 'nav-strm',
+    isActive: (p) => p === 'strm',
+  },
+  {
+    key: 'rules',
+    page: 'rules',
+    label: '识别与命名',
+    icon: FlaskConical,
+    testId: 'nav-rules',
+    isActive: (p) => p === 'rules',
+  },
+  {
+    key: 'ops',
+    page: 'ops',
+    label: '日志与备份',
+    icon: Terminal,
+    testId: 'nav-ops',
+    isActive: (p) => p === 'ops',
+  },
+  {
+    key: 'settings',
+    page: 'settings',
+    tab: 'storage',
+    label: '系统设置',
+    icon: Settings,
+    testId: 'nav-settings',
+    isActive: (p) => p === 'settings',
   },
 ];
+
+export const SIDEBAR_GROUPS: readonly SidebarNavGroupDef[] = NAV_GROUPS.map(group => ({
+  ...group,
+  items: group.sectionIds.flatMap(page => NAV_ITEMS.filter(item => item.page === page)),
+}));
 
 const SECTION_GROUP_LABEL: Record<CanonicalNavPage, string> = Object.fromEntries(
   NAV_GROUPS.flatMap((g) => g.sectionIds.map((id) => [id, g.label])),
@@ -1036,7 +1011,7 @@ export function Navigation({
       {
         key: 'scraper',
         tab: 'search',
-        label: '查番号',
+        label: '查询',
         icon: Search,
         isActive: active === 'scraper' && !moreOpen,
       },

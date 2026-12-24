@@ -1816,7 +1816,7 @@ export function SetupWizardModal({
                       }
                     >
                       <span className="t-meta">
-                        为了保障云盘与媒体库安全，建议完成配置后尽快前往「系统设置 → 对外 API 与安全」修改默认密码。
+                        为了保障云盘与媒体库安全，建议完成配置后尽快前往「系统设置 → 账号与密码」修改默认密码。
                       </span>
                     </Callout>
                   ) : null}

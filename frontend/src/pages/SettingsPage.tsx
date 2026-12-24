@@ -1,15 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Bell,
-  HardDrive,
-  Palette,
   RotateCcw,
   Save,
-  ShieldCheck,
-  SlidersHorizontal,
   Sparkles,
-  Tv,
-  type LucideIcon,
 } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
@@ -20,9 +13,9 @@ import {
   InlineRow,
   PageHeader,
   Panel,
-  SectionTabs,
   Skeleton,
 } from '../components/ui';
+import { settingsDestinations } from '../lib/settings-navigation';
 import { api } from '../lib/api';
 import { cloneCategories, useCategories } from '../lib/categories';
 import { changedFields } from '../lib/changedFields';
@@ -147,13 +140,6 @@ function resolveSettingsTarget(
   }
 }
 
-interface SettingsRailItem {
-  id: CanonicalSettingsTab;
-  label: string;
-  icon: LucideIcon;
-  dot?: boolean;
-  dotTone?: 'warn' | 'danger';
-}
 
 export interface SettingsPageProps {
   activeTab?: SettingsTabId;
@@ -404,15 +390,14 @@ function editableSettings(
   };
 }
 
-function serializeStorageSnapshot(
-  cfg: PublicAppConfig,
-  secrets: SecretInputs,
-): string {
-  return JSON.stringify({
-    patch: editableStorageAndRoutesPatch(cfg, secrets),
-    cd2Token: secrets.cd2Token,
-    cookies115: secrets.cookies115,
-  });
+function storageSnapshot(cfg: PublicAppConfig, secrets: SecretInputs) {
+  const { backend, cd2_address, local_root, cd2_token, cookies_115, ...routes } =
+    editableStorageAndRoutesPatch(cfg, secrets);
+  return {
+    connection: JSON.stringify({ backend, cd2_address, local_root, cd2_token, cookies_115,
+      cd2Token: secrets.cd2Token, cookies115: secrets.cookies115 }),
+    routes: JSON.stringify(routes),
+  };
 }
 
 function serializeOrganizeSnapshot(cfg: PublicAppConfig): string {
@@ -563,27 +548,15 @@ export function SettingsPage({
   }, [loadConfig]);
 
   useEffect(() => {
-    const anchorId =
-      routeTab === 'appearance' && effectiveSub === 'update'
-        ? 'settings-update-block'
-        : routeTab === 'storage' && effectiveSub === 'routes'
-          ? 'settings-routes-block'
-          : routeTab === 'security' && effectiveSub === 'openapi'
-            ? 'settings-openapi-block'
-            : null;
-
-    if (anchorId) {
-      const raf = window.requestAnimationFrame(() => {
-        const el = document.getElementById(anchorId);
-        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
-      return () => window.cancelAnimationFrame(raf);
+    if (anchorScrollNonce > 0) window.scrollTo({ top: 0 });
+    const rail = document.querySelector('.settings-anchor-nav');
+    const button = rail?.querySelector('[aria-current="page"]');
+    if (rail && button) {
+      const bounds = rail.getBoundingClientRect();
+      const rect = button.getBoundingClientRect();
+      if (rect.bottom > bounds.bottom) rail.scrollTop += rect.bottom - bounds.bottom;
+      if (rect.top < bounds.top) rail.scrollTop -= bounds.top - rect.top;
     }
-
-    if (anchorScrollNonce > 0) {
-      window.scrollTo({ top: 0 });
-    }
-    return undefined;
   }, [routeTab, effectiveSub, anchorScrollNonce]);
 
   const handleTabChange = useCallback(
@@ -694,12 +667,11 @@ export function SettingsPage({
     }
   }, [onRefreshAll, toast]);
 
-  const storageDirty = Boolean(
-    config &&
-      baselineConfig &&
-      serializeStorageSnapshot(config, secrets) !==
-        serializeStorageSnapshot(baselineConfig, EMPTY_SECRETS),
-  );
+  const storage = config && storageSnapshot(config, secrets);
+  const baseline = baselineConfig && storageSnapshot(baselineConfig, EMPTY_SECRETS);
+  const connectionDirty = Boolean(storage && baseline && storage.connection !== baseline.connection);
+  const routesDirty = Boolean(storage && baseline && storage.routes !== baseline.routes);
+  const storageDirty = connectionDirty || routesDirty;
   const organizeDirty = Boolean(
     config &&
       baselineConfig &&
@@ -760,55 +732,13 @@ export function SettingsPage({
   );
   const hasUpdate = Boolean(counts?.hasUpdate || updateCheck?.update_available);
 
-  const railItems: readonly SettingsRailItem[] = [
-    {
-      id: 'storage',
-      label: '存储与目录',
-      icon: HardDrive,
-      dot: storageDirty,
-      dotTone: 'warn',
-    },
-    {
-      id: 'organize',
-      label: '整理与自动化',
-      icon: SlidersHorizontal,
-      dot: organizeDirty,
-      dotTone: 'warn',
-    },
-    {
-      id: 'scraper',
-      label: '刮削与元数据',
-      icon: Sparkles,
-    },
-    {
-      id: 'streaming',
-      label: 'Emby、STRM 与字幕',
-      icon: Tv,
-      dot: embyDirty,
-      dotTone: 'warn',
-    },
-    {
-      id: 'notify',
-      label: '消息通知',
-      icon: Bell,
-      dot: notifyDirty,
-      dotTone: 'warn',
-    },
-    {
-      id: 'security',
-      label: '对外 API 与安全',
-      icon: ShieldCheck,
-      dot: openapiDirty || hasCredentialAlert,
-      dotTone: hasCredentialAlert && !openapiDirty ? 'danger' : 'warn',
-    },
-    {
-      id: 'appearance',
-      label: '外观、隐私与版本',
-      icon: Palette,
-      dot: hasUpdate,
-      dotTone: 'warn',
-    },
-  ];
+  const activeItem = settingsDestinations.find(item => item.tab === routeTab && item.sub === effectiveSub)
+    ?? settingsDestinations.find(item => item.tab === routeTab && item.key !== 'openapi')!;
+  const indicators: Record<string, boolean> = {
+    storage: connectionDirty, routes: routesDirty, schedule: organizeDirty,
+    emby: embyDirty, notify: notifyDirty, openapi: openapiDirty,
+    account: hasCredentialAlert, update: hasUpdate,
+  };
 
   const isEmbeddedView =
     (routeTab === 'organize' && organizeSub === 'article') ||
@@ -817,9 +747,10 @@ export function SettingsPage({
       (streamingSub === 'strm' || streamingSub === 'subtitles'));
 
   const dirtySources: Array<{ tab: CanonicalSettingsTab; sub?: SettingsSubSectionId; label: string }> = [
-    ...(storageDirty ? [{ tab: 'storage' as const, label: '存储与目录' }] : []),
+    ...(connectionDirty ? [{ tab: 'storage' as const, label: '存储连接' }] : []),
+    ...(routesDirty ? [{ tab: 'storage' as const, sub: 'routes' as const, label: '收件箱与分类目录' }] : []),
     ...(organizeDirty
-      ? [{ tab: 'organize' as const, sub: 'schedule' as const, label: '整理与自动化' }]
+      ? [{ tab: 'organize' as const, sub: 'schedule' as const, label: '自动整理策略' }]
       : []),
     ...(embyDirty
       ? [{ tab: 'streaming' as const, sub: 'emby' as const, label: 'Emby 联动' }]
@@ -831,11 +762,12 @@ export function SettingsPage({
   ];
 
   const currentViewHasOwnDirty =
-    (routeTab === 'storage' && storageDirty) ||
+    (activeItem.key === 'storage' && connectionDirty) ||
+    (activeItem.key === 'routes' && routesDirty) ||
     (routeTab === 'organize' && organizeSub === 'schedule' && organizeDirty) ||
     (routeTab === 'streaming' && streamingSub === 'emby' && embyDirty) ||
     (routeTab === 'notify' && notifyDirty) ||
-    (routeTab === 'security' && openapiDirty);
+    (activeItem.key === 'openapi' && openapiDirty);
 
   const jumpTarget = !currentViewHasOwnDirty ? dirtySources[0] ?? null : null;
   const dirtyText =
@@ -886,7 +818,7 @@ export function SettingsPage({
     >
       <PageHeader
         title="系统设置"
-        meta="存储连接、整理策略、刮削元数据、播放联动与系统安全"
+        meta={activeItem.group + " / " + activeItem.label}
         actions={
           onOpenSetupWizard ? (
             <Button
@@ -909,39 +841,56 @@ export function SettingsPage({
 
       <div className="settings-layout">
         <nav
-          className="settings-anchor-nav crystal-lens"
+          className="settings-anchor-nav"
           aria-label="系统设置分类"
           data-testid="settings-category-rail"
         >
-          {railItems.map((item) => {
+          {settingsDestinations.map((item, index) => {
             const Icon = item.icon;
-            const active = routeTab === item.id;
+            const active = activeItem === item;
             return (
-              <button
-                key={item.id}
-                type="button"
-                id={`settings-tab-${item.id}`}
-                className="settings-anchor-btn"
-                aria-current={active ? 'page' : undefined}
-                data-testid={`settings-rail-${item.id}`}
-                onClick={() => handleTabChange(item.id)}
-              >
-                <span className="settings-anchor-btn-main">
-                  <Icon size={15} className="settings-anchor-icon" aria-hidden="true" />
-                  <span className="settings-anchor-text">{item.label}</span>
-                </span>
-                {item.dot ? (
-                  <span
-                    className={`settings-anchor-dot${
-                      item.dotTone === 'danger' ? ' is-danger' : ''
-                    }`}
-                    aria-hidden="true"
-                  />
-                ) : null}
-              </button>
+              <div key={item.key}>
+                {item.group !== settingsDestinations[index - 1]?.group && (
+                  <div className="settings-group-name">{item.group}</div>
+                )}
+                <button
+                  type="button"
+                  id={`settings-tab-${item.key}`}
+                  className="settings-anchor-btn"
+                  aria-current={active ? 'page' : undefined}
+                  data-testid={`settings-rail-${item.key}`}
+                  onClick={() => handleTabChange(item.tab, item.sub)}
+                >
+                  <span className="settings-anchor-btn-main">
+                    <Icon size={15} className="settings-anchor-icon" aria-hidden="true" />
+                    <span className="settings-anchor-text">{item.label}</span>
+                  </span>
+                  {indicators[item.key] ? (
+                    <span
+                      className={`settings-anchor-dot${
+                        item.key === 'account' ? ' is-danger' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                </button>
+              </div>
             );
           })}
         </nav>
+        <select className="settings-mobile-picker" aria-label="选择设置项" value={activeItem.key}
+          onChange={event => {
+            const item = settingsDestinations.find(entry => entry.key === event.target.value);
+            if (item) handleTabChange(item.tab, item.sub);
+          }}>
+          {[...new Set(settingsDestinations.map(item => item.group))].map(group => (
+            <optgroup label={group} key={group}>
+              {settingsDestinations.filter(item => item.group === group).map(item => (
+                <option key={item.key} value={item.key}>{item.label}{indicators[item.key] ? ' •' : ''}</option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
 
         <div className="settings-main-stack">
           {isDirty && isEmbeddedView ? (
@@ -988,11 +937,12 @@ export function SettingsPage({
           {routeTab === 'storage' ? (
             <section
               id="settings-panel-storage"
-              aria-labelledby="settings-tab-storage"
+              aria-label={activeItem.label}
               className="stack"
             >
               {config ? (
                 <>
+                  {activeItem.key === 'storage' ? (
                   <Panel className="crystal-lens">
                     <StorageSection
                       config={config}
@@ -1010,10 +960,11 @@ export function SettingsPage({
                     />
                   </Panel>
 
+                  ) : (
                   <div id="settings-routes-block" className="settings-section-anchor">
                     <Panel className="crystal-lens">
                       <Block
-                        title="分类目录与收件箱路由"
+                        title="收件箱与分类目录"
                         hint="配置待整理收件箱与各分类目标媒体库目录，支持浏览云盘或本地路径。"
                       >
                         <OrganizingFolders
@@ -1032,7 +983,11 @@ export function SettingsPage({
                     </Panel>
                   </div>
 
-                  {onNavigate &&
+                  )}
+                  {activeItem.key === 'storage' && <div className="setup-next">
+                    <Button onClick={() => handleTabChange('storage', 'routes')}>设置收件箱与分类目录</Button>
+                  </div>}
+                  {activeItem.key === 'routes' && onNavigate &&
                   hasDriveAccess(config) &&
                   hasOrganizingFolders(config) &&
                   !isDirty ? (
@@ -1056,27 +1011,9 @@ export function SettingsPage({
           {routeTab === 'organize' ? (
             <section
               id="settings-panel-organize"
-              aria-labelledby="settings-tab-organize"
+              aria-label={activeItem.label}
               className="stack"
             >
-              <div className="settings-sub-bar">
-                <SectionTabs<'schedule' | 'article'>
-                  id="settings-organize-sub"
-                  label="整理与自动化子分区"
-                  className="prism-seg-glass"
-                  active={organizeSub}
-                  onChange={(sub) => handleTabChange('organize', sub)}
-                  tabs={[
-                    {
-                      id: 'schedule',
-                      label: '定时与策略',
-                      dot: organizeDirty,
-                      dotTone: 'warn',
-                    },
-                    { id: 'article', label: 'Article 联动' },
-                  ]}
-                />
-              </div>
 
               {organizeSub === 'schedule' ? (
                 config ? (
@@ -1117,27 +1054,9 @@ export function SettingsPage({
           {routeTab === 'scraper' ? (
             <section
               id="settings-panel-scraper"
-              aria-labelledby="settings-tab-scraper"
+              aria-label={activeItem.label}
               className="stack"
             >
-              <div className="settings-sub-bar">
-                <SectionTabs<'sources' | 'translate' | 'media'>
-                  id="settings-scraper-sub"
-                  label="刮削与元数据子分区"
-                  className="prism-seg-glass"
-                  active={
-                    scraperSub === 'translate' || scraperSub === 'media'
-                      ? scraperSub
-                      : 'sources'
-                  }
-                  onChange={(sub) => handleTabChange('scraper', sub)}
-                  tabs={[
-                    { id: 'sources', label: '数据源与优先级' },
-                    { id: 'translate', label: '翻译与映射' },
-                    { id: 'media', label: '输出与水印' },
-                  ]}
-                />
-              </div>
 
               <div className="settings-embedded-host">
                 <Suspense fallback={renderEmbeddedFallback()}>
@@ -1160,28 +1079,9 @@ export function SettingsPage({
           {routeTab === 'streaming' ? (
             <section
               id="settings-panel-streaming"
-              aria-labelledby="settings-tab-streaming"
+              aria-label={activeItem.label}
               className="stack"
             >
-              <div className="settings-sub-bar">
-                <SectionTabs<'emby' | 'strm' | 'subtitles'>
-                  id="settings-streaming-sub"
-                  label="播放与联动子分区"
-                  className="prism-seg-glass"
-                  active={streamingSub}
-                  onChange={(sub) => handleTabChange('streaming', sub)}
-                  tabs={[
-                    {
-                      id: 'emby',
-                      label: 'Emby 联动',
-                      dot: embyDirty,
-                      dotTone: 'warn',
-                    },
-                    { id: 'strm', label: 'STRM 与 302' },
-                    { id: 'subtitles', label: '字幕设置' },
-                  ]}
-                />
-              </div>
 
               {streamingSub === 'emby' ? (
                 config ? (
@@ -1250,7 +1150,7 @@ export function SettingsPage({
           {routeTab === 'notify' ? (
             <section
               id="settings-panel-notify"
-              aria-labelledby="settings-tab-notify"
+              aria-label={activeItem.label}
               className="stack"
             >
               {config ? (
@@ -1309,10 +1209,10 @@ export function SettingsPage({
           {routeTab === 'security' ? (
             <section
               id="settings-panel-security"
-              aria-labelledby="settings-tab-security"
+              aria-label={activeItem.label}
               className="stack"
             >
-              <div className="settings-grid-2">
+              {activeItem.key === 'account' ? (
                 <div id="settings-account-block" className="settings-section-anchor">
                   <Panel className="crystal-lens">
                     <SecuritySection
@@ -1323,6 +1223,7 @@ export function SettingsPage({
                     />
                   </Panel>
                 </div>
+              ) : (
                 <div id="settings-openapi-block" className="settings-section-anchor">
                   {config ? (
                     <Panel className="crystal-lens">
@@ -1339,7 +1240,7 @@ export function SettingsPage({
                     renderSectionPlaceholder()
                   )}
                 </div>
-              </div>
+              )}
             </section>
           ) : null}
 
@@ -1347,12 +1248,14 @@ export function SettingsPage({
           {routeTab === 'appearance' ? (
             <section
               id="settings-panel-appearance"
-              aria-labelledby="settings-tab-appearance"
+              aria-label={activeItem.label}
               className="stack"
             >
+              {activeItem.key === 'appearance' ? (
               <Panel className="crystal-lens">
                 <AppearanceSection controller={appearance} />
               </Panel>
+              ) : (
               <div id="settings-update-block" className="settings-section-anchor">
                 <Panel className="crystal-lens">
                   <Block title="版本与更新">
@@ -1366,6 +1269,7 @@ export function SettingsPage({
                   </Block>
                 </Panel>
               </div>
+              )}
             </section>
           ) : null}
         </div>

@@ -150,14 +150,11 @@ function guardBlocksTransition(key: string, next: ResolvedNavRoute): boolean {
   if (key === 'scraper') {
     return !(next.page === 'settings' && next.tab === 'scraper');
   }
-  if (key === 'strm') {
-    return !(next.page === 'settings' && next.tab === 'streaming');
-  }
-  if (key === 'subtitles') {
-    return !(next.page === 'settings' && next.tab === 'streaming');
+  if (key === 'strm' || key === 'subtitles') {
+    return !(next.page === 'settings' && next.tab === 'streaming' && next.settingsSub === key);
   }
   if (key === 'organize:article') {
-    return !(next.page === 'settings' && next.tab === 'organize');
+    return !(next.page === 'settings' && next.tab === 'organize' && next.settingsSub === 'article');
   }
   if (guardTab) {
     return !(next.page === guardPage && next.tab === guardTab);

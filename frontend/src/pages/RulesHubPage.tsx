@@ -176,15 +176,15 @@ export function RulesHubPage({
 
   return (
     <div className="stack prism-view-glide" data-testid="rules-hub-page">
-      <PageHeader title="规则与测试" />
+      <PageHeader title="识别与命名" />
       <SectionTabs<RulesTabId>
         id="rules"
-        label="规则与测试"
+        label="识别与命名"
         className="prism-seg-glass"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[
-          { id: 'sandbox', label: '编号测试' },
+          { id: 'sandbox', label: '番号测试' },
           {
             id: 'words',
             label: '识别词与命名',

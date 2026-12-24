@@ -75,7 +75,7 @@ const LIBRARY_TABS: ReadonlyArray<SectionTabItem<LibraryTabId>> = [
   { id: 'posters', label: '海报墙' },
   { id: 'roots', label: '索引目录' },
   { id: 'emby', label: 'Emby 媒体库' },
-  { id: 'history', label: '入库台账' },
+  { id: 'history', label: '入库记录' },
 ];
 
 const QUALITY_OPTIONS = [
@@ -211,7 +211,7 @@ function embyStatusBadge(status?: string) {
   const [postersEmptyNoFilter, setPostersEmptyNoFilter] = useState(false);
   const [rootsCountText, setRootsCountText] = useState('');
 
-  // 入库台账筛选与搜索
+  // 入库记录筛选与搜索
   const [showFilters, setShowFilters] = useState(false);
   const [appliedQuery, setAppliedQuery] = useState(initialQuery.trim());
   const isLocal = currentTab === 'history';
@@ -569,7 +569,7 @@ function embyStatusBadge(status?: string) {
       historyBody = (
         <EmptyState
           icon={<Clapperboard />}
-          title="读取入库台账失败"
+          title="读取入库记录失败"
           description={history.error}
           actions={<Button onClick={history.reload}>重试</Button>}
         />
@@ -649,7 +649,7 @@ function embyStatusBadge(status?: string) {
                     : () => setEmbyRefreshNonce((n) => n + 1)
                 }
                 disabled={isLocal ? history.loading : embySummary.loading}
-                aria-label={isLocal ? '刷新入库台账' : '刷新 Emby 媒体库'}
+                aria-label={isLocal ? '刷新入库记录' : '刷新 Emby 媒体库'}
               >
                 <RefreshCw
                   className={
@@ -731,7 +731,7 @@ function embyStatusBadge(status?: string) {
         ) : (
           <>
             <div className="emby-toolbar">
-              <strong className="t-item">入库台账（整理流水记录）</strong>
+              <strong className="t-item">入库记录（整理流水记录）</strong>
               <LibrarySearch
                 key="kurakeep-ledger"
                 query={appliedQuery}

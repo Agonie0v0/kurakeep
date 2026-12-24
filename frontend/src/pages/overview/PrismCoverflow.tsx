@@ -392,7 +392,7 @@ export function PrismCoverflow({
               <button
                 type="button"
                 className="p-btn is-sm is-prism"
-                onClick={() => onNavigate('settings', 'storage')}
+                onClick={() => onNavigate('settings', 'storage&sub=routes')}
               >
                 <FolderOpen size={14} />
                 设置整理目录

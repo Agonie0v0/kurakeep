@@ -9,16 +9,10 @@ import {
 } from 'react';
 import {
   Clapperboard,
-  Download,
   Eye,
   EyeOff,
-  FlaskConical,
-  FolderOpen,
   HeartPulse,
-  Inbox,
   LayoutDashboard,
-  Link2,
-  ListChecks,
   LogOut,
   Moon,
   Palette,
@@ -26,10 +20,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
-  Subtitles,
   Sun,
-  Terminal,
-  Users,
   Wrench,
   Zap,
   type LucideIcon,
@@ -49,10 +40,12 @@ import type {
   SystemVersionInfo,
   UpdateCheckResponse,
 } from '../types/api';
+import { settingsDestinations } from '../lib/settings-navigation';
 import { BrandMark } from './BrandMark';
 import { CommandPalette, type CommandItem } from './CommandPalette';
 import {
   NAV_SECTIONS,
+  SIDEBAR_GROUPS,
   getSectionGroupLabel,
 } from './Navigation';
 import { PrismBackdrop } from './PrismBackdrop';
@@ -109,6 +102,10 @@ interface DockSpaceDef {
   pages: readonly SpaceSubItem[];
 }
 
+function itemsFor(id: typeof SIDEBAR_GROUPS[number]['id']) {
+  return SIDEBAR_GROUPS.find(group => group.id === id)!.items;
+}
+
 const DOCK_SPACES: readonly DockSpaceDef[] = [
   {
     id: 'overview',
@@ -116,60 +113,16 @@ const DOCK_SPACES: readonly DockSpaceDef[] = [
     tip: '工作台概览',
     icon: LayoutDashboard,
     defaultPage: 'overview',
-    pages: [
-      {
-        key: 'overview',
-        page: 'overview',
-        label: '概览',
-        icon: LayoutDashboard,
-        testId: 'nav-overview',
-        isActive: (p) => p === 'overview',
-      },
-    ],
+    pages: itemsFor('workbench'),
   },
   {
     id: 'ingest',
     label: '整理',
-    tip: '入库与下载',
+    tip: '整理、下载与命名规则',
     icon: Zap,
     defaultPage: 'organize',
     defaultTab: 'run',
-    pages: [
-      {
-        key: 'organize-run',
-        page: 'organize',
-        tab: 'run',
-        label: '自动整理',
-        icon: Zap,
-        testId: 'nav-organize',
-        isActive: (p, t) => p === 'organize' && t !== 'inbox',
-      },
-      {
-        key: 'organize-inbox',
-        page: 'organize',
-        tab: 'inbox',
-        label: '手动整理',
-        icon: Inbox,
-        testId: 'nav-manual-inbox',
-        isActive: (p, t) => p === 'organize' && t === 'inbox',
-      },
-      {
-        key: 'review',
-        page: 'review',
-        label: '待确认',
-        icon: ListChecks,
-        testId: 'nav-review',
-        isActive: (p) => p === 'review',
-      },
-      {
-        key: 'offline',
-        page: 'offline',
-        label: '离线下载',
-        icon: Download,
-        testId: 'nav-offline',
-        isActive: (p) => p === 'offline',
-      },
-    ],
+    pages: itemsFor('ingest'),
   },
   {
     id: 'media',
@@ -177,93 +130,24 @@ const DOCK_SPACES: readonly DockSpaceDef[] = [
     tip: '媒体资产管理',
     icon: Clapperboard,
     defaultPage: 'library',
-    pages: [
-      {
-        key: 'library',
-        page: 'library',
-        label: '媒体库',
-        icon: Clapperboard,
-        testId: 'nav-library',
-        isActive: (p) => p === 'library',
-      },
-      {
-        key: 'actors',
-        page: 'actors',
-        label: '演员管理',
-        icon: Users,
-        testId: 'nav-actors',
-        isActive: (p) => p === 'actors',
-      },
-      {
-        key: 'subtitles',
-        page: 'subtitles',
-        label: '字幕中心',
-        icon: Subtitles,
-        testId: 'nav-subtitles',
-        isActive: (p) => p === 'subtitles',
-      },
-      {
-        key: 'explorer',
-        page: 'explorer',
-        label: '云盘浏览',
-        icon: FolderOpen,
-        testId: 'nav-explorer',
-        isActive: (p) => p === 'explorer',
-      },
-    ],
+    pages: itemsFor('media'),
   },
   {
     id: 'lookup',
-    label: '查番号',
-    tip: '番号与 URL 刮削查询',
+    label: '查询',
+    tip: '番号、链接与字幕查询',
     icon: Search,
     defaultPage: 'scraper',
     defaultTab: 'search',
-    pages: [
-      {
-        key: 'scraper',
-        page: 'scraper',
-        tab: 'search',
-        label: '番号查询',
-        icon: Search,
-        testId: 'nav-scraper',
-        isActive: (p) => p === 'scraper',
-      },
-    ],
+    pages: itemsFor('lookup'),
   },
   {
     id: 'maintain',
     label: '维护',
-    tip: '洗版、STRM 与规则',
+    tip: '补齐、清理与媒体同步',
     icon: Wrench,
     defaultPage: 'maintenance',
-    pages: [
-      {
-        key: 'maintenance',
-        page: 'maintenance',
-        label: '补齐与洗版',
-        icon: ShieldCheck,
-        testId: 'nav-maintenance',
-        isActive: (p) => p === 'maintenance',
-      },
-      {
-        key: 'strm',
-        page: 'strm',
-        tab: 'sync',
-        label: 'STRM 同步',
-        icon: Link2,
-        testId: 'nav-strm',
-        isActive: (p) => p === 'strm',
-      },
-      {
-        key: 'rules',
-        page: 'rules',
-        label: '规则与测试',
-        icon: FlaskConical,
-        testId: 'nav-rules',
-        isActive: (p) => p === 'rules',
-      },
-    ],
+    pages: itemsFor('tools'),
   },
   {
     id: 'system',
@@ -272,25 +156,7 @@ const DOCK_SPACES: readonly DockSpaceDef[] = [
     icon: Settings,
     defaultPage: 'settings',
     defaultTab: 'storage',
-    pages: [
-      {
-        key: 'settings',
-        page: 'settings',
-        tab: 'storage',
-        label: '系统设置',
-        icon: Settings,
-        testId: 'nav-settings',
-        isActive: (p) => p === 'settings',
-      },
-      {
-        key: 'ops',
-        page: 'ops',
-        label: '运维与日志',
-        icon: Terminal,
-        testId: 'nav-ops',
-        isActive: (p) => p === 'ops',
-      },
-    ],
+    pages: itemsFor('system'),
   },
 ];
 
@@ -498,6 +364,19 @@ export function AppShell({
     if (!paletteOpen) return [];
     const pages: CommandItem[] = [];
     for (const sec of NAV_SECTIONS) {
+      if (sec.id === 'settings') {
+        pages.push({ id: 'section:settings', group: '设置', title: '系统设置', run: () => onNavigate('settings') });
+        for (const item of settingsDestinations) {
+          pages.push({
+            id: 'settings:' + item.key,
+            group: '系统设置',
+            title: item.label,
+            keywords: '设置 ' + item.group + ' ' + item.keywords,
+            run: () => onNavigate('settings', item.target),
+          });
+        }
+        continue;
+      }
       const secGroup = getSectionGroupLabel(sec.id);
       pages.push({
         id: `section:${sec.id}`,
@@ -509,10 +388,11 @@ export function AppShell({
       });
       if (sec.tabs) {
         for (const tab of sec.tabs) {
+          if (tab.label === sec.name) continue;
           pages.push({
             id: `tab:${sec.id}:${tab.id}`,
             group: sec.name,
-            title: `${sec.name} · ${tab.label}`,
+            title: sec.id === 'organize' ? tab.label : `${sec.name} · ${tab.label}`,
             keywords: tab.keywords,
             hint:
               sec.id === currentPage && tab.id === currentSubTab

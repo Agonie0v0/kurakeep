@@ -123,9 +123,9 @@ const RUN_STATUS_META: Record<string, [string, string]> = {
 
 const PIPELINE_STAGES = [
   { id: 'inbox', step: '01', label: '收件箱', sub: '扫描云盘待整理目录', Icon: Inbox },
-  { id: 'clean', step: '02', label: '规则洗词', sub: '番号识别与噪词清洗', Icon: Sparkles },
-  { id: 'fuse', step: '03', label: '多源融合', sub: '多源元数据刮削补全', Icon: Layers },
-  { id: 'archive', step: '04', label: '分类落库', sub: '重命名归档与目录落库', Icon: FolderCheck },
+  { id: 'clean', step: '02', label: '识别文件名', sub: '番号识别与噪词清洗', Icon: Sparkles },
+  { id: 'fuse', step: '03', label: '获取元数据', sub: '多源元数据刮削补全', Icon: Layers },
+  { id: 'archive', step: '04', label: '分类归档', sub: '重命名归档与目录落库', Icon: FolderCheck },
   { id: 'strm', step: '05', label: 'STRM & Emby', sub: '直链生成与媒体库联动', Icon: Tv },
 ] as const;
 
@@ -820,10 +820,10 @@ export function AutoOrganizePage({
             <Button
               size="sm"
               variant="secondary"
-              onClick={() => onNavigate('settings', 'storage')}
+              onClick={() => onNavigate('settings', 'storage&sub=routes')}
             >
               <SlidersHorizontal size={13} aria-hidden="true" />
-              目录与分类设置
+              收件箱与分类目录
             </Button>
             <Button
               size="sm"
@@ -831,7 +831,7 @@ export function AutoOrganizePage({
               onClick={() => onNavigate('settings', 'organize')}
             >
               <Clock3 size={13} aria-hidden="true" />
-              定时与自动化设置
+              自动整理策略
             </Button>
           </>
         }
@@ -847,13 +847,13 @@ export function AutoOrganizePage({
           tabs={[
             {
               id: 'run',
-              label: '自动执行',
+              label: '自动整理',
               dot: isRunning || hasError,
               dotTone: isRunning ? 'ok' : 'danger',
             },
             {
               id: 'runs',
-              label: '运行记录',
+              label: '整理记录',
             },
           ]}
         />
@@ -987,8 +987,8 @@ export function AutoOrganizePage({
                 ) : needsDrive ? (
                   <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}>连接云盘</Button>
                 ) : needsFolders && !needsSave ? (
-                  <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}>
-                    目录与分类设置
+                  <Button variant="primary" onClick={() => onNavigate('settings', 'storage&sub=routes')}>
+                    收件箱与分类目录
                   </Button>
                 ) : needsSave ? (
                   <Button variant="primary" onClick={() => onTabChange(routesDirty ? 'routes' : 'schedule')}>
@@ -1227,7 +1227,7 @@ export function AutoOrganizePage({
               title="整理目录"
               icon={<FolderGit2 size={15} aria-hidden="true" />}
               actions={
-                <Button size="sm" variant="secondary" onClick={() => onNavigate('settings', 'storage')}>修改目录</Button>
+                <Button size="sm" variant="secondary" onClick={() => onNavigate('settings', 'storage&sub=routes')}>修改目录</Button>
               }
               flush
             >

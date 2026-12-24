@@ -916,7 +916,7 @@ export function OverviewPage(props: OverviewPageProps) {
                         type="button"
                         className={`p-btn is-sm${onOpenSetupWizard ? '' : ' is-prism'}`}
                         data-testid="overview-goto-auto-organize"
-                        onClick={() => onNavigate('settings', 'storage')}
+                        onClick={() => onNavigate('settings', 'storage&sub=routes')}
                       >
                         <FolderOpen size={14} />
                         设置目录

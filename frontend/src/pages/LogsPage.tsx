@@ -103,16 +103,16 @@ export function LogsPage({
 
   return (
     <div className="stack prism-view-glide" data-testid="ops-page">
-      <PageHeader title="运维与日志" meta={headerMeta} />
+      <PageHeader title="日志与备份" meta={headerMeta} />
       <SectionTabs<OpsTabId>
         id="ops"
-        label="运维与日志标签"
+        label="日志与备份标签"
         className="prism-seg-glass"
         active={activeRoute}
         onChange={handleTabChange}
         tabs={[
           { id: 'logs', label: '实时日志' },
-          { id: 'runs', label: '运行记录', dot: isRunning, dotTone: 'ok' },
+          { id: 'runs', label: '批次与回滚', dot: isRunning, dotTone: 'ok' },
           {
             id: 'health',
             label: '系统体检',

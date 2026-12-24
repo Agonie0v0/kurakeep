@@ -1566,7 +1566,7 @@ export function InboxPage({
           <Button
             size="sm"
             data-testid="inbox-goto-routes"
-            onClick={() => onNavigate?.('settings', 'storage')}
+            onClick={() => onNavigate?.('settings', 'storage&sub=routes')}
           >
             <SlidersHorizontal size={13} aria-hidden="true" />
             目录与分类设置

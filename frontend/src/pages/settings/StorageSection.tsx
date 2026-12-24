@@ -375,7 +375,7 @@ export function OrganizingFolders({
       <button type="button" className="article-link" onClick={onArticle}>
         <Workflow size={19} aria-hidden="true" />
         <strong>Article 联动</strong>
-        <span>{config.article?.inbox || '前往「整理与自动化 → Article 联动」设置专用收件箱与分类映射'}</span>
+        <span>{config.article?.inbox || '前往「系统设置 → Article 联动」设置专用收件箱与分类映射'}</span>
         <ChevronRight size={16} aria-hidden="true" />
       </button>
 

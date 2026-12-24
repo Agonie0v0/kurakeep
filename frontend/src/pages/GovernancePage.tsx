@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { PageHeader, SectionTabs, Segmented } from '../components/ui';
+import { Button, PageHeader, SectionTabs, Segmented } from '../components/ui';
 import { formatNavHash } from '../components/Navigation';
 import type {
   CleanupTabId,
@@ -147,22 +147,24 @@ export function GovernancePage({
 
   return (
     <div className="stack prism-view-glide" data-testid="governance-page">
-      <PageHeader title="补齐与洗版" />
+      <PageHeader title="媒体维护" actions={onNavigate && currentTab === 'emby' && (
+        <Button size="sm" onClick={() => onNavigate('settings', 'streaming&sub=emby')}>Emby 连接设置</Button>
+      )} />
       <SectionTabs<MaintenanceTabId>
         id="maintenance"
-        label="补齐与洗版标签"
+        label="媒体维护标签"
         className="prism-seg-glass"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[
           { id: 'backfill', label: '缺失补齐' },
-          { id: 'replacement', label: '智能洗版' },
+          { id: 'replacement', label: '画质升级' },
           {
             id: 'cleanup',
             label: '重复与死链',
             badge: cleanupBadge > 0 ? cleanupBadge : undefined,
           },
-          { id: 'rewash', label: '二次洗版' },
+          { id: 'rewash', label: '批量重命名' },
           { id: 'emby', label: 'Emby 同步', badge: counts?.embyPendingCount },
         ]}
       />

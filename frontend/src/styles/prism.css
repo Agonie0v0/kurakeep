@@ -820,3 +820,16 @@
     animation: none !important;
   }
 }
+
+@media (max-width: 640px) {
+  .prism-subnav-bar .prism-seg-glass {
+    flex-wrap: wrap;
+    border-radius: 1rem;
+    width: 100%;
+  }
+  .prism-subnav-bar .prism-seg-btn {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding: .5rem .625rem;
+  }
+}

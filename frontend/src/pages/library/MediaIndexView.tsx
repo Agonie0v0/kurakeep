@@ -533,12 +533,12 @@ export function MediaIndexView({
       });
       toast.success(
         `已为 ${ids.length} 部选中影片启动补齐任务`,
-        '可在「补齐与洗版 → 缺失补齐」查看实时进度与作业详情',
+        '可在「媒体维护 → 缺失补齐」查看实时进度与作业详情',
       );
       onGoBackfill?.();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        toast.info('补齐任务正在运行', '请在「补齐与洗版 → 缺失补齐」查看当前任务进度');
+        toast.info('补齐任务正在运行', '请在「媒体维护 → 缺失补齐」查看当前任务进度');
         onGoBackfill?.();
       } else {
         toast.error('启动一键补齐失败', err instanceof Error ? err.message : undefined);
@@ -1243,7 +1243,7 @@ export function MediaIndexView({
                   ) : null}
                   {legacyHistoryCount > 0 && onGoHistory ? (
                     <Button size="sm" onClick={onGoHistory}>
-                      查看入库台账
+                      查看入库记录
                     </Button>
                   ) : null}
                 </InlineRow>

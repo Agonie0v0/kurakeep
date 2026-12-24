@@ -991,7 +991,7 @@ export function SubtitlesTabPanel({
 
         {providersInfo && !providersInfo.online_enabled ? (
           <Callout tone="warn" title="在线字幕搜索尚未启用">
-            请先在「系统设置 → Emby、STRM 与字幕」中启用在线字幕搜索。
+            请先在「系统设置 → 字幕下载」中启用在线字幕搜索。
           </Callout>
         ) : null}
 

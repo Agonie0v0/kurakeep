@@ -1485,7 +1485,7 @@ export function SubtitlesPage({
                 </Button>
               }
             >
-              请先在「系统设置 → Emby、STRM 与字幕」中启用在线字幕搜索，并按需配置数据源与凭据。
+              请先在「系统设置 → 字幕下载」中启用在线字幕搜索，并按需配置数据源与凭据。
             </Callout>
           ) : null}
 
@@ -2684,7 +2684,7 @@ export function SubtitlesPage({
               <EmptyState
                 icon={<Globe size={22} />}
                 title="暂无已注册字幕数据源"
-                description="请检查后端配置或前往「系统设置 → Emby、STRM 与字幕」添加内置/自定义字幕源。"
+                description="请检查后端配置或前往「系统设置 → 字幕下载」添加内置/自定义字幕源。"
                 actions={
                   <Button
                     size="sm"
