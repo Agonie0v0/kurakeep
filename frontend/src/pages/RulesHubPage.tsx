@@ -176,25 +176,28 @@ export function RulesHubPage({
 
   return (
     <div className="stack prism-view-glide" data-testid="rules-hub-page">
-      <PageHeader title="识别与命名" />
-      <SectionTabs<RulesTabId>
-        id="rules"
-        label="识别与命名"
-        className="prism-seg-glass"
-        active={currentTab}
-        onChange={handleTabChange}
-        tabs={[
-          { id: 'sandbox', label: '番号测试' },
-          {
-            id: 'words',
-            label: '识别词与命名',
-            dot: javDirty || draftWords !== null || pendingWordCount > 0,
-            dotTone: 'warn',
-          },
-          { id: 'learning', label: '别名学习', badge: learnCount },
-          { id: 'blacklist', label: '黑名单' },
-          { id: 'replay', label: '队列回放' },
-        ]}
+      <PageHeader
+        title="识别与命名"
+        views={
+          <SectionTabs<RulesTabId>
+            id="rules"
+            label="识别与命名"
+            active={currentTab}
+            onChange={handleTabChange}
+            tabs={[
+              { id: 'sandbox', label: '番号测试' },
+              {
+                id: 'words',
+                label: '识别词与命名',
+                dot: javDirty || draftWords !== null || pendingWordCount > 0,
+                dotTone: 'warn',
+              },
+              { id: 'learning', label: '别名学习', badge: learnCount },
+              { id: 'blacklist', label: '黑名单' },
+              { id: 'replay', label: '队列回放' },
+            ]}
+          />
+        }
       />
 
       {currentTab === 'sandbox' ? <SandboxTestTab /> : null}

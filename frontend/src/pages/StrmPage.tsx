@@ -255,7 +255,7 @@ export function StrmPage({
               data-testid="strm-goto-settings-btn"
             >
               <Settings2 size={14} aria-hidden="true" />
-              STRM 与 302 设置
+              STRM 与直链设置
             </Button>
           </InlineRow>
         }

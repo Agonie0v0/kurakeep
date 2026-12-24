@@ -105,9 +105,9 @@ const shortcuts: Shortcut[] = [
   { name: '手动整理', icon: Inbox, page: 'organize', tab: 'inbox' },
   { name: '新建下载', icon: Download, page: 'new' },
   pageShortcut('explorer'),
-  { name: '智能洗版', icon: ShieldCheck, page: 'maintenance', tab: 'replacement' },
+  { name: '画质升级', icon: ShieldCheck, page: 'maintenance', tab: 'replacement' },
   { name: '识别词与命名', icon: Tags, page: 'rules', tab: 'words' },
-  { name: '编号测试', icon: FlaskConical, page: 'rules', tab: 'sandbox' },
+  { name: '番号测试', icon: FlaskConical, page: 'rules', tab: 'sandbox' },
   pageShortcut('organize'),
   { name: '别名学习', icon: Sparkles, page: 'rules', tab: 'learning' },
   pageShortcut('ops'),
@@ -731,7 +731,7 @@ export function OverviewPage(props: OverviewPageProps) {
                         data-testid="kpi-storage"
                         onClick={() => setLedgerOpen(true)}
                       >
-                        容量台账 ›
+                        容量明细 ›
                       </button>
                     </div>
                   </div>
@@ -928,7 +928,7 @@ export function OverviewPage(props: OverviewPageProps) {
                         onClick={() => onNavigate('settings', 'storage')}
                       >
                         <Cloud size={14} />
-                        连接云盘
+                        连接存储
                       </button>
                     )}
                     <button
@@ -1265,6 +1265,7 @@ export function OverviewPage(props: OverviewPageProps) {
                         key={id}
                         type="button"
                         className="shortcut-tile"
+                        title={name}
                         data-testid={
                           page === 'organize' && tab === 'inbox'
                             ? 'overview-goto-manual-inbox'

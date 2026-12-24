@@ -1395,6 +1395,30 @@ export function SubtitlesPage({
             </Button>
           </InlineRow>
         }
+        views={
+          <SectionTabs<SubtitleTabId>
+            id="subtitles"
+            label="字幕中心子页签"
+            active={activeTab}
+            onChange={onTabChange}
+            tabs={[
+              { id: 'search', label: '全网搜字幕' },
+              {
+                id: 'missing',
+                label: '日区缺字幕',
+                badge: missingTotal > 0 ? missingTotal : undefined,
+                warn: missingTotal > 0,
+              },
+              {
+                id: 'sources',
+                label: '数据源状态',
+                badge: enabledProvidersCount > 0 ? enabledProvidersCount : undefined,
+                dot: Boolean(providersInfo && !providersInfo.online_enabled),
+                dotTone: 'warn',
+              },
+            ]}
+          />
+        }
       />
 
       {/* 全库缺失字幕补全后台任务进度横幅 */}
@@ -1442,29 +1466,6 @@ export function SubtitlesPage({
           ) : null}
         </div>
       ) : null}
-
-      <SectionTabs<SubtitleTabId>
-        id="subtitles"
-        label="字幕中心子页签"
-        active={activeTab}
-        onChange={onTabChange}
-        tabs={[
-          { id: 'search', label: '全网搜字幕' },
-          {
-            id: 'missing',
-            label: '日区缺字幕',
-            badge: missingTotal > 0 ? missingTotal : undefined,
-            warn: missingTotal > 0,
-          },
-          {
-            id: 'sources',
-            label: '数据源状态',
-            badge: enabledProvidersCount > 0 ? enabledProvidersCount : undefined,
-            dot: Boolean(providersInfo && !providersInfo.online_enabled),
-            dotTone: 'warn',
-          },
-        ]}
-      />
 
       {/* ==================== Tab 1: 全网搜字幕 ==================== */}
       {activeTab === 'search' ? (
@@ -1846,9 +1847,10 @@ export function SubtitlesPage({
             ) : !hasSearched ? (
               <div className="u-p-5">
                 <EmptyState
+                  compact
                   icon={<Subtitles size={22} />}
-                  title="输入番号或片名开始全网搜字幕"
-                  description="同时聚合 SubtitleCat、迅雷云字幕、GitHub 字幕仓与本地字幕库；找不到现成中字时，也可搜出日文字幕一键机翻为简中、繁中或双语。"
+                  title="输入番号或片名搜索字幕"
+                  description="检索已启用的在线字幕源与本地字幕库。没有中文字幕时，可将日文字幕翻译为简中、繁中或双语。"
                 />
               </div>
             ) : results.length === 0 ? (

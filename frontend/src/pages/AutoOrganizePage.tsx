@@ -122,11 +122,11 @@ const RUN_STATUS_META: Record<string, [string, string]> = {
 };
 
 const PIPELINE_STAGES = [
-  { id: 'inbox', step: '01', label: '收件箱', sub: '扫描云盘待整理目录', Icon: Inbox },
-  { id: 'clean', step: '02', label: '识别文件名', sub: '番号识别与噪词清洗', Icon: Sparkles },
-  { id: 'fuse', step: '03', label: '获取元数据', sub: '多源元数据刮削补全', Icon: Layers },
-  { id: 'archive', step: '04', label: '分类归档', sub: '重命名归档与目录落库', Icon: FolderCheck },
-  { id: 'strm', step: '05', label: 'STRM & Emby', sub: '直链生成与媒体库联动', Icon: Tv },
+  { id: 'inbox', label: '收件箱', sub: '浏览待整理文件', Icon: Inbox, page: 'organize', tab: 'inbox' },
+  { id: 'clean', label: '文件识别', sub: '识别词与命名规则', Icon: Sparkles, page: 'rules', tab: 'words' },
+  { id: 'fuse', label: '信息刮削', sub: '刮削源与优先级', Icon: Layers, page: 'settings', tab: 'scraper' },
+  { id: 'archive', label: '分类归档', sub: '收件箱与分类目录', Icon: FolderCheck, page: 'settings', tab: 'storage&sub=routes' },
+  { id: 'strm', label: '播放同步', sub: '查看 STRM 同步状态', Icon: Tv, page: 'strm', tab: 'sync' },
 ] as const;
 
 function resolvePipelineStageIndex(status: SystemStatus | null): number {
@@ -718,7 +718,7 @@ export function AutoOrganizePage({
     (fieldPath, label, options) => {
       if (!config) return;
       if (!hasDriveAccess(config)) {
-        toast.warning('请先在系统设置中连接云盘');
+        toast.warning('请先在系统设置中连接云盘或选择本地目录');
         return;
       }
       const initialRef =
@@ -835,109 +835,30 @@ export function AutoOrganizePage({
             </Button>
           </>
         }
+        views={
+          <SectionTabs<OrganizeTabId>
+            id="organize"
+            label="自动整理"
+            active={currentTab === 'runs' ? 'runs' : 'run'}
+            onChange={onTabChange}
+            tabs={[
+              {
+                id: 'run',
+                label: '执行概览',
+                dot: isRunning || hasError,
+                dotTone: isRunning ? 'ok' : 'danger',
+              },
+              {
+                id: 'runs',
+                label: '整理记录',
+              },
+            ]}
+          />
+        }
       />
 
-      <div className="ow-tabs-wrap">
-        <SectionTabs<OrganizeTabId>
-          id="organize"
-          label="自动整理"
-          className="prism-seg-glass"
-          active={currentTab === 'runs' ? 'runs' : 'run'}
-          onChange={onTabChange}
-          tabs={[
-            {
-              id: 'run',
-              label: '自动整理',
-              dot: isRunning || hasError,
-              dotTone: isRunning ? 'ok' : 'danger',
-            },
-            {
-              id: 'runs',
-              label: '整理记录',
-            },
-          ]}
-        />
-      </div>
-
       {currentTab === 'run' ? (
-        <div className="stack" data-testid="auto-organize-run-tab">
-          <section
-            className="crystal-lens ow-optical-shell"
-            aria-label="整理流程"
-            data-testid="auto-organize-optical-rail"
-          >
-            <div className="ow-optical-head">
-              <span className="ow-optical-title">
-                <StatusDot
-                  tone={isCancelling ? 'warn' : isRunning ? 'ok' : hasError ? 'danger' : 'neutral'}
-                  live={isRunning}
-                />
-                整理流程
-              </span>
-              <span className="ow-pill mono tnum">
-                {isRunning
-                  ? `${phaseLabel(status?.phase ?? '')}${progressTotal > 0 ? ` · ${progressPct}%` : ''}`
-                  : hasError
-                    ? '上次运行异常'
-                    : status?.last_run_at
-                      ? `就绪 · 上次 ${formatShortTime(status.last_run_at)}`
-                      : '等待执行'}
-              </span>
-            </div>
-
-            <div
-              className={`ow-optical-rail${isRunning ? ' is-running' : ''}`}
-              role="list"
-              aria-label="整理流程阶段"
-            >
-              {PIPELINE_STAGES.map((stage, idx) => {
-                const StageIcon = stage.Icon;
-                const isStageActive = isRunning && activePipelineIdx === idx;
-                const isStageDone = isRunning && activePipelineIdx > idx;
-                return (
-                  <div key={stage.id} style={{ display: 'contents' }}>
-                    <div
-                      role="listitem"
-                      aria-current={isStageActive ? 'step' : undefined}
-                      className={[
-                        'ow-e-node',
-                        isStageActive
-                          ? isCancelling
-                            ? 'is-cancelling'
-                            : 'is-active'
-                          : isStageDone
-                            ? 'is-done'
-                            : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                    >
-                      <div className="ow-e-node-top">
-                        <span className="ow-e-step-idx">
-                          {isStageDone ? <Check size={11} aria-hidden="true" /> : null}
-                          {stage.step}
-                        </span>
-                        <span className="ow-e-icon" aria-hidden="true">
-                          <StageIcon size={13} />
-                        </span>
-                      </div>
-                      <span className="ow-e-label">{stage.label}</span>
-                      <span className="ow-e-sub">
-                        {isStageActive && status?.detail ? status.detail : stage.sub}
-                      </span>
-                    </div>
-                    {idx < PIPELINE_STAGES.length - 1 ? (
-                      <div
-                        className={`ow-e-beam${isRunning && activePipelineIdx > idx ? ' is-passed' : ''}`}
-                        aria-hidden="true"
-                      />
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
+        <div className="stack ow-run-view" data-testid="auto-organize-run-tab">
           <Panel flush className="ow-lens-panel" data-testid="auto-organize-control-panel">
             <div className="ow-control-head">
               <div className="ow-control-badges">
@@ -948,7 +869,7 @@ export function AutoOrganizePage({
                     : status?.current_run_id === 0 && status?.active_task
                       ? `正在执行 ${status.active_task}`
                       : phaseLabel(status?.phase ?? '')
-                  : needsDrive ? '请先连接云盘'
+                  : needsDrive ? '请先连接存储'
                   : needsFolders ? '请选择收件箱和存放目录'
                   : !status || !savedConfig ? '正在读取设置…'
                   : needsSave ? '请先保存更改'
@@ -985,7 +906,7 @@ export function AutoOrganizePage({
                     </Badge>
                   )
                 ) : needsDrive ? (
-                  <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}>连接云盘</Button>
+                  <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}>连接存储</Button>
                 ) : needsFolders && !needsSave ? (
                   <Button variant="primary" onClick={() => onNavigate('settings', 'storage&sub=routes')}>
                     收件箱与分类目录
@@ -1086,6 +1007,86 @@ export function AutoOrganizePage({
             </div>
           </Panel>
 
+          <section
+            className="crystal-lens ow-optical-shell"
+            aria-label="整理流程"
+            data-testid="auto-organize-optical-rail"
+          >
+            <div className="ow-optical-head">
+              <span className="ow-optical-title">
+                <StatusDot
+                  tone={isCancelling ? 'warn' : isRunning ? 'ok' : hasError ? 'danger' : 'neutral'}
+                  live={isRunning}
+                />
+                整理流程
+              </span>
+              <span className="ow-pill mono tnum">
+                {isRunning
+                  ? `${phaseLabel(status?.phase ?? '')}${progressTotal > 0 ? ` · ${progressPct}%` : ''}`
+                  : hasError
+                    ? '上次运行异常'
+                    : status?.last_run_at
+                      ? `就绪 · 上次 ${formatShortTime(status.last_run_at)}`
+                      : '点击步骤查看或配置'}
+              </span>
+            </div>
+
+            <div
+              className={`ow-optical-rail${isRunning ? ' is-running' : ''}`}
+              role="list"
+              aria-label="整理流程阶段"
+            >
+              {PIPELINE_STAGES.map((stage, idx) => {
+                const StageIcon = stage.Icon;
+                const isStageActive = isRunning && activePipelineIdx === idx;
+                const isStageDone = isRunning && activePipelineIdx > idx;
+                return (
+                  <div key={stage.id} style={{ display: 'contents' }}>
+                    <div
+                      role="listitem"
+                      aria-current={isStageActive ? 'step' : undefined}
+                      className={[
+                        'ow-e-node',
+                        isStageActive
+                          ? isCancelling
+                            ? 'is-cancelling'
+                            : 'is-active'
+                          : isStageDone
+                            ? 'is-done'
+                            : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    >
+                      <button
+                        type="button"
+                        className="ow-step-link"
+                        title={stage.sub}
+                        onClick={() => onNavigate(stage.page, stage.tab)}
+                      >
+                        <span className="ow-e-icon" aria-hidden="true">
+                          {isStageDone ? <Check size={17} /> : <StageIcon size={17} />}
+                        </span>
+                        <span className="ow-step-copy">
+                          <span className="ow-e-label">{stage.label}</span>
+                          <span className="ow-e-sub">
+                            {isStageActive && status?.detail ? status.detail : stage.sub}
+                          </span>
+                        </span>
+                      </button>
+                    </div>
+                    {idx < PIPELINE_STAGES.length - 1 ? (
+                      <div
+                        className={`ow-e-beam${isRunning && activePipelineIdx > idx ? ' is-passed' : ''}`}
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
           <div className="ow-monitor-grid">
             <Panel
               className="ow-lens-panel"
@@ -1171,7 +1172,7 @@ export function AutoOrganizePage({
               >
                 {recentLiveLogs.length === 0 ? (
                   <li className="ow-log-empty">
-                    <span className="t-meta">{isRunning ? '等待最新进度…' : '暂无日志'}</span>
+                    <span className="t-meta">{isRunning ? '等待最新进度…' : '开始整理后，这里会显示文件处理进度。'}</span>
                   </li>
                 ) : (
                   recentLiveLogs.map((entry, idx) => {
@@ -1360,13 +1361,7 @@ export function AutoOrganizePage({
                 />
               </div>
             ) : recentRuns.length === 0 ? (
-              <div className="panel-body">
-                <EmptyState
-                  compact
-                  icon={<History size={18} />}
-                  title="暂无运行记录"
-                />
-              </div>
+              <p className="ow-log-empty t-meta">暂无整理记录</p>
             ) : (
               <TableWrap>
                 <table
@@ -1446,8 +1441,8 @@ export function AutoOrganizePage({
             <Panel className="ow-lens-panel">
               {!hasDriveAccess(config) && (
                 <div className="setup-drive">
-                  <span>连接云盘后即可浏览目录。</span>
-                  <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>连接云盘</Button>
+                  <span>连接存储后即可浏览目录。</span>
+                  <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>连接存储</Button>
                 </div>
               )}
               <OrganizingFolders config={config} onChange={setConfig} onPickDir={handlePickDir}

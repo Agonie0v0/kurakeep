@@ -664,15 +664,15 @@ function embyStatusBadge(status?: string) {
             ) : null}
           </>
         }
-      />
-
-      <SectionTabs<LibraryTabId>
-        id="library"
-        label="媒体库功能模块"
-        className="media-top-tabs"
-        tabs={LIBRARY_TABS}
-        active={currentTab}
-        onChange={handleTabChange}
+        views={
+          <SectionTabs<LibraryTabId>
+            id="library"
+            label="媒体库功能模块"
+            tabs={LIBRARY_TABS}
+            active={currentTab}
+            onChange={handleTabChange}
+          />
+        }
       />
 
       <section className="panel emby-library-panel crystal-lens prism-view-glide" tabIndex={-1} aria-label="浏览媒体库">

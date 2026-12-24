@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, FolderOpen, QrCode, TestTube2, Workflow } from 'lucide-react';
+import { ChevronRight, FolderOpen, FolderTree, QrCode, TestTube2, Workflow } from 'lucide-react';
 import { useToast } from '../../components/Toast';
 import { Button, InlineRow, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -85,6 +85,25 @@ export function hasOrganizingFolders(config: PublicAppConfig): boolean {
   );
 }
 
+export function StorageRoutesLink({ config, onOpen }: { config: PublicAppConfig; onOpen: () => void }) {
+  const enabled = resolveFallbackCategories(config).filter(category => category.enabled);
+  const assigned = enabled.filter(category => category.library_dir.trim());
+  return (
+    <button type="button" className="storage-routes-link" onClick={onOpen}>
+      <FolderTree size={18} aria-hidden="true" />
+      <span>
+        <strong>收件箱与分类目录</strong>
+        <span>
+          {assigned.length
+            ? `已启用 ${enabled.length} 个分类，${assigned.length} 个已设置入库目录`
+            : '选择待整理文件的位置和各分类的入库目录'}
+        </span>
+      </span>
+      <ChevronRight size={16} aria-hidden="true" />
+    </button>
+  );
+}
+
 export interface StorageSectionProps {
   config: PublicAppConfig;
   baselineBackend?: BackendType;
@@ -159,7 +178,7 @@ export function StorageSection({
   return (
     <>
       <Block
-        title="连接云盘"
+        title="存储类型"
         actions={
           <Button size="sm" loading={testingStorage} onClick={() => void handleTestStorage()}>
             <TestTube2 size={14} aria-hidden="true" />
@@ -170,7 +189,7 @@ export function StorageSection({
         <div className="field-grid">
           <div className="field-span-2">
               <Segmented
-                ariaLabel="云盘类型"
+                ariaLabel="存储类型"
                 className="prism-seg-glass"
                 value={config.backend}
                 options={BACKEND_OPTIONS}

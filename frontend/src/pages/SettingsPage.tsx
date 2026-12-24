@@ -60,9 +60,11 @@ import {
   NotifyWebhookSection,
 } from './settings/NotifySection';
 import { DEFAULT_OPENAPI_CONFIG, OpenApiSection } from './settings/OpenApiSection';
+import { SettingsNavigation } from './settings/SettingsNavigation';
 import { SecuritySection } from './settings/SecuritySection';
 import {
   OrganizingFolders,
+  StorageRoutesLink,
   StorageSection,
   applyCategoriesSync,
   hasDriveAccess,
@@ -549,14 +551,6 @@ export function SettingsPage({
 
   useEffect(() => {
     if (anchorScrollNonce > 0) window.scrollTo({ top: 0 });
-    const rail = document.querySelector('.settings-anchor-nav');
-    const button = rail?.querySelector('[aria-current="page"]');
-    if (rail && button) {
-      const bounds = rail.getBoundingClientRect();
-      const rect = button.getBoundingClientRect();
-      if (rect.bottom > bounds.bottom) rail.scrollTop += rect.bottom - bounds.bottom;
-      if (rect.top < bounds.top) rail.scrollTop -= bounds.top - rect.top;
-    }
   }, [routeTab, effectiveSub, anchorScrollNonce]);
 
   const handleTabChange = useCallback(
@@ -817,8 +811,9 @@ export function SettingsPage({
       data-testid="settings-page"
     >
       <PageHeader
-        title="系统设置"
-        meta={activeItem.group + " / " + activeItem.label}
+        title={activeItem.group}
+        className="settings-heading"
+        meta={activeItem.label}
         actions={
           onOpenSetupWizard ? (
             <Button
@@ -840,57 +835,11 @@ export function SettingsPage({
       />
 
       <div className="settings-layout">
-        <nav
-          className="settings-anchor-nav"
-          aria-label="系统设置分类"
-          data-testid="settings-category-rail"
-        >
-          {settingsDestinations.map((item, index) => {
-            const Icon = item.icon;
-            const active = activeItem === item;
-            return (
-              <div key={item.key}>
-                {item.group !== settingsDestinations[index - 1]?.group && (
-                  <div className="settings-group-name">{item.group}</div>
-                )}
-                <button
-                  type="button"
-                  id={`settings-tab-${item.key}`}
-                  className="settings-anchor-btn"
-                  aria-current={active ? 'page' : undefined}
-                  data-testid={`settings-rail-${item.key}`}
-                  onClick={() => handleTabChange(item.tab, item.sub)}
-                >
-                  <span className="settings-anchor-btn-main">
-                    <Icon size={15} className="settings-anchor-icon" aria-hidden="true" />
-                    <span className="settings-anchor-text">{item.label}</span>
-                  </span>
-                  {indicators[item.key] ? (
-                    <span
-                      className={`settings-anchor-dot${
-                        item.key === 'account' ? ' is-danger' : ''
-                      }`}
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                </button>
-              </div>
-            );
-          })}
-        </nav>
-        <select className="settings-mobile-picker" aria-label="选择设置项" value={activeItem.key}
-          onChange={event => {
-            const item = settingsDestinations.find(entry => entry.key === event.target.value);
-            if (item) handleTabChange(item.tab, item.sub);
-          }}>
-          {[...new Set(settingsDestinations.map(item => item.group))].map(group => (
-            <optgroup label={group} key={group}>
-              {settingsDestinations.filter(item => item.group === group).map(item => (
-                <option key={item.key} value={item.key}>{item.label}{indicators[item.key] ? ' •' : ''}</option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
+        <SettingsNavigation
+          activeItem={activeItem}
+          indicators={indicators}
+          onSelect={handleTabChange}
+        />
 
         <div className="settings-main-stack">
           {isDirty && isEmbeddedView ? (
@@ -943,51 +892,51 @@ export function SettingsPage({
               {config ? (
                 <>
                   {activeItem.key === 'storage' ? (
-                  <Panel className="crystal-lens">
-                    <StorageSection
-                      config={config}
-                      baselineBackend={baselineConfig?.backend ?? config.backend}
-                      cd2TokenInput={secrets.cd2Token}
-                      cookies115Input={secrets.cookies115}
-                      onChange={setConfig}
-                      onCd2TokenChange={(cd2Token) =>
-                        setSecrets((s) => ({ ...s, cd2Token }))
-                      }
-                      onCookies115Change={(cookies115) =>
-                        setSecrets((s) => ({ ...s, cookies115 }))
-                      }
-                      onP115QRSuccess={handleP115QRSuccess}
-                    />
-                  </Panel>
-
-                  ) : (
-                  <div id="settings-routes-block" className="settings-section-anchor">
                     <Panel className="crystal-lens">
-                      <Block
-                        title="收件箱与分类目录"
-                        hint="配置待整理收件箱与各分类目标媒体库目录，支持浏览云盘或本地路径。"
-                      >
-                        <OrganizingFolders
-                          config={config}
-                          onChange={setConfig}
-                          onPickDir={handlePickDir}
-                          onArticle={() => {
-                            if (isDirty) {
-                              toast.warning('请先保存或撤销当前设置更改');
-                            } else {
-                              handleTabChange('organize', 'article');
-                            }
-                          }}
-                        />
-                      </Block>
+                      <StorageSection
+                        config={config}
+                        baselineBackend={baselineConfig?.backend ?? config.backend}
+                        cd2TokenInput={secrets.cd2Token}
+                        cookies115Input={secrets.cookies115}
+                        onChange={setConfig}
+                        onCd2TokenChange={(cd2Token) =>
+                          setSecrets((s) => ({ ...s, cd2Token }))
+                        }
+                        onCookies115Change={(cookies115) =>
+                          setSecrets((s) => ({ ...s, cookies115 }))
+                        }
+                        onP115QRSuccess={handleP115QRSuccess}
+                      />
+                      <StorageRoutesLink
+                        config={config}
+                        onOpen={() => handleTabChange('storage', 'routes')}
+                      />
                     </Panel>
-                  </div>
-
+                  ) : (
+                    <div id="settings-routes-block" className="settings-section-anchor">
+                      <Panel className="crystal-lens">
+                        <Block
+                          title="收件箱与分类目录"
+                          hint="配置待整理收件箱与各分类目标媒体库目录，支持浏览云盘或本地路径。"
+                        >
+                          <OrganizingFolders
+                            config={config}
+                            onChange={setConfig}
+                            onPickDir={handlePickDir}
+                            onArticle={() => {
+                              if (isDirty) {
+                                toast.warning('请先保存或撤销当前设置更改');
+                              } else {
+                                handleTabChange('organize', 'article');
+                              }
+                            }}
+                          />
+                        </Block>
+                      </Panel>
+                    </div>
                   )}
-                  {activeItem.key === 'storage' && <div className="setup-next">
-                    <Button onClick={() => handleTabChange('storage', 'routes')}>设置收件箱与分类目录</Button>
-                  </div>}
-                  {activeItem.key === 'routes' && onNavigate &&
+                  {activeItem.key === 'routes' &&
+                  onNavigate &&
                   hasDriveAccess(config) &&
                   hasOrganizingFolders(config) &&
                   !isDirty ? (

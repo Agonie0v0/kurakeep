@@ -146,48 +146,33 @@
   letter-spacing: -0.01em;
 }
 
+.ow-run-view.stack { gap: var(--sp-4); }
+
 .ow-optical-rail {
   display: grid;
-  grid-template-columns:
-    minmax(8.75rem, 1fr)
-    auto
-    minmax(8.75rem, 1fr)
-    auto
-    minmax(8.75rem, 1fr)
-    auto
-    minmax(8.75rem, 1fr)
-    auto
-    minmax(8.75rem, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr) auto) minmax(0, 1fr);
   align-items: center;
-  gap: 0.5rem;
-  overflow-x: auto;
-  padding-bottom: 0.125rem;
-  scrollbar-width: none;
+  gap: .4rem;
 }
-
-.ow-optical-rail::-webkit-scrollbar {
-  display: none;
-}
-
 .ow-e-node {
   position: relative;
-  display: grid;
-  gap: 0.25rem;
-  padding: 0.75rem 0.875rem;
-  border-radius: 16px;
-  background: var(--prism-lens-strong);
-  border: 1px solid var(--prism-hairline);
-  box-shadow: inset 0 1px 0 var(--prism-border);
+  border-radius: 14px;
+  border: 1px solid transparent;
   min-width: 0;
-  text-align: left;
-  transition:
-    transform 0.22s var(--prism-ease),
-    border-color 0.22s var(--prism-ease),
-    box-shadow 0.24s var(--prism-ease),
-    background 0.24s var(--prism-ease);
+  transition: transform .2s var(--prism-ease), background .2s, border-color .2s;
 }
-
+.ow-step-link {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  padding: .55rem .45rem;
+  border-radius: inherit;
+  text-align: left;
+}
+.ow-step-copy { display: grid; gap: 3px; min-width: 0; }
 .ow-e-node:hover {
+  background: var(--prism-lens-strong);
   transform: translateY(-1px);
   border-color: var(--prism-hairline-hi);
 }
@@ -222,40 +207,14 @@
     0 10px 24px color-mix(in srgb, var(--warn) 22%, transparent);
 }
 
-.ow-e-node-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.375rem;
-}
-
-.ow-e-step-idx {
-  font-family: var(--mono);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  color: var(--muted);
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3125rem;
-}
-
-.ow-e-node.is-active .ow-e-step-idx {
-  color: var(--dyn-b);
-}
-
-.ow-e-node.is-done .ow-e-step-idx {
-  color: var(--ok);
-}
-
 .ow-e-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
   display: grid;
   place-items: center;
-  background: var(--prism-lens-soft);
-  border: 1px solid var(--prism-hairline);
-  color: var(--ink-2);
+  background: var(--accent-soft);
+  color: var(--accent);
   flex-shrink: 0;
 }
 
@@ -282,7 +241,7 @@
 }
 
 .ow-e-sub {
-  font-size: 0.72rem;
+  font-size: 0.75rem;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -290,8 +249,8 @@
 }
 
 .ow-e-beam {
-  width: 26px;
-  height: 4px;
+  width: clamp(10px, 1.7vw, 26px);
+  height: 3px;
   border-radius: 999px;
   background: var(--prism-hairline-hi);
   position: relative;
@@ -308,7 +267,7 @@
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, transparent, var(--dyn-b), var(--dyn-c));
-  animation: ow-beam-flow 1.85s linear infinite;
+  opacity: 0;
 }
 
 .ow-e-beam.is-passed {
@@ -320,7 +279,8 @@
 }
 
 .ow-optical-rail.is-running .ow-e-beam::after {
-  animation-duration: 0.56s;
+  opacity: 1;
+  animation: ow-beam-flow 1s linear infinite;
   background: linear-gradient(90deg, transparent, var(--dyn-b), var(--dyn-c), var(--dyn-a));
 }
 
@@ -641,6 +601,20 @@
   min-width: 0;
 }
 
+.ow-lens-panel:has(.ow-log-empty),
+.ow-lens-panel:has(.ow-log-empty) > .panel-body {
+  display: flex;
+  flex-direction: column;
+}
+.ow-lens-panel:has(.ow-log-empty) { align-self: stretch; }
+.ow-lens-panel:has(.ow-log-empty) > .panel-body { flex: 1; }
+.ow-log-list:has(.ow-log-empty) {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+}
+
 .ow-log-empty {
   padding: var(--sp-6) var(--sp-4);
   text-align: center;
@@ -850,9 +824,7 @@
     gap: 0.6875rem;
   }
 
-  .ow-e-node {
-    padding: 0.875rem 1rem;
-  }
+  .ow-step-link { padding: .875rem 1rem; }
 
   .ow-e-beam {
     width: clamp(26px, 2.2vw, 44px);
@@ -870,6 +842,9 @@
 
 /* ---- 响应式断点 ---- */
 @media (max-width: 1199px) {
+  .ow-step-link { flex-direction: column; gap: 5px; text-align: center; }
+  .ow-step-copy { width: 100%; }
+  .ow-e-sub { white-space: normal; overflow-wrap: anywhere; }
   .ow-control-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -915,22 +890,25 @@
   .ow-page .kk-dirty-bar {
     border-radius: 20px;
   }
+
+  .ow-optical-rail { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+  .ow-optical-head { margin-bottom: .375rem; }
+  .ow-optical-head .ow-pill { white-space: normal; }
+  .ow-optical-rail .ow-e-beam, .ow-e-sub { display: none; }
+  .ow-e-label { font-size: .75rem; white-space: normal; overflow-wrap: anywhere; }
+  .ow-step-link { padding: 6px 1px; }
+  .ow-e-node { align-self: stretch; }
 }
 
 @media (max-width: 640px) {
-  .ow-control-metrics {
-    grid-template-columns: minmax(0, 1fr);
+  .ow-control-metrics .ow-metric {
+    padding: .625rem .75rem;
+    gap: .25rem;
+    overflow-wrap: anywhere;
   }
-
-  .ow-metric {
-    border-right: 0;
-    border-top: 1px solid var(--prism-hairline);
-    padding: 0.6875rem 0.875rem;
-  }
-
-  .ow-metric:first-child {
-    border-top: 0;
-  }
+  .ow-metric-value { font-size: .8125rem; }
+  .ow-metric-head { flex-wrap: wrap; gap: .25rem; }
+  .ow-e-label { text-wrap: balance; }
 }
 
 @media (prefers-reduced-motion: reduce) {

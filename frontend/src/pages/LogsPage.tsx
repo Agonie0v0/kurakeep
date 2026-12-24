@@ -103,25 +103,30 @@ export function LogsPage({
 
   return (
     <div className="stack prism-view-glide" data-testid="ops-page">
-      <PageHeader title="日志与备份" meta={headerMeta} />
-      <SectionTabs<OpsTabId>
-        id="ops"
-        label="日志与备份标签"
-        className="prism-seg-glass"
-        active={activeRoute}
-        onChange={handleTabChange}
-        tabs={[
-          { id: 'logs', label: '实时日志' },
-          { id: 'runs', label: '批次与回滚', dot: isRunning, dotTone: 'ok' },
-          {
-            id: 'health',
-            label: '系统体检',
-            dot: Boolean(hasError || hasDiagIssue),
-            dotTone: 'danger',
-          },
-          { id: 'backup', label: '备份与恢复' },
-        ]}
+      <PageHeader
+        title="日志与备份"
+        meta={headerMeta}
+        views={
+          <SectionTabs<OpsTabId>
+            id="ops"
+            label="日志与备份标签"
+            active={activeRoute}
+            onChange={handleTabChange}
+            tabs={[
+              { id: 'logs', label: '实时日志' },
+              { id: 'runs', label: '批次与回滚', dot: isRunning, dotTone: 'ok' },
+              {
+                id: 'health',
+                label: '系统体检',
+                dot: Boolean(hasError || hasDiagIssue),
+                dotTone: 'danger',
+              },
+              { id: 'backup', label: '备份与恢复' },
+            ]}
+          />
+        }
       />
+
       {activeRoute === 'logs' ? (
         <LiveLogsTab
           liveLogs={liveLogs}

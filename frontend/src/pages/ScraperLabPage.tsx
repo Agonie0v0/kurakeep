@@ -342,7 +342,7 @@ export function ScraperSearchLab({
             </InlineRow>
           </InlineRow>
 
-          <form onSubmit={onSubmit} className="u-flex u-gap-2">
+          <form onSubmit={onSubmit} className="u-flex u-gap-2 u-min-w-0">
             <input
               className="input mono u-flex-1"
               value={query}

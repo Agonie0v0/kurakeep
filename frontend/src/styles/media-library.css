@@ -1,10 +1,6 @@
 /* ==================== media-library.css：媒体库样式 ====================
    完全基于 tokens.css / themes.css 语义令牌构建，兼容全部 10 套浅/深色主题。 */
 
-.media-top-tabs {
-  margin-bottom: var(--sp-4);
-}
-
 /* ---- 多选卡片包裹与悬浮勾选框 ---- */
 .media-tile-wrap {
   position: relative;
@@ -435,6 +431,10 @@
 }
 
 /* ---- 资源补齐缺失统计卡 ---- */
+@media (max-width: 600px) {
+  .emby-toolbar.backfill-toolbar { grid-template-columns: minmax(0, 1fr); }
+}
+
 .media-missing-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr));

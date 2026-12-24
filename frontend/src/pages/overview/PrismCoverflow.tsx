@@ -216,6 +216,7 @@ export function PrismCoverflow({
     const el = arenaRef.current;
     if (!el || count <= 1) return;
     const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
       const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
       if (Math.abs(delta) < 12) return;
       const now = Date.now();
@@ -234,7 +235,7 @@ export function PrismCoverflow({
   const handleArenaPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const el = arenaRef.current;
     if (!el) return;
-    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    if (!window.matchMedia('(hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference)').matches) return;
     const r = el.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
     const px = ((e.clientX - r.left) / r.width - 0.5) * 9;
@@ -275,7 +276,10 @@ export function PrismCoverflow({
   const privacyMeta = PRIVACY_LEVEL_META[privacyLevel];
 
   return (
-    <section className="coverflow-stage" aria-label="最近入库封面轮播">
+    <section
+      className={focusedItem ? 'coverflow-stage' : 'coverflow-stage is-empty'}
+      aria-label={focusedItem ? '最近入库封面轮播' : '入库准备'}
+    >
       <div className="coverflow-halo" aria-hidden="true" />
       <div className="coverflow-floor" aria-hidden="true" />
 
@@ -288,6 +292,7 @@ export function PrismCoverflow({
           onPointerLeave={handleArenaPointerLeave}
           onPointerDown={handleArenaPointerDown}
           onPointerUp={handleArenaPointerUp}
+          onPointerCancel={() => { dragStartXRef.current = null; }}
         >
           {arcItems.map((item, idx) => {
             let off = (idx - safeIdx + count) % count;
@@ -316,9 +321,10 @@ export function PrismCoverflow({
                 key={item.id}
                 type="button"
                 className={`arc-card${isFront && peekFront ? ' is-peek' : ''}${
-                  d === 4 ? ' is-outer-4' : d === 3 ? ' is-outer-3' : ''
+                  d === 4 ? ' is-outer-4' : d === 3 ? ' is-outer-3' : d === 2 ? ' is-outer-2' : ''
                 }`}
                 data-testid="overview-poster-card"
+                tabIndex={isFront ? 0 : -1}
                 data-front={isFront ? 'true' : 'false'}
                 style={cardStyle}
                 title={itemDisplayTitle(item)}
@@ -373,9 +379,13 @@ export function PrismCoverflow({
             <Clapperboard size={26} />
           </div>
           <div className="coverflow-empty-copy">
-            <h2>欢迎使用 KuraKeep</h2>
+            <h2>{configured ? '还没有最近入库记录' : hasDrive ? '设置整理目录' : '连接你的存储'}</h2>
             <p>
-              媒体库暂无已入库影片。完成目录配置、新建离线下载，或从收件箱手动整理后，最新入库封面将在此展示。
+              {configured
+                ? '从收件箱选择文件，或新建离线下载。入库后就能在这里浏览封面。'
+                : hasDrive
+                  ? '指定收件箱和分类目录后，就可以预览文件去向。'
+                  : '选择本地目录、CloudDrive2 或 115 网盘，然后设置收件箱和存放目录。'}
             </p>
           </div>
           <div className="coverflow-empty-actions">
@@ -404,7 +414,7 @@ export function PrismCoverflow({
                 onClick={() => onNavigate('settings', 'storage')}
               >
                 <Cloud size={14} />
-                连接云盘
+                连接存储
               </button>
             ) : null}
             <button type="button" className="p-btn is-sm" onClick={onNewOffline}>
@@ -426,26 +436,26 @@ export function PrismCoverflow({
       {/* Floating Frosted Glass Hero Control Ribbon */}
       <div className="hero-ribbon" aria-label="轮播控制条">
         <div className="hero-ribbon-left">
-          <div className="coverflow-step-group">
-            <button
-              type="button"
-              className="prism-glass-orb coverflow-icon-btn"
-              disabled={count <= 1}
-              onClick={() => stepArc(-1)}
-              aria-label="上一部"
-            >
-              <ChevronLeft size={15} />
-            </button>
-            <button
-              type="button"
-              className="prism-glass-orb coverflow-icon-btn"
-              disabled={count <= 1}
-              onClick={() => stepArc(1)}
-              aria-label="下一部"
-            >
-              <ChevronRight size={15} />
-            </button>
-          </div>
+          {count > 1 && (
+            <div className="coverflow-step-group">
+              <button
+                type="button"
+                className="prism-glass-orb coverflow-icon-btn"
+                onClick={() => stepArc(-1)}
+                aria-label="上一部"
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <button
+                type="button"
+                className="prism-glass-orb coverflow-icon-btn"
+                onClick={() => stepArc(1)}
+                aria-label="下一部"
+              >
+                <ChevronRight size={15} />
+              </button>
+            </div>
+          )}
 
           {focusedItem ? (
             <div className="coverflow-strip-meta">
@@ -473,13 +483,12 @@ export function PrismCoverflow({
                 </span>
               ) : null}
               {count > 1 ? (
-                <span className="arc-dots" role="tablist" aria-label="切换封面焦点">
+                <span className="arc-dots" role="group" aria-label="选择封面">
                   {arcItems.map((m, i) => (
                     <button
                       key={m.id}
                       type="button"
-                      role="tab"
-                      aria-selected={i === safeIdx}
+                      aria-pressed={i === safeIdx}
                       className={i === safeIdx ? 'is-on' : ''}
                       onClick={() => {
                         setArcIdx(i);
@@ -500,7 +509,7 @@ export function PrismCoverflow({
                     ? showNext
                       ? `下次自动整理：${formatShortTime(status?.next_run_at)}`
                       : `上次整理：${formatShortTime(status?.last_run_at)}`
-                    : `隐私遮罩：${privacyMeta.label} · 整理入库后展示最新封面`}
+                    : `封面隐私：${privacyMeta.label}`}
               </span>
             </div>
           )}

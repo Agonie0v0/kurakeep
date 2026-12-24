@@ -6,7 +6,7 @@
    ============================================================================ */
 
 .prism-overview {
-  container-type: inline-size;
+  container: overview / inline-size;
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
@@ -35,7 +35,7 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: clamp(10px, 1.4dvh, 18px);
+  gap: clamp(12px, 1.8dvh, 22px);
 }
 
 /* ---------- Shared Pill Buttons & Badges ---------- */
@@ -80,11 +80,9 @@
   font-size: 11.5px;
 }
 .prism-overview .p-btn.is-prism {
-  color: #fff;
-  background: linear-gradient(125deg, var(--dyn-b), var(--dyn-c) 56%, var(--dyn-a));
-  box-shadow:
-    0 10px 24px color-mix(in srgb, var(--dyn-b) 36%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  color: var(--on-accent);
+  background: var(--prism-action);
+  box-shadow: var(--prism-action-shadow);
 }
 .prism-overview .p-btn.is-prism::after {
   content: '';
@@ -249,7 +247,9 @@
 .coverflow-arena {
   position: relative;
   width: 100%;
-  height: clamp(210px, 30dvh, 376px);
+  --poster: clamp(137px, min(15cqw, 21.5dvh), 285px);
+  --pitch: min(13.4cqw, calc(var(--poster) * 1.09));
+  height: calc(var(--poster) / .7 + 28px);
   perspective: 1500px;
   transform-style: preserve-3d;
   user-select: none;
@@ -263,11 +263,11 @@
 .arc-card {
   position: absolute;
   left: 50%;
-  top: 48%;
-  width: clamp(134px, min(13.4vw, 21.8dvh), 246px);
+  top: 50%;
+  width: var(--poster);
   aspect-ratio: 0.7;
-  margin-left: calc(clamp(134px, min(13.4vw, 21.8dvh), 246px) / -2);
-  margin-top: calc(clamp(134px, min(13.4vw, 21.8dvh), 246px) / 0.7 / -2);
+  margin-left: calc(var(--poster) / -2);
+  margin-top: calc(var(--poster) / -1.4);
   border-radius: 20px;
   overflow: hidden;
   padding: 0;
@@ -276,10 +276,10 @@
     0 24px 48px rgba(10, 18, 42, 0.28),
     0 0 0 1px rgba(255, 255, 255, 0.56);
   transform:
-    translate3d(calc(var(--i) * 86%), calc(var(--d) * 14px), calc(var(--d) * -96px))
-    rotateY(calc(var(--i) * -19deg + var(--px, 0deg)))
+    translate3d(calc(var(--i) * var(--pitch)), calc(var(--d) * 9px), calc(var(--d) * -86px))
+    rotateY(calc(var(--i) * -14deg + var(--px, 0deg)))
     rotateX(var(--py, 0deg))
-    scale(calc(1 - var(--d) * 0.075));
+    scale(calc(1 - var(--d) * .055));
   transition:
     transform 0.62s var(--prism-ease),
     filter 0.42s,
@@ -296,12 +296,14 @@
   filter: brightness(1.04) saturate(1.14);
 }
 
-/* Gracefully hide outer curved cards on narrower screens so zero clipping occurs */
-@media (max-width: 1580px) {
-  .arc-card.is-outer-4 { opacity: 0 !important; pointer-events: none !important; }
+/* Leave room for the perspective of each outer poster. */
+@container overview (max-width: 1179px) {
+  .arc-card.is-outer-4 { visibility: hidden; }
+  .coverflow-arena { --pitch: min(16cqw, var(--poster)); }
 }
-@media (max-width: 960px) {
-  .arc-card.is-outer-3 { opacity: 0 !important; pointer-events: none !important; }
+@container overview (max-width: 840px) {
+  .arc-card.is-outer-3 { visibility: hidden; }
+  .coverflow-arena { --pitch: min(21cqw, var(--poster)); }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -367,7 +369,13 @@
   z-index: 7;
   pointer-events: none;
 }
-.arc-top-badges .prism-badge { max-width: 62%; }
+.arc-top-badges .prism-badge {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 0 1 auto;
+}
+.arc-top-badges .b-prism { flex-shrink: 0; max-width: 50%; }
 .arc-meta {
   position: absolute;
   left: 12px;
@@ -401,8 +409,8 @@
 .hero-ribbon {
   position: relative;
   z-index: 4;
-  width: min(100%, 1080px);
-  margin-top: -2px;
+  width: min(100%, 1120px);
+  margin-top: 2px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -433,6 +441,13 @@
   min-width: 0;
   flex: 1 1 auto;
 }
+.coverflow-strip-meta > .prism-badge {
+  display: block;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.coverflow-strip-meta > .cat-pill { max-width: 24%; }
 .coverflow-strip-title {
   font-size: 13px;
   font-weight: 660;
@@ -457,19 +472,33 @@
 .hero-ribbon-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 
 /* Empty Library Welcome Stage */
+.coverflow-stage.is-empty {
+  width: 100%;
+  gap: 12px;
+  overflow: visible;
+}
+.coverflow-stage.is-empty .coverflow-floor,
+.coverflow-stage.is-empty .coverflow-halo { display: none; }
+.coverflow-stage.is-empty .hero-ribbon {
+  width: 100%;
+  padding: 0 4px;
+  margin: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 .coverflow-empty {
-  position: relative;
-  z-index: 2;
-  width: min(100%, 720px);
-  margin: 14px auto 18px;
-  padding: 26px 24px;
+  width: 100%;
+  padding: clamp(24px, 4dvh, 54px) clamp(20px, 3vw, 56px);
   display: flex;
-  flex-direction: column;
   align-items: center;
-  text-align: center;
-  gap: 10px;
+  gap: clamp(12px, 1.6vw, 26px);
+  background: linear-gradient(110deg, var(--prism-lens-strong), var(--prism-lens-soft));
 }
 .coverflow-empty-emblem {
+  flex: none;
   width: 54px;
   height: 54px;
   border-radius: 16px;
@@ -479,19 +508,19 @@
   color: #fff;
   box-shadow: 0 12px 28px color-mix(in srgb, var(--dyn-b) 34%, transparent);
 }
-.coverflow-empty-copy h2 { margin: 0; font-size: 17px; font-weight: 700; color: var(--ink); }
-.coverflow-empty-copy p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); line-height: 1.5; }
-.coverflow-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
+.coverflow-empty-copy h2 { margin: 0; font-size: clamp(19px, 1.6vw, 29px); font-weight: 700; color: var(--ink); }
+.coverflow-empty-copy p { margin: 6px 0 0; font-size: 14px; color: var(--ink-2); line-height: 1.5; }
+.coverflow-empty-actions { display: flex; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 /* ============================================================================
    LOWER DECK: FULL-WIDTH 4-COLUMN ASYMMETRIC GLASS BENTO DECK
    ============================================================================ */
 .bento-deck {
   display: grid;
-  grid-template-columns: minmax(270px, 1.08fr) minmax(340px, 1.52fr) minmax(270px, 1.08fr) minmax(275px, 1.12fr);
+  grid-template-columns: minmax(275px, 1.08fr) minmax(300px, 1.38fr) minmax(235px, 1fr) minmax(296px, 1.18fr);
   gap: clamp(10px, 1.1vw, 16px);
   align-items: stretch;
-  min-height: clamp(305px, 38dvh, 435px);
+  min-height: clamp(302px, 38dvh, 462px);
 }
 
 .bento-card {
@@ -499,7 +528,7 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 10px;
-  padding: 13px 15px;
+  padding: clamp(12px, 1.55dvh, 20px) clamp(12px, 1vw, 22px);
   min-width: 0;
 }
 
@@ -523,7 +552,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 13.5px;
+  font-size: clamp(14px, .85vw, 17px);
   font-weight: 680;
   color: var(--ink);
   white-space: nowrap;
@@ -740,12 +769,13 @@
 }
 .wave-tip {
   position: absolute;
-  transform: translate(-50%, -115%);
+  max-width: 96%;
+  flex-wrap: wrap;
   z-index: 8;
   pointer-events: none;
   padding: 5px 10px;
   border-radius: 10px;
-  background: var(--prism-lens-strong);
+  background: var(--surface-solid);
   border: 1px solid var(--prism-border);
   box-shadow: var(--prism-shadow);
   font-size: 11px;
@@ -771,7 +801,7 @@
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: space-evenly;
   gap: 4px;
 }
 .recent-row {
@@ -891,7 +921,14 @@
 }
 .review-mini-row.is-cleared { opacity: 0; transform: translateX(12px); }
 .review-mini-meta { min-width: 0; flex: 1 1 auto; }
-.review-mini-top { display: flex; align-items: center; gap: 5px; font-size: 11.5px; }
+.review-mini-top { display: grid; gap: 3px; font-size: 11.5px; }
+.review-mini-top .prism-badge {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .review-mini-actions { display: inline-flex; gap: 4px; flex: none; }
 
 .status-inline-pill {
@@ -936,6 +973,7 @@
 .maint-cell-muted { font-size: 11px; color: var(--muted); }
 
 /* 3x2 Compact Shortcut Tiles */
+.bento-ops-card { container: tasks / inline-size; }
 .shortcut-grid-inline {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -973,7 +1011,7 @@
 .shortcut-tile-icon.tint-3 { background: color-mix(in srgb, var(--cyan-icon) 14%, transparent); color: var(--cyan-icon); }
 .shortcut-tile-icon.tint-4 { background: color-mix(in srgb, var(--rose-icon) 14%, transparent); color: var(--rose-icon); }
 .shortcut-tile-icon.tint-5 { background: var(--ok-soft); color: var(--ok); }
-.shortcut-tile-label { font-size: 11.5px; font-weight: 600; color: var(--ink); }
+.shortcut-tile-label { font-size: 12px; font-weight: 600; color: var(--ink); }
 
 /* ---------- Modals (CapacityDialog & ShortcutsModal) ---------- */
 .capacity-list { display: flex; flex-direction: column; gap: 12px; font-size: 13px; color: var(--ink-2); }
@@ -1013,59 +1051,97 @@
   place-items: center;
 }
 
-/* ============================================================================
-   FLUID MULTI-RESOLUTION & MULTI-DPI RESPONSIVE BREAKPOINTS
-   Covers: 2560x1320 (2K@100%), 2048x1030 (2K@125%), 1920x980 (1080p@100%),
-           1706x860 (2K@150%), 1536x780 (1080p@125%), 1440x820, 1280x720, 390x844
-   ============================================================================ */
-@media (max-width: 1519px) {
-  .bento-deck {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    min-height: 0;
-  }
-  .spatial-overview-shell {
-    min-height: 0;
+/* Use actual panel width so display scaling and split windows behave alike. */
+@container tasks (max-width: 325px) {
+  .shortcut-grid-inline { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shortcut-tile { padding: 4px 7px; }
+  .ops-strip-cell { padding: 6px; }
+  .ops-strip-head { flex-wrap: wrap; }
+  .ops-strip-link { gap: 3px; }
+  .ops-strip-head .lens-chip-btn { padding-inline: 6px; }
+  .maint-cell { padding: 6px; flex-wrap: wrap; }
+}
+@container overview (min-width: 1180px) and (max-width: 1460px) {
+  .bento-deck { gap: 12px; }
+  .bento-card { gap: 8px; padding: 12px; }
+  .liquid-row { gap: 10px; }
+  .liquid-orb { width: 72px; height: 72px; }
+  .lens-chip-row .prism-badge, .health-pills .prism-badge { padding-inline: 6px; }
+  .lens-dual-actions .p-btn { padding-inline: 6px; gap: 3px; }
+  .lens-seg-mini button { padding-inline: 6px; }
+  .wave-hint { display: none; }
+  .wave-legend-badges { gap: 4px; }
+  .wave-legend-badges .prism-badge { padding-inline: 6px; }
+  .lens-dual-actions.is-triple .p-btn svg { display: none; }
+}
+@container overview (max-width: 1179px) {
+  .bento-deck { grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 0; }
+  .spatial-overview-shell { min-height: 0; }
+  .coverflow-empty { flex-wrap: wrap; }
+  .coverflow-empty-actions { margin-left: 0; }
+}
+@container overview (max-width: 880px) {
+  .coverflow-strip-size { display: none; }
+  .coverflow-empty { flex-direction: column; text-align: center; }
+  .coverflow-empty-actions { justify-content: center; }
+}
+@container overview (max-width: 690px) {
+  .hero-ribbon { border-radius: 18px; flex-wrap: wrap; padding: 9px 11px; gap: 8px; }
+  .hero-ribbon-left { flex-basis: 100%; }
+  .hero-ribbon-actions { width: 100%; justify-content: flex-end; }
+  .hero-ribbon-actions .overview-link-btn { margin-left: auto; }
+  .coverflow-stage.is-empty .hero-ribbon-left { flex-basis: auto; }
+  .coverflow-stage.is-empty .hero-ribbon-actions { width: auto; }
+  .bento-deck { grid-template-columns: minmax(0, 1fr); }
+  .bento-engine-card { order: -2; }
+  .bento-ops-card { order: -1; }
+  .coverflow-arena { --poster: clamp(128px, 34cqw, 166px); --pitch: 19cqw; }
+  .arc-dots { display: none; }
+  .lens-dual-actions .p-btn { padding-inline: 6px; }
+  .lens-dual-actions.is-triple .p-btn svg { display: none; }
+  .lens-seg-mini button { padding-inline: 7px; }
+  .lens-dual-actions .p-btn, .shortcut-tile, .maint-cell { min-height: 40px; }
+  .hero-ribbon-actions { gap: 4px; flex-wrap: wrap; }
+}
+@container overview (max-width: 449px) {
+  .coverflow-arena { --pitch: 22cqw; }
+  .arc-card.is-outer-2 { visibility: hidden; }
+  .coverflow-empty { padding: 18px 12px; }
+  .coverflow-empty-actions .p-btn { padding-inline: 8px; }
+  .coverflow-strip-empty-note { white-space: normal; }
+  .coverflow-strip-meta { gap: 5px; }
+  .hero-ribbon .p-btn.is-xs { padding-inline: 8px; }
+}
+@container overview (max-width: 350px) {
+  .hero-ribbon .cat-pill, .hero-ribbon-actions .p-btn svg { display: none; }
+  .health-pills .prism-badge { padding-inline: 5px; }
+  .liquid-row { gap: 8px; }
+  .lens-seg-mini button { padding-inline: 6px; }
+}
+@media (max-height: 835px) {
+  @container overview (min-width: 1180px) {
+    .coverflow-arena {
+      --poster: clamp(120px, calc(62dvh - 324px), 175px);
+      height: calc(var(--poster) / .7 + 22px);
+    }
+    .spatial-overview-shell { gap: 10px; }
+    .bento-deck { min-height: 0; }
+    .bento-card { gap: 6px; padding-block: 10px; }
+    .card-main, .status-stack { gap: 6px; }
+    .cat-breakdown { gap: 3px; }
+    .recent-row { padding-block: 3px; }
+    .health-pills { gap: 3px; }
+    .health-pills .prism-badge { padding-inline: 5px; }
+    .maint-cell { padding-block: 5px; }
+    .shortcut-tile { padding-block: 4px; }
   }
 }
-
-@media (max-width: 900px) {
-  .bento-deck {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .hero-ribbon {
-    border-radius: 20px;
-    flex-wrap: wrap;
-    padding: 9px 11px;
-  }
-  .hero-ribbon-actions {
-    width: 100%;
-    justify-content: flex-end;
-  }
+@media (min-height: 980px) and (min-width: 1600px) {
+  .card-main { justify-content: space-evenly; }
+  .bento-deck .recent-title, .shortcut-tile-label, .maint-cell-label { font-size: 13px; }
+  .recent-row { flex: 1; }
+  .shortcut-tile { min-height: 44px; }
 }
-
-@media (max-width: 600px) {
-  .coverflow-arena {
-    height: 222px;
-  }
-  .arc-card {
-    width: 136px;
-    margin-left: -68px;
-    margin-top: -97px;
-    transform:
-      translate3d(calc(var(--i) * 68%), calc(var(--d) * 12px), calc(var(--d) * -86px))
-      rotateY(calc(var(--i) * -18deg + var(--px, 0deg)))
-      rotateX(var(--py, 0deg))
-      scale(calc(1 - var(--d) * 0.09));
-  }
-  .coverflow-strip-size,
-  .arc-dots {
-    display: none;
-  }
-  .shortcut-grid-inline {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .liquid-wave,
   .orb-bubbles i,

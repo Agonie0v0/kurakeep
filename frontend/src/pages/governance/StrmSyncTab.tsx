@@ -269,10 +269,10 @@ export function StrmSyncTab({
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => onNavigate('strm', 'config')}
+                  onClick={() => onNavigate('settings', 'streaming&sub=strm')}
                 >
                   <SettingsIcon size={14} aria-hidden="true" />
-                  前往「生成与 302 配置」开启
+                  打开 STRM 与直链设置
                 </Button>
               ) : undefined
             }
@@ -316,10 +316,10 @@ export function StrmSyncTab({
           {onNavigate ? (
             <Button
               size="sm"
-              onClick={() => onNavigate('strm', 'config')}
+              onClick={() => onNavigate('settings', 'streaming&sub=strm')}
             >
               <SettingsIcon size={14} aria-hidden="true" />
-              生成与 302 配置
+              STRM 与直链设置
             </Button>
           ) : null}
         </div>

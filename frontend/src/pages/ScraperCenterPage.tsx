@@ -1021,7 +1021,14 @@ export function ScraperCenterPage({
                 data-testid="scraper-goto-settings-btn"
               >
                 <Settings2 size={14} aria-hidden="true" />
-                刮削与水印设置
+                刮削数据源
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => onNavigate('settings', 'scraper&sub=media')}
+              >
+                文件输出与水印
               </Button>
             </InlineRow>
           }

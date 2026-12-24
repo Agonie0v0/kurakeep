@@ -556,7 +556,7 @@ export function StrmSection({
                   label="HMAC 签名密钥（sign_secret）"
                   hint="服务端加密保存用于校验 /strm/play 请求签名，不明文暴露给前端。"
                   extra={
-                    <InlineRow gap="2">
+                    <InlineRow gap="2" wrap>
                       <Badge variant={strm.sign_secret_set ? 'ok' : 'neutral'}>
                         {strm.sign_secret_set
                           ? `已配置 ${strm.sign_secret_masked}`

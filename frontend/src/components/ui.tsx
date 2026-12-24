@@ -612,22 +612,25 @@ function cx(...parts: Array<string | false | null | undefined>): string {
 
 export function PageHeader({
   title,
+  views,
   meta,
   actions,
   className,
 }: {
   title: ReactNode;
+  views?: ReactNode;
   /** 标题右侧的元信息（计数、说明等） */
   meta?: ReactNode;
   actions?: ReactNode;
   className?: string;
 }) {
   return (
-    <header className={cx('page-head', className)}>
+    <header className={cx('page-head', Boolean(views) && 'has-views', className)}>
       <div className="page-head-left">
         <h1 className="t-page">{title}</h1>
         {meta ? <span className="t-meta">{meta}</span> : null}
       </div>
+      {views}
       {actions ? <div className="page-actions">{actions}</div> : null}
     </header>
   );

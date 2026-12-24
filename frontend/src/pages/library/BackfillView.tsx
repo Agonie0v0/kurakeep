@@ -407,7 +407,7 @@ export function BackfillView({
   return (
     <div data-testid="media-backfill-view">
       {/* 筛选与一键发起条 */}
-      <div className="emby-toolbar">
+      <div className="emby-toolbar backfill-toolbar">
         <InlineRow gap="2" wrap>
           <select
             className="input emby-filter-select"

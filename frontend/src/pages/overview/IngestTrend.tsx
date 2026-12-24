@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { BarChart3, TrendingUp } from 'lucide-react';
 import { useCategories } from '../../lib/categories';
 import type { DailyStat } from '../../types/api';
@@ -86,6 +86,9 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
   }, []);
 
   const series = useMemo(() => days.slice(-range), [days, range]);
+  const periodLabel = series.length > 0 && series.length < range
+    ? `可用 ${series.length} 天`
+    : `近 ${range} 天`;
   const ingestedList = useMemo(
     () =>
       series.map((day) =>
@@ -177,12 +180,28 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
     return Array.from(picked).sort((a, b) => a - b);
   }, [points, W]);
 
-  const strokeGradId = `wv-stroke-${uid}`;
   const fillGradId = `wv-fill-${uid}`;
   const barGradId = `wv-bar-${uid}`;
 
   const avgPerDay =
     series.length > 0 ? (totalIngested / series.length).toFixed(1) : '0.0';
+
+  function pointHandlers(index: number) {
+    const select = () => setCursor(index);
+    return {
+      onMouseEnter: select,
+      onFocus: select,
+      onClick: select,
+      onBlur: () => setCursor(null),
+      onKeyDown: (event: KeyboardEvent<SVGGElement>) => {
+        if (event.key === 'Escape') setCursor(null);
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          select();
+        }
+      },
+    };
+  }
 
   const headerControls = (
     <div className="trend-controls">
@@ -238,21 +257,16 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
             width={W}
             height={H}
             viewBox={`0 0 ${W} ${H}`}
-            aria-label={`近 ${range} 天入库趋势图`}
+            aria-label={`${periodLabel}入库趋势图`}
           >
             <defs>
-              <linearGradient id={strokeGradId} x1="0" y1="0" x2="1" y2="0">
-                <stop offset="0%" stopColor="var(--dyn-a)" />
-                <stop offset="50%" stopColor="var(--dyn-c)" />
-                <stop offset="100%" stopColor="var(--dyn-b)" />
-              </linearGradient>
               <linearGradient id={fillGradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--dyn-b)" stopOpacity="0.3" />
-                <stop offset="100%" stopColor="var(--dyn-b)" stopOpacity="0.01" />
+                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.3" />
+                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.01" />
               </linearGradient>
               <linearGradient id={barGradId} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="var(--dyn-c)" />
-                <stop offset="100%" stopColor="var(--dyn-b)" />
+                <stop offset="0%" stopColor="var(--accent)" />
+                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.55" />
               </linearGradient>
             </defs>
 
@@ -342,13 +356,7 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                     tabIndex={0}
                     role="button"
                     aria-label={`${pt.date}，入库 ${pt.ingested}，待确认 ${pt.review}`}
-                    onMouseEnter={() => setCursor(i)}
-                    onFocus={() => setCursor(i)}
-                    onBlur={() => setCursor(null)}
-                    onClick={() => setCursor(i)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') setCursor(null);
-                    }}
+                    {...pointHandlers(i)}
                   >
                     <rect
                       x={(PAD_LEFT + i * barSlot).toFixed(1)}
@@ -387,7 +395,7 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                   <path
                     d={curvePath}
                     fill="none"
-                    stroke={`url(#${strokeGradId})`}
+                    stroke="var(--accent)"
                     strokeWidth="2.5"
                     strokeLinecap="round"
                   />
@@ -401,13 +409,7 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                       tabIndex={0}
                       role="button"
                       aria-label={`${pt.date}，入库 ${pt.ingested}，待确认 ${pt.review}`}
-                      onMouseEnter={() => setCursor(i)}
-                      onFocus={() => setCursor(i)}
-                      onBlur={() => setCursor(null)}
-                      onClick={() => setCursor(i)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Escape') setCursor(null);
-                      }}
+                      {...pointHandlers(i)}
                     >
                       <rect
                         x={(pt.x - Math.max(10, barSlot / 2)).toFixed(1)}
@@ -420,8 +422,8 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
                         cx={pt.x.toFixed(1)}
                         cy={pt.y.toFixed(1)}
                         r={isActive ? '4.8' : '3'}
-                        fill={isActive ? 'var(--dyn-c)' : 'var(--prism-lens-strong)'}
-                        stroke="var(--dyn-c)"
+                        fill={isActive ? 'var(--accent)' : 'var(--prism-lens-strong)'}
+                        stroke="var(--accent)"
                         strokeWidth="2"
                       />
                     </g>
@@ -460,15 +462,16 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
         ) : null}
 
         {totalIngested === 0 && totalReview === 0 && cursor === null ? (
-          <div className="wave-empty">近 {range} 天暂无入库记录</div>
+          <div className="wave-empty">{periodLabel}暂无入库记录</div>
         ) : null}
 
         {hovered ? (
           <div
             className="wave-tip is-show"
             style={{
-              left: `${Math.min(82, Math.max(18, (hovered.x / W) * 100))}%`,
-              top: `${Math.max(18, (hovered.y / H) * 100)}%`,
+              left: `${(hovered.x / W) * 100}%`,
+              transform: `translateX(-${(hovered.x / W) * 100}%)`,
+              ...(hovered.y < H / 2 ? { bottom: 6 } : { top: 6 }),
             }}
           >
             <strong className="mono">{hovered.shortDate}</strong>
@@ -489,7 +492,7 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
       <div className="wave-footer" data-testid="overview-trend-legend">
         <div className="wave-legend-badges">
           <span className="prism-badge b-accent tnum">
-            近 {range} 天共入库 {numberFmt.format(totalIngested)} 部
+            {periodLabel}入库 {numberFmt.format(totalIngested)} 部
           </span>
           <span className="prism-badge tnum">日均 {avgPerDay} 部</span>
           {totalReview > 0 ? (
@@ -499,7 +502,7 @@ export function IngestTrend({ days, compact = false }: IngestTrendProps) {
           ) : null}
         </div>
         {compact ? headerControls : (
-          <span className="wave-hint">悬停节点查看分类明细</span>
+          <span className="wave-hint">{mode === 'curve' && totalReview > 0 ? '虚线表示转待确认' : '选择日期查看明细'}</span>
         )}
       </div>
     </>

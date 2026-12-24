@@ -9,9 +9,13 @@ import {
 } from 'react';
 import {
   Clapperboard,
+  Download,
+  ListChecks,
   Eye,
   EyeOff,
   HeartPulse,
+  KeyRound,
+  ArchiveRestore,
   LayoutDashboard,
   LogOut,
   Moon,
@@ -528,8 +532,8 @@ export function AppShell({
               data-testid="nav-review-quick"
               title="查看待确认队列"
             >
-              <span className="prism-stat-dot" style={{ background: 'var(--warn)' }} />
-              <span>待确认 {pendingCount}</span>
+              <ListChecks size={16} aria-hidden="true" />
+              待确认 <span className="prism-counter">{pendingCount}</span>
             </button>
             <button
               type="button"
@@ -538,8 +542,8 @@ export function AppShell({
               data-testid="nav-offline-quick"
               title="查看离线下载任务"
             >
-              <span className="prism-stat-dot" style={{ background: 'var(--accent)' }} />
-              <span>离线 {offlineActiveCount}</span>
+              <Download size={15} aria-hidden="true" />
+              离线 <span className="prism-counter">{offlineActiveCount}</span>
             </button>
             {topbarActions}
             {hasUpdate && onOpenUpdate ? (
@@ -623,7 +627,7 @@ export function AppShell({
                     }}
                   >
                     <Palette size={15} aria-hidden="true" />
-                    <span>外观与主题</span>
+                    <span>外观与隐私</span>
                   </button>
                   <button
                     type="button"
@@ -635,7 +639,19 @@ export function AppShell({
                     }}
                   >
                     <ShieldCheck size={15} aria-hidden="true" />
-                    <span>账号与对外 API</span>
+                    <span>账号与密码</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('settings', 'security&sub=openapi');
+                    }}
+                  >
+                    <KeyRound size={15} aria-hidden="true" />
+                    <span>对外 API</span>
                   </button>
                   <button
                     type="button"
@@ -659,7 +675,19 @@ export function AppShell({
                     }}
                   >
                     <HeartPulse size={15} aria-hidden="true" />
-                    <span>系统体检与备份</span>
+                    <span>系统体检</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('ops', 'backup');
+                    }}
+                  >
+                    <ArchiveRestore size={15} aria-hidden="true" />
+                    <span>备份与恢复</span>
                   </button>
                   <div className="topbar-user-menu-sep" role="separator" />
                   <button
@@ -692,7 +720,7 @@ export function AppShell({
                     key={item.key}
                     type="button"
                     data-testid={item.testId}
-                    className={`prism-seg-btn${isActive ? ' is-active' : ''}`}
+                    className={`prism-task-tab${isActive ? ' is-active' : ''}`}
                     aria-current={isActive ? 'page' : undefined}
                     onClick={() => onNavigate(item.page, item.tab)}
                   >
@@ -742,7 +770,7 @@ export function AppShell({
                 data-testid={`dock-${sp.defaultPage}`}
                 className={`prism-dock-item${isActive ? ' is-active' : ''}`}
                 aria-current={isActive ? 'page' : undefined}
-                aria-label={sp.tip}
+                aria-label={sp.label}
                 title={sp.tip}
                 onClick={() => onNavigate(sp.defaultPage, sp.defaultTab)}
               >
@@ -776,7 +804,7 @@ export function AppShell({
           ) : null}
           <button
             type="button"
-            className="prism-dock-item is-icon-only"
+            className="prism-dock-item is-icon-only prism-dock-search"
             aria-label="全局搜索"
             title={`全局搜索 (${isMac ? '⌘K' : 'Ctrl K'})`}
             onClick={openPalette}
