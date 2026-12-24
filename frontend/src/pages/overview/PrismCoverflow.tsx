@@ -52,17 +52,19 @@ function itemDisplayTitle(item: HistoryItem): string {
   return (item.jav_title || item.original_name || item.jav_number || `#${item.id}`).trim();
 }
 
-function itemDisplayCode(item: HistoryItem): string {
-  return (item.jav_number || item.media_type || `#${item.id}`).trim().toUpperCase();
+function itemDisplayCode(item: HistoryItem, categoryName: string): string {
+  const num = (item.jav_number || '').trim();
+  if (num) return num.toUpperCase();
+  return categoryName || `#${item.id}`;
 }
 
-function itemQualityBadge(item: HistoryItem): string {
+function itemQualityBadge(item: HistoryItem): string | null {
   const q = (item.quality_tier || '').trim();
   const suf = (item.jav_suffix || '').trim().replace(/^-+/, '');
   if (q && suf) return `${q}·${suf}`;
   if (q) return q;
   if (suf) return suf;
-  return item.media_type ? item.media_type.toUpperCase() : 'HD';
+  return null;
 }
 
 function ArcPosterImage({
@@ -294,10 +296,12 @@ export function PrismCoverflow({
             const hide = d > 4;
             const isFront = off === 0;
             const pal = paletteForKey(item.jav_number || item.id || item.original_name);
+            const itemCat = getMeta(item.media_type);
+            const qualityBadge = itemQualityBadge(item);
             const actorsText =
               item.jav_actors?.length
                 ? item.jav_actors.slice(0, 2).join(' / ')
-                : item.jav_provider || '媒体库';
+                : itemCat.name || '媒体库';
 
             const cardStyle = {
               '--i': off,
@@ -342,11 +346,13 @@ export function PrismCoverflow({
 
                 <div className="arc-top-badges">
                   <span className="prism-badge b-dark mono trunc">
-                    {itemDisplayCode(item)}
+                    {itemDisplayCode(item, itemCat.name)}
                   </span>
-                  <span className="prism-badge b-prism mono">
-                    {itemQualityBadge(item)}
-                  </span>
+                  {qualityBadge ? (
+                    <span className="prism-badge b-prism mono">
+                      {qualityBadge}
+                    </span>
+                  ) : null}
                 </div>
 
                 <div className="arc-meta">
@@ -444,7 +450,7 @@ export function PrismCoverflow({
           {focusedItem ? (
             <div className="coverflow-strip-meta">
               <span className="prism-badge b-accent mono">
-                {itemDisplayCode(focusedItem)}
+                {itemDisplayCode(focusedItem, focusedCategory?.name ?? '')}
               </span>
               <strong className="coverflow-strip-title trunc" title={itemDisplayTitle(focusedItem)}>
                 {itemDisplayTitle(focusedItem)}

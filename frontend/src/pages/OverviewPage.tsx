@@ -366,40 +366,12 @@ export function OverviewPage(props: OverviewPageProps) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [shortcutIds, setShortcutIds] = useState<number[]>(loadShortcuts);
 
-  const [heroItems, setHeroItems] = useState<HistoryItem[]>([]);
   const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
   const [reviewFailed, setReviewFailed] = useState(false);
   const [clearingReviewId, setClearingReviewId] = useState<number | null>(null);
   const [approvingId, setApprovingId] = useState<number | null>(null);
   const [backfill, setBackfill] = useState<BackfillSummary | null>(null);
   const [librarySummary, setLibrarySummary] = useState<LibrarySummary | null>(null);
-
-  // 拉取最新 9 条真实入库影片供全幅 3D 封面轮播和最近入库记录使用
-  useEffect(() => {
-    if (!panel) return;
-    let active = true;
-    const controller = new AbortController();
-    void api
-      .queryHistory({ page: 1, page_size: 9, only_live: true }, controller.signal)
-      .then((res) => {
-        if (!active) return;
-        const list = Array.isArray(res.items) ? res.items : [];
-        if (list.length > 0) {
-          setHeroItems(list.slice(0, 9));
-        } else {
-          setHeroItems((panel.recent ?? []).slice(0, 9));
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setHeroItems((panel.recent ?? []).slice(0, 9));
-        }
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
-  }, [panel]);
 
   // 拉取待确认队列（最多 4 条）
   useEffect(() => {
@@ -504,9 +476,13 @@ export function OverviewPage(props: OverviewPageProps) {
     }
   };
 
+  // 仅展示真实已入库记录（panel.recent 已在后端按 dry_run = 0 且 action = 'ingested' 筛选最新 10 条）
   const effectiveHeroItems = useMemo(
-    () => (heroItems.length > 0 ? heroItems : (panel?.recent ?? []).slice(0, 7)),
-    [heroItems, panel],
+    () =>
+      (panel?.recent ?? [])
+        .filter((item) => !item.action || item.action === 'ingested')
+        .slice(0, 9),
+    [panel],
   );
   const recentRows = useMemo(() => effectiveHeroItems.slice(0, 5), [effectiveHeroItems]);
 
@@ -1003,9 +979,10 @@ export function OverviewPage(props: OverviewPageProps) {
               {recentRows.length > 0 ? (
                 <div className="recent-list" role="list">
                   {recentRows.map((item) => {
-                    const code = (item.jav_number || item.media_type || `#${item.id}`)
-                      .trim()
-                      .toUpperCase();
+                    const code =
+                      item.jav_number?.trim().toUpperCase() ||
+                      getMeta(item.media_type).name ||
+                      `#${item.id}`;
                     const title = (
                       item.jav_title ||
                       item.original_name ||
