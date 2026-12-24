@@ -5,6 +5,7 @@ import { formatRouteLabel, useCategories } from '../../lib/categories';
 import { formatBytes, isTruthyFlag, normalizeReviewItem } from '../../lib/format';
 import type { ReviewItem } from '../../types/api';
 import { compactSuffixBadge } from './InboxPreviewPanel';
+import { CoverArt } from './shared';
 import {
   categorizeReviewFiles,
   computeReviewConfidence,
@@ -146,6 +147,13 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
         const isSelected = item.id === activeId;
         const busy = Boolean(rowBusy) || batchBusy;
         const matchedTitle = norm.movie?.title?.trim() || '';
+        const thumbSrc =
+          extras.posterUrl ||
+          extras.hdPosterUrl ||
+          norm.movie?.thumb_url ||
+          norm.movie?.cover_url ||
+          undefined;
+        const showThumb = Boolean(thumbSrc || (norm.movie?.provider && norm.movie?.id));
 
         return (
           <div
@@ -175,6 +183,21 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
                     onChange={() => onToggleSelect(item.id)}
                     aria-label={`选择 ${item.source_name}`}
                   />
+                ) : null}
+                {showThumb ? (
+                  <div className="prism-review-thumb" aria-hidden="true">
+                    <CoverArt
+                      variant="thumb"
+                      miniVeil
+                      src={thumbSrc}
+                      provider={norm.movie?.provider}
+                      movieId={norm.movie?.id}
+                      kind="thumb"
+                      code={norm.effectiveNumber || meta.name}
+                      seed={norm.effectiveNumber || matchedTitle || item.source_name}
+                      alt={matchedTitle || item.source_name}
+                    />
+                  </div>
                 ) : null}
                 <div className="u-grid u-gap-1 u-min-w-0 u-flex-1">
                   <div className="stitch-review-card-title" title={item.source_name}>

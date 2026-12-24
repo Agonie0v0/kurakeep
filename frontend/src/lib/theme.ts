@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { setPresetPrismPalette } from './prism-bus';
 import { useAppearanceSync } from './useAppearanceSync';
 import {
   ACCENT_SWATCHES,
@@ -89,6 +90,11 @@ export function useAppearance(authenticated: boolean) {
 
   useEffect(() => {
     applyAppearanceToDOM(appearance, systemDark);
+    const { activePreset: resolvedPreset } = resolveAppearanceTokens(
+      appearance,
+      systemDark,
+    );
+    setPresetPrismPalette(resolvedPreset);
     try {
       globalThis.localStorage?.setItem(THEME_STORAGE_KEY, appearance.mode);
       globalThis.localStorage?.setItem(

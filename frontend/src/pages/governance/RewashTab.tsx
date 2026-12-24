@@ -154,12 +154,11 @@ function RewashFilesDetail({
         </div>
       ) : (
         <div
+          className="prism-code-panel"
           style={{
             maxHeight: 340,
             overflowY: 'auto',
-            borderRadius: 'var(--r-sm)',
-            border: '1px solid var(--border, rgba(128,128,128,0.18))',
-            background: 'var(--surface-1, transparent)',
+            padding: 0,
           }}
         >
           {groups.map(([subDir, groupFiles], groupIdx) => {
@@ -402,7 +401,7 @@ export function RewashTab() {
 
   return (
     <div className="stack" data-testid="gov-rewash-page">
-      <Panel title="目标目录">
+      <Panel title="目标目录" className="crystal-lens">
         <InlineTaskProgress
           task={bgTask.task}
           cancelling={bgTask.cancelling}

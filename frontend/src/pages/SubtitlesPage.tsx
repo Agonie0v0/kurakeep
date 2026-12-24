@@ -1285,7 +1285,7 @@ export function SubtitlesPage({
 
   return (
     <div
-      className={`sub-page${isSubtitleDirty ? ' is-dirty' : ''}`}
+      className={`sub-page prism-view-glide${isSubtitleDirty ? ' is-dirty' : ''}`}
       data-testid="subtitles-page"
     >
       <PageHeader
@@ -1444,6 +1444,7 @@ export function SubtitlesPage({
 
           <Panel
             title="多源字幕检索"
+            className="crystal-lens"
             icon={<Subtitles size={16} className="u-accent" aria-hidden="true" />}
             actions={
               <Cluster gap="1">
@@ -1597,7 +1598,7 @@ export function SubtitlesPage({
           {/* 智能媒体库匹配横幅 */}
           {availableMatchedMedia.length > 0 ? (
             <section
-              className="panel sub-matched-banner"
+              className="panel crystal-lens sub-matched-banner"
               aria-label="智能匹配到的媒体库作品"
               data-testid="subtitles-matched-media"
             >
@@ -1736,6 +1737,7 @@ export function SubtitlesPage({
           {/* 搜索结果主面板 */}
           <Panel
             title="检索结果"
+            className="crystal-lens"
             badge={
               hasSearched ? (
                 <Badge variant={results.length > 0 ? 'brand' : 'neutral'}>
@@ -2001,7 +2003,7 @@ export function SubtitlesPage({
       {/* ==================== Tab 2: 日区缺字幕 ==================== */}
       {activeTab === 'missing' ? (
         <Stack gap="4" data-testid="subtitles-panel-missing">
-          <Panel flush>
+          <Panel flush className="crystal-lens">
             <FilterBar
               border="bottom"
               ariaLabel="缺字幕作品筛选"
@@ -2493,6 +2495,7 @@ export function SubtitlesPage({
         <Stack gap="4" data-testid="subtitles-panel-sources">
           <Panel
             title="字幕引擎与翻译器状态"
+            className="crystal-lens"
             icon={<Database size={16} className="u-accent" aria-hidden="true" />}
             actions={
               <InlineRow gap="2" wrap>
@@ -2617,6 +2620,7 @@ export function SubtitlesPage({
 
           <Panel
             title="全部内置与自定义字幕数据源"
+            className="crystal-lens"
             badge={
               providersInfo ? (
                 <Badge variant="neutral">{providersInfo.providers.length} 个源</Badge>
@@ -2652,7 +2656,7 @@ export function SubtitlesPage({
                   return (
                     <article
                       key={p.id}
-                      className={`sub-provider-card${
+                      className={`sub-provider-card crystal-lens${
                         ready ? ' is-ready' : !p.enabled ? ' is-disabled' : ''
                       }`}
                     >
@@ -2716,7 +2720,7 @@ export function SubtitlesPage({
       {activeTab === 'settings' ? (
         <Stack gap="4" data-testid="subtitles-panel-settings">
           {subtitleSectionConfig ? (
-            <Panel>
+            <Panel className="crystal-lens">
               <MediaSubtitleSection
                 config={subtitleSectionConfig}
                 githubTokenInput={githubTokenInput}

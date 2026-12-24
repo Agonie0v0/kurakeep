@@ -9,6 +9,7 @@ import { LearnTab } from './rules/LearnTab';
 import { ReplayTab } from './rules/ReplayTab';
 import { NamingRulesTab } from './sandbox/NamingRulesTab';
 import { SandboxTestTab } from './sandbox/SandboxTestTab';
+import '../styles/settings-anchor.css';
 
 export interface RulesHubPageProps {
   activeTab?: RulesTabId;
@@ -174,11 +175,12 @@ export function RulesHubPage({
   );
 
   return (
-    <div className="stack" data-testid="rules-hub-page">
+    <div className="stack prism-view-glide" data-testid="rules-hub-page">
       <PageHeader title="规则与测试" />
       <SectionTabs<RulesTabId>
         id="rules"
         label="规则与测试"
+        className="prism-seg-glass"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[
@@ -221,6 +223,7 @@ export function RulesHubPage({
           <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
             <Segmented<LearningSubView>
               ariaLabel="别名学习视图"
+              className="prism-seg-glass"
               value={learningView}
               onChange={handleLearningViewChange}
               options={[

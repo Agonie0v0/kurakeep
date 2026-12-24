@@ -55,6 +55,7 @@ import {
 } from '../components/ui';
 import { ApiError, api } from '../lib/api';
 import { formatBytes, formatTimestamp } from '../lib/format';
+import '../styles/settings-anchor.css';
 import '../styles/stitch-media-sandbox.css';
 import '../styles/explorer-actions.css';
 import type {
@@ -1244,7 +1245,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   };
 
   return (
-    <div className="stack" data-testid="explorer-page">
+    <div className="stack prism-view-glide" data-testid="explorer-page">
       <PageHeader
         title="云盘文件"
         actions={data ? (
@@ -1303,7 +1304,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
       />
 
       <div className="split-exp">
-        <section className="panel" aria-label="快捷目录">
+        <section className="panel crystal-lens" aria-label="快捷目录">
           <div className="panel-body explorer-nav">
             {rootsLoading ? (
               <div className="explorer-nav-group">
@@ -1349,7 +1350,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
           </div>
         </section>
 
-        <section className="panel" aria-busy={loading || searchBusy}>
+        <section className="panel crystal-lens" aria-busy={loading || searchBusy}>
           {ready ? (
           <div className="panel-head u-wrap">
             <div className="panel-title u-min-w-0 u-wrap">
@@ -1381,11 +1382,11 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                           <span className="u-muted">/</span>
                         ) : null}
                         {last ? (
-                          <strong>{c.label}</strong>
+                          <strong className="prism-crumb-pill is-current">{c.label}</strong>
                         ) : (
                           <button
                             type="button"
-                            className="u-accent"
+                            className="prism-crumb-pill"
                             disabled={loading || operationBusy}
                             onClick={() => goCrumb(i)}
                           >
@@ -1490,7 +1491,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
           {spaceKnown && space ? (
             <div className="explorer-space-bar" data-testid="explorer-space-bar">
               <span className="explorer-space-label">存储容量</span>
-              <div className="explorer-space-track">
+              <div className="explorer-space-track prism-progress">
                 <ProgressBar
                   value={spacePct}
                   tone={spaceTone}

@@ -142,14 +142,16 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
         unitLabel="条"
       />
 
-      <Panel title="检查进度">
+      <Panel title="检查进度" className="crystal-lens">
         <div className="kv u-gap-2">
           <InlineRow justify="between" wrap gap="2">
             <span className="t-item tnum">
               检查进度：{checkedCount} / {totalIngested} 条（{pct}%）
             </span>
           </InlineRow>
-          <ProgressBar value={pct} minVisible={totalIngested > 0} ariaLabel="检查进度" />
+          <div className="prism-progress">
+            <ProgressBar value={pct} minVisible={totalIngested > 0} ariaLabel="检查进度" />
+          </div>
         </div>
 
         {loading ? (

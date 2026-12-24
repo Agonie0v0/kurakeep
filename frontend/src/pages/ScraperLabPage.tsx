@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Copy, Globe, Link2, Loader2, Search, Settings2 } from 'lucide-react';
+import { OpticVeil } from '../components/OpticVeil';
 import { useToast } from '../components/Toast';
 import {
   ArtCover,
@@ -10,7 +11,6 @@ import {
   Stack,
 } from '../components/ui';
 import { ApiError, api, resolveScrapeImageUrl } from '../lib/api';
-import { usePrivacyMode } from '../lib/theme';
 import { safeExternalHref } from '../lib/url';
 import type {
   FieldTrace,
@@ -41,7 +41,7 @@ function toFailure(err: unknown): SearchFailure {
   return { disabled, message };
 }
 
-/** 优先走 /api/scraper/image（或 TPDB）代理，加载失败回退渐变占位 */
+/** 优先走 /api/scraper/image（或 TPDB）代理，加载失败回退渐变占位，并由 PRISM 三级 OpticVeil 保护 */
 function CoverImage({
   provider,
   id,
@@ -61,14 +61,12 @@ function CoverImage({
   className?: string;
   alt: string;
 }) {
-  const [privacyMode] = usePrivacyMode();
-  const rawUrl = resolveScrapeImageUrl({
+  const url = resolveScrapeImageUrl({
     provider,
     movieId: id,
     imageUrl,
     kind,
   });
-  const url = privacyMode ? null : rawUrl;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   if (!url || failedUrl === url) {
     return (
@@ -81,13 +79,18 @@ function CoverImage({
     );
   }
   return (
-    <img
-      src={url}
-      alt={alt}
-      loading="lazy"
-      className={[className, 'art-img'].filter(Boolean).join(' ')}
-      onError={() => setFailedUrl(url)}
-    />
+    <OpticVeil
+      mini={variant === 'thumb'}
+      className={['prism-scraper-cover', className].filter(Boolean).join(' ')}
+    >
+      <img
+        src={url}
+        alt={alt}
+        loading="lazy"
+        className="art-img"
+        onError={() => setFailedUrl(url)}
+      />
+    </OpticVeil>
   );
 }
 
@@ -302,7 +305,7 @@ export function ScraperSearchLab({
       aria-labelledby={embedded ? 'scraper-tab-search' : undefined}
       data-testid="lab-search"
     >
-      <Panel title="番号 / URL 多源直搜" className="stitch-lab-panel">
+      <Panel title="番号 / URL 多源直搜" className="stitch-lab-panel crystal-lens">
         <Stack gap="2">
           <InlineRow justify="between" gap="2" wrap>
             <Segmented
@@ -444,7 +447,7 @@ export function ScraperSearchLab({
                 <button
                   key={candKey(x)}
                   type="button"
-                  className={`kv u-left${on ? ' is-picked' : ''}`}
+                  className={`kv u-left poster-card prism-cand-row${on ? ' is-picked' : ''}`}
                   aria-pressed={on}
                   onClick={() => void loadDetail(x)}
                 >
@@ -483,7 +486,7 @@ export function ScraperSearchLab({
         )}
       </Panel>
 
-      <Panel title="影片详情与溯源" className="stitch-lab-panel">
+      <Panel title="影片详情与溯源" className="stitch-lab-panel crystal-lens">
         {!selected && !movie ? (
           <Hint title="选择候选或输入详情页 URL 查看刮削结果" />
         ) : detailLoading ? (
@@ -508,7 +511,7 @@ export function ScraperSearchLab({
         ) : (
           <Stack gap="3" data-testid="lab-detail">
             <div className="lab-detail-grid">
-              <div className="lab-poster-frame">
+              <div className="lab-poster-frame poster-card">
                 <CoverImage
                   provider={movie.provider}
                   id={movie.id}

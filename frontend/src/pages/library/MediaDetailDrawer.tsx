@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -50,6 +51,7 @@ import {
   toggleFieldLock as toggleFieldLockList,
 } from '../../lib/fieldLocks';
 import { formatBytes } from '../../lib/format';
+import { paletteForKey } from '../../lib/prism-bus';
 import { safeExternalHref } from '../../lib/url';
 import type {
   FieldTrace,
@@ -1019,6 +1021,7 @@ export function MediaDetailDrawer({
     item && item.original_title && item.original_title !== heroTitle
       ? item.original_title
       : '';
+  const drawerPalette = paletteForKey(item?.number || item?.id || displayedItemId);
 
   return createPortal(
     <div
@@ -1031,7 +1034,7 @@ export function MediaDetailDrawer({
       aria-label={heroTitle}
     >
       <aside
-        className="drawer media-detail-drawer"
+        className="drawer media-detail-drawer prism-glass-drawer"
         data-testid="media-detail-drawer"
         onClick={(e) => e.stopPropagation()}
       >
@@ -1068,9 +1071,19 @@ export function MediaDetailDrawer({
               </Callout>
             </div>
           ) : detail && item ? (
-            <div className="emby-detail-root">
-              {/* 宽屏头图 + 海报 + 核心操作 */}
+            <div
+              className="emby-detail-root"
+              style={
+                {
+                  '--drawer-halo-a': drawerPalette.a,
+                  '--drawer-halo-b': drawerPalette.b,
+                  '--drawer-halo-c': drawerPalette.c,
+                } as CSSProperties
+              }
+            >
+              {/* 宽屏头图 + PRISM 柔和氛围光晕 + 海报 + 核心操作 */}
               <div className="emby-hero-backdrop">
+                <div className="prism-drawer-halo" aria-hidden="true" />
                 <ArtCoverSources
                   sources={mediaItemCoverSources(item, 'backdrop', artBust)}
                   alt={heroTitle}
@@ -1078,6 +1091,7 @@ export function MediaDetailDrawer({
                   code={item.number || catMeta?.name || '影片'}
                   variant="backdrop"
                   codeSize="xl"
+                  mini
                 />
                 <div className="emby-hero-backdrop-fade" aria-hidden="true" />
               </div>

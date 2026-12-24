@@ -31,6 +31,7 @@ import {
   ActorPortrait,
   MediaTile,
 } from '../../components/HistoryDetailDrawer';
+import { OpticVeil } from '../../components/OpticVeil';
 import {
   Button,
   Chip,
@@ -42,7 +43,6 @@ import {
 } from '../../components/ui';
 import { api, buildEmbyImageUrl } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
-import { usePrivacyMode } from '../../lib/theme';
 import { LIBRARY_PAGE_SIZE, LibraryPager } from './LibraryPager';
 import { useLibraryRequest } from './useLibraryRequest';
 import type {
@@ -220,7 +220,7 @@ function collectionTypeBadge(collectionType?: string): string {
   }
 }
 
-/** 精致的 Emby 封面帧：有封面时展示高清图片，无封面或隐私模式时展示柔和渐变 + 轻量图标 + 干净两行片名。 */
+/** 精致的 Emby 封面帧：有封面时展示高清图片并由 PRISM 三级 OpticVeil 保护，无封面时展示柔和渐变 + 轻量图标。 */
 function EmbyMediaCover({
   sources,
   alt,
@@ -238,12 +238,7 @@ function EmbyMediaCover({
   isFolder?: boolean;
   isSeries?: boolean;
 }) {
-  const [privacyMode] = usePrivacyMode();
-  const effectiveSources = useMemo(
-    () => (privacyMode ? [] : sources),
-    [privacyMode, sources],
-  );
-  const sourceKey = effectiveSources.join('|');
+  const sourceKey = sources.join('|');
   const prevKeyRef = useRef(sourceKey);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [idx, setIdx] = useState(0);
@@ -257,7 +252,7 @@ function EmbyMediaCover({
     }
   }, [sourceKey]);
 
-  const src = privacyMode ? undefined : effectiveSources[idx];
+  const src = sources[idx];
 
   useLayoutEffect(() => {
     const img = imgRef.current;
@@ -279,27 +274,29 @@ function EmbyMediaCover({
         'emby-clean-cover',
         `emby-tone-${toneIndex}`,
         `is-${variant}`,
-        loaded && !privacyMode ? 'is-loaded' : '',
+        loaded ? 'is-loaded' : '',
       ]
         .filter(Boolean)
         .join(' ')}
     >
       {src ? (
-        <img
-          ref={imgRef}
-          key={src}
-          src={src}
-          loading="lazy"
-          alt={alt}
-          decoding="async"
-          referrerPolicy="no-referrer"
-          className={`emby-clean-cover-img${loaded ? ' is-loaded' : ''}`}
-          onLoad={() => setLoaded(true)}
-          onError={() => {
-            setLoaded(false);
-            setIdx((n) => n + 1);
-          }}
-        />
+        <OpticVeil mini={!loaded} className="prism-cover-veil">
+          <img
+            ref={imgRef}
+            key={src}
+            src={src}
+            loading="lazy"
+            alt={alt}
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className={`emby-clean-cover-img${loaded ? ' is-loaded' : ''}`}
+            onLoad={() => setLoaded(true)}
+            onError={() => {
+              setLoaded(false);
+              setIdx((n) => n + 1);
+            }}
+          />
+        </OpticVeil>
       ) : null}
 
       {!loaded ? (
@@ -406,13 +403,11 @@ function LibraryViewCard({
   section?: EmbyHomeSection;
   onSelect: (viewId: string) => void;
 }) {
-  const [privacyMode] = usePrivacyMode();
   const coverUrl = useMemo(() => {
-    if (privacyMode) return '';
     if (view.has_primary) return api.buildEmbyImageUrl(view.id, 'Primary', 600);
     if (view.has_backdrop) return api.buildEmbyImageUrl(view.id, 'Backdrop', 600);
     return '';
-  }, [privacyMode, view.id, view.has_primary, view.has_backdrop]);
+  }, [view.id, view.has_primary, view.has_backdrop]);
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [imgLoaded, setImgLoaded] = useState(false);
@@ -432,7 +427,7 @@ function LibraryViewCard({
   }, [coverUrl]);
 
   const collageUrls = useMemo(() => {
-    if (privacyMode || !section?.items?.length) return [];
+    if (!section?.items?.length) return [];
     const urls: string[] = [];
     for (const item of section.items) {
       if (urls.length >= 4) break;
@@ -443,7 +438,7 @@ function LibraryViewCard({
       }
     }
     return urls;
-  }, [privacyMode, section]);
+  }, [section]);
 
   const itemCount =
     typeof view.item_count === 'number' && view.item_count > 0
@@ -461,27 +456,29 @@ function LibraryViewCard({
   return (
     <button
       type="button"
-      className="emby-view-card"
+      className="emby-view-card poster-card"
       data-testid={`emby-home-view-${view.id}`}
       aria-label={`进入媒体库 ${view.name}${itemCount > 0 ? `（${itemCount} 项）` : ''}`}
       onClick={() => onSelect(view.id)}
     >
       <div className={`emby-view-card-frame emby-view-tone-${toneIdx}${imgLoaded ? ' has-photo' : ''}`}>
         {showPhoto ? (
-          <img
-            ref={imgRef}
-            src={coverUrl}
-            alt={view.name}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            className={`emby-view-card-img${imgLoaded ? ' is-loaded' : ''}`}
-            onLoad={() => setImgLoaded(true)}
-            onError={() => {
-              setImgLoaded(false);
-              setImgFailed(true);
-            }}
-          />
+          <OpticVeil mini className="prism-cover-veil">
+            <img
+              ref={imgRef}
+              src={coverUrl}
+              alt={view.name}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              className={`emby-view-card-img${imgLoaded ? ' is-loaded' : ''}`}
+              onLoad={() => setImgLoaded(true)}
+              onError={() => {
+                setImgLoaded(false);
+                setImgFailed(true);
+              }}
+            />
+          </OpticVeil>
         ) : null}
 
         {!imgLoaded ? (
@@ -489,7 +486,9 @@ function LibraryViewCard({
             <div className="emby-view-collage" aria-hidden="true">
               {collageUrls.map((u, i) => (
                 <div key={u} className={`emby-view-collage-tile tile-${i + 1}`}>
-                  <img src={u} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+                  <OpticVeil mini className="prism-cover-veil">
+                    <img src={u} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+                  </OpticVeil>
                 </div>
               ))}
             </div>
@@ -541,7 +540,7 @@ function ResumeCard({
   return (
     <button
       type="button"
-      className={`emby-resume-card${selected ? ' is-selected' : ''}`}
+      className={`emby-resume-card poster-card${selected ? ' is-selected' : ''}`}
       data-testid={`emby-resume-card-${item.id}`}
       aria-label={`继续观看 ${title}`}
       onClick={onOpen}
@@ -911,6 +910,7 @@ export function EmbyBrowserView({
         variant={tileVariant}
         selected={activeDetailId === item.id}
         isFolder={folder}
+        glowSeed={item.id}
         testId={
           folder
             ? `emby-folder-card-${item.id}`

@@ -174,6 +174,7 @@ export function StorageSection({
           <div className="field-span-2">
               <Segmented
                 ariaLabel="云盘类型"
+                className="prism-seg-glass"
                 value={config.backend}
                 options={BACKEND_OPTIONS}
                 onChange={(val) => onChange({ ...config, backend: val })}

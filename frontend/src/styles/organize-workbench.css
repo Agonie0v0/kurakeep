@@ -1,19 +1,16 @@
 /* ==================== organize-workbench.css ====================
-   自动整理与整理工作台专用布局样式。
-   设计边界：
-   - 所有内容面板采用 themes.css 不透明实底令牌（--content-bg / --content-border / --content-shadow）。
-   - 禁止 backdrop-filter、卡片套卡片、border-left 装饰彩条、background-clip: text 渐变文字。
-   - 全部正文与元信息字号 >= 0.75rem (12px)，原生兼容 5 套主题与紧凑密度。 */
+   PRISM OS v2.5 — 整理中心工作台样式层
+   5-Stage Luminous Optical Pipeline Rail · Crystal Lens Panels · PRISM Pill Tabs */
 
 .ow-page {
   width: 100%;
   min-width: 0;
   display: grid;
-  gap: var(--sp-4);
+  gap: 0.875rem;
 }
 
 .ow-page.is-dirty {
-  padding-bottom: 4.75rem;
+  padding-bottom: 5.5rem;
 }
 
 .ow-page .article-page.is-embedded .article-head.is-embedded {
@@ -22,11 +19,322 @@
   padding: 0 0 var(--sp-2);
   background: transparent;
   box-shadow: none;
-  border-bottom: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--prism-hairline);
 }
 
 :root[data-density="compact"] .ow-page {
-  gap: var(--sp-3);
+  gap: 0.6875rem;
+}
+
+/* ---- PRISM Segmented Pill Tabs Bridge (for SectionTabs) ---- */
+.ow-tabs-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.section-tabs.prism-seg-glass {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border: 0;
+  border-bottom: 0;
+  border-radius: 999px;
+  background: var(--prism-lens);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  box-shadow:
+    inset 0 1px 0 var(--prism-border),
+    inset 0 0 0 1px var(--prism-hairline),
+    var(--prism-shadow);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.section-tabs.prism-seg-glass::-webkit-scrollbar {
+  display: none;
+}
+
+.section-tabs.prism-seg-glass .section-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  min-height: 2rem;
+  border: 0;
+  border-bottom: 0;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.18s var(--prism-ease), color 0.18s, box-shadow 0.2s;
+}
+
+.section-tabs.prism-seg-glass .section-tab::after {
+  display: none;
+}
+
+.section-tabs.prism-seg-glass .section-tab:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--prism-lens-soft);
+}
+
+.section-tabs.prism-seg-glass .section-tab.is-active {
+  background: var(--prism-lens-strong);
+  color: var(--ink);
+  font-weight: 660;
+  box-shadow:
+    0 2px 10px rgba(15, 23, 42, 0.11),
+    inset 0 1px 0 var(--prism-border);
+}
+
+:root[data-theme="dark"] .section-tabs.prism-seg-glass .section-tab.is-active {
+  background: linear-gradient(
+    125deg,
+    color-mix(in srgb, var(--dyn-b) 34%, #18233a),
+    color-mix(in srgb, var(--dyn-c) 28%, #18233a)
+  );
+  color: #ffffff;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--dyn-b) 28%, rgba(0, 0, 0, 0.4));
+}
+
+.section-tabs.prism-seg-glass .section-tab-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+}
+
+.section-tabs.prism-seg-glass .section-tab-badge.is-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+/* ---- Signature 5-Stage Luminous Optical Pipeline Rail ---- */
+.ow-optical-shell {
+  padding: 0.9375rem 1.125rem;
+}
+
+.ow-optical-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.625rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.ow-optical-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+
+.ow-optical-rail {
+  display: grid;
+  grid-template-columns:
+    minmax(8.75rem, 1fr)
+    auto
+    minmax(8.75rem, 1fr)
+    auto
+    minmax(8.75rem, 1fr)
+    auto
+    minmax(8.75rem, 1fr)
+    auto
+    minmax(8.75rem, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding-bottom: 0.125rem;
+  scrollbar-width: none;
+}
+
+.ow-optical-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.ow-e-node {
+  position: relative;
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.75rem 0.875rem;
+  border-radius: 16px;
+  background: var(--prism-lens-strong);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: inset 0 1px 0 var(--prism-border);
+  min-width: 0;
+  text-align: left;
+  transition:
+    transform 0.22s var(--prism-ease),
+    border-color 0.22s var(--prism-ease),
+    box-shadow 0.24s var(--prism-ease),
+    background 0.24s var(--prism-ease);
+}
+
+.ow-e-node:hover {
+  transform: translateY(-1px);
+  border-color: var(--prism-hairline-hi);
+}
+
+.ow-e-node.is-done {
+  border-color: color-mix(in srgb, var(--ok) 36%, var(--prism-hairline));
+  background: color-mix(in srgb, var(--ok) 8%, var(--prism-lens-strong));
+}
+
+.ow-e-node.is-active {
+  border-color: transparent;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--dyn-b) 18%, var(--prism-lens-strong)),
+    color-mix(in srgb, var(--dyn-c) 15%, var(--prism-lens-strong))
+  );
+  box-shadow:
+    0 0 0 1.5px var(--dyn-b),
+    0 10px 26px color-mix(in srgb, var(--dyn-b) 24%, transparent),
+    inset 0 1px 0 var(--prism-border);
+}
+
+.ow-e-node.is-cancelling {
+  border-color: transparent;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--warn) 18%, var(--prism-lens-strong)),
+    color-mix(in srgb, var(--dyn-a) 14%, var(--prism-lens-strong))
+  );
+  box-shadow:
+    0 0 0 1.5px var(--warn),
+    0 10px 24px color-mix(in srgb, var(--warn) 22%, transparent);
+}
+
+.ow-e-node-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.375rem;
+}
+
+.ow-e-step-idx {
+  font-family: var(--mono);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+}
+
+.ow-e-node.is-active .ow-e-step-idx {
+  color: var(--dyn-b);
+}
+
+.ow-e-node.is-done .ow-e-step-idx {
+  color: var(--ok);
+}
+
+.ow-e-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--prism-lens-soft);
+  border: 1px solid var(--prism-hairline);
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
+.ow-e-node.is-active .ow-e-icon {
+  background: linear-gradient(135deg, var(--dyn-b), var(--dyn-c));
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--dyn-b) 40%, transparent);
+}
+
+.ow-e-node.is-done .ow-e-icon {
+  background: var(--ok-soft);
+  border-color: transparent;
+  color: var(--ok);
+}
+
+.ow-e-label {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ow-e-sub {
+  font-size: 0.72rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ow-e-beam {
+  width: 26px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--prism-hairline-hi);
+  position: relative;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.ow-e-beam::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -58%;
+  width: 58%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, var(--dyn-b), var(--dyn-c));
+  animation: ow-beam-flow 1.85s linear infinite;
+}
+
+.ow-e-beam.is-passed {
+  background: color-mix(in srgb, var(--ok) 45%, var(--prism-hairline-hi));
+}
+
+.ow-e-beam.is-passed::after {
+  background: linear-gradient(90deg, transparent, var(--ok), var(--dyn-b));
+}
+
+.ow-optical-rail.is-running .ow-e-beam::after {
+  animation-duration: 0.56s;
+  background: linear-gradient(90deg, transparent, var(--dyn-b), var(--dyn-c), var(--dyn-a));
+}
+
+@keyframes ow-beam-flow {
+  from {
+    left: -60%;
+  }
+  to {
+    left: 112%;
+  }
 }
 
 /* ---- 通用内联状态胶囊 ---- */
@@ -39,7 +347,8 @@
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 600;
-  background: var(--surface-3);
+  background: var(--prism-lens-soft);
+  border: 1px solid var(--prism-hairline);
   color: var(--ink-2);
   white-space: nowrap;
   flex-shrink: 0;
@@ -47,41 +356,65 @@
 
 .ow-pill.is-ok {
   background: var(--ok-soft);
+  border-color: transparent;
   color: var(--ok);
 }
 
 .ow-pill.is-warn {
   background: var(--warn-soft);
+  border-color: transparent;
   color: var(--warn);
 }
 
 .ow-pill.is-danger {
   background: var(--danger-soft);
+  border-color: transparent;
   color: var(--danger);
 }
 
 .ow-pill.is-brand {
   background: var(--accent-soft);
+  border-color: transparent;
   color: var(--accent-ink, var(--accent));
 }
 
-/* ---- 顶部/页签内工具控制条（供路由/调度草稿及后续手动目录页复用） ---- */
+/* ---- Crystal Lens Panel Overrides inside AutoOrganize ---- */
+.ow-lens-panel {
+  position: relative;
+  min-width: 0;
+  border-radius: 22px;
+  background: var(--prism-lens);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
+  overflow: hidden;
+}
+
+.ow-lens-panel .panel-head {
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline);
+}
+
+/* ---- 顶部/页签内工具控制条 ---- */
 .ow-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--sp-3) var(--sp-4);
-  padding: var(--sp-3) var(--sp-5);
-  border-radius: var(--r-panel);
-  background: var(--content-bg);
-  border: 1px solid var(--content-border);
-  box-shadow: var(--content-shadow);
+  padding: 0.75rem 1rem;
+  border-radius: 20px;
+  background: var(--prism-lens);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
   min-width: 0;
 }
 
 :root[data-density="compact"] .ow-toolbar {
-  padding: var(--sp-2) var(--sp-4);
+  padding: 0.5rem 0.875rem;
 }
 
 .ow-toolbar-group {
@@ -99,11 +432,11 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--sp-3) var(--sp-4);
-  padding: var(--sp-4) var(--sp-5);
+  padding: 1rem 1.25rem;
 }
 
 :root[data-density="compact"] .ow-control-head {
-  padding: var(--sp-3) var(--sp-4);
+  padding: 0.75rem 1rem;
 }
 
 .ow-control-badges {
@@ -112,6 +445,8 @@
   flex-wrap: wrap;
   gap: var(--sp-2);
   min-width: 0;
+  font-weight: 640;
+  color: var(--ink);
 }
 
 .ow-control-actions {
@@ -123,25 +458,26 @@
 }
 
 .ow-control-alert {
-  padding: 0 var(--sp-5) var(--sp-4);
+  padding: 0 1.25rem 1rem;
 }
 
 :root[data-density="compact"] .ow-control-alert {
-  padding: 0 var(--sp-4) var(--sp-3);
+  padding: 0 1rem 0.75rem;
 }
 
 .ow-control-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-soft);
 }
 
 .ow-metric {
   display: grid;
   gap: var(--sp-2);
   align-content: start;
-  padding: var(--sp-3) var(--sp-5);
-  border-right: 1px solid var(--line-soft);
+  padding: 0.8125rem 1.25rem;
+  border-right: 1px solid var(--prism-hairline);
   min-width: 0;
 }
 
@@ -150,7 +486,7 @@
 }
 
 :root[data-density="compact"] .ow-metric {
-  padding: var(--sp-2) var(--sp-4);
+  padding: 0.625rem 1rem;
 }
 
 .ow-metric-head {
@@ -163,14 +499,14 @@
 
 .ow-metric-label {
   font-size: 0.75rem;
-  font-weight: 550;
+  font-weight: 560;
   color: var(--muted);
   white-space: nowrap;
 }
 
 .ow-metric-value {
   font-size: var(--fs-item);
-  font-weight: 650;
+  font-weight: 680;
   color: var(--ink);
   font-variant-numeric: tabular-nums;
   min-width: 0;
@@ -197,26 +533,25 @@
 /* ---- 2. 监控双栏（实时日志流 + 路由总览） ---- */
 .ow-monitor-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-  gap: var(--sp-4);
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 0.875rem;
   align-items: start;
 }
 
 :root[data-density="compact"] .ow-monitor-grid {
-  gap: var(--sp-3);
+  gap: 0.6875rem;
 }
 
-/* 进度区（内嵌于 Panel 顶部，底部分隔线） */
 .ow-progress-section {
   display: grid;
-  gap: var(--sp-2);
-  padding: var(--sp-3) var(--sp-5);
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line-soft);
+  gap: 0.5rem;
+  padding: 0.875rem 1.125rem;
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline);
 }
 
 :root[data-density="compact"] .ow-progress-section {
-  padding: var(--sp-2) var(--sp-4);
+  padding: 0.625rem 0.9375rem;
 }
 
 .ow-progress-head {
@@ -233,13 +568,14 @@
   align-items: center;
   gap: var(--sp-2);
   font-size: var(--fs-item);
-  font-weight: 650;
+  font-weight: 660;
   color: var(--ink);
   min-width: 0;
 }
 
 .ow-progress-counts {
   font-size: var(--fs-meta);
+  font-weight: 650;
   color: var(--ink-2);
   font-variant-numeric: tabular-nums;
 }
@@ -250,12 +586,12 @@
   grid-template-columns: 5.5rem 4.125rem 5.75rem minmax(0, 1fr);
   align-items: center;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-5);
+  padding: 0.5rem 1.125rem;
   font-size: 0.75rem;
   font-weight: 650;
   color: var(--muted);
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line-soft);
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline);
 }
 
 .ow-log-list {
@@ -265,7 +601,7 @@
   max-height: 22rem;
   min-height: 12rem;
   overflow-y: auto;
-  background: var(--content-bg);
+  background: transparent;
 }
 
 .ow-log-row {
@@ -273,15 +609,15 @@
   grid-template-columns: 5.5rem 4.125rem 5.75rem minmax(0, 1fr);
   align-items: baseline;
   gap: var(--sp-2);
-  padding: 0.4375rem var(--sp-5);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0.4375rem 1.125rem;
+  border-bottom: 1px solid var(--prism-hairline);
   font-size: var(--fs-meta);
   line-height: 1.5;
-  transition: background 120ms ease;
+  transition: background 120ms var(--prism-ease);
 }
 
 :root[data-density="compact"] .ow-log-row {
-  padding: 0.3125rem var(--sp-4);
+  padding: 0.3125rem 0.9375rem;
 }
 
 .ow-log-row:last-child {
@@ -289,15 +625,15 @@
 }
 
 .ow-log-row:hover {
-  background: var(--row-hover);
+  background: var(--prism-lens-soft);
 }
 
 .ow-log-row[data-level="error"] {
-  background: color-mix(in oklch, var(--danger) 5%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
 }
 
 .ow-log-row[data-level="warn"] {
-  background: color-mix(in oklch, var(--warn) 5%, transparent);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
 }
 
 .ow-log-msg {
@@ -311,6 +647,7 @@
 
 .ow-log-empty {
   padding: var(--sp-6) var(--sp-4);
+  text-align: center;
 }
 
 .ow-log-foot {
@@ -318,9 +655,9 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-5);
-  border-top: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  padding: 0.5rem 1.125rem;
+  border-top: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-soft);
   font-size: 0.75rem;
   color: var(--muted);
 }
@@ -333,14 +670,14 @@
 .ow-route-row {
   display: grid;
   gap: 0.375rem;
-  padding: var(--sp-3) var(--sp-5);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0.75rem 1.125rem;
+  border-bottom: 1px solid var(--prism-hairline);
   min-width: 0;
-  transition: background 120ms ease;
+  transition: background 140ms var(--prism-ease);
 }
 
 :root[data-density="compact"] .ow-route-row {
-  padding: var(--sp-2) var(--sp-4);
+  padding: 0.5625rem 0.9375rem;
 }
 
 .ow-route-row:last-child {
@@ -348,7 +685,7 @@
 }
 
 .ow-route-row:hover {
-  background: var(--row-hover);
+  background: var(--prism-lens-soft);
 }
 
 .ow-route-head {
@@ -372,11 +709,12 @@
   height: 0.5625rem;
   border-radius: 50%;
   flex-shrink: 0;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
 }
 
 .ow-route-name {
   font-size: var(--fs-item);
-  font-weight: 650;
+  font-weight: 660;
   color: var(--ink);
 }
 
@@ -396,16 +734,23 @@
   color: var(--ink-2);
   overflow-wrap: anywhere;
   min-width: 0;
+  padding: 0.125rem 0.4375rem;
+  border-radius: 8px;
+  background: var(--prism-lens-soft);
+  border: 1px solid var(--prism-hairline);
 }
 
 .ow-route-path.is-missing {
   font-family: var(--sans);
   color: var(--warn);
+  background: var(--warn-soft);
+  border-color: transparent;
   font-weight: 600;
 }
 
 .ow-route-arrow {
-  color: var(--muted);
+  color: var(--dyn-b);
+  font-weight: 700;
   flex-shrink: 0;
 }
 
@@ -414,9 +759,9 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-5);
-  border-top: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  padding: 0.5rem 1.125rem;
+  border-top: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-soft);
   font-size: 0.75rem;
   color: var(--muted);
 }
@@ -426,30 +771,30 @@
   width: 100%;
   border-collapse: collapse;
   font-size: 0.8125rem;
-  background: var(--content-bg);
+  background: transparent;
 }
 
 .ow-table th {
   text-align: left;
-  padding: 0.625rem var(--sp-5);
+  padding: 0.625rem 1.125rem;
   font-size: 0.75rem;
   font-weight: 650;
   color: var(--muted);
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--content-border);
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline-hi);
   white-space: nowrap;
 }
 
 .ow-table td {
-  padding: 0.6875rem var(--sp-5);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0.6875rem 1.125rem;
+  border-bottom: 1px solid var(--prism-hairline);
   vertical-align: middle;
 }
 
 :root[data-density="compact"] .ow-table th,
 :root[data-density="compact"] .ow-table td {
   padding-block: 0.5rem;
-  padding-inline: var(--sp-4);
+  padding-inline: 0.9375rem;
 }
 
 .ow-table tbody tr:last-child td {
@@ -457,7 +802,7 @@
 }
 
 .ow-table tbody tr:hover td {
-  background: var(--row-hover);
+  background: var(--prism-lens-soft);
 }
 
 .ow-run-stats {
@@ -474,7 +819,7 @@
 .ow-routes-stack,
 .ow-schedule-stack {
   display: grid;
-  gap: var(--sp-4);
+  gap: 0.875rem;
   min-width: 0;
 }
 
@@ -492,6 +837,17 @@
   align-content: start;
 }
 
+/* Keep floating dirty bar cleanly above the PRISM magnetic dock */
+.ow-page .kk-dirty-bar {
+  bottom: 78px;
+  border-radius: 999px;
+  background: var(--prism-dock-bg);
+  backdrop-filter: blur(28px) saturate(200%);
+  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  border: 1px solid var(--prism-border);
+  box-shadow: var(--prism-dock-shadow);
+}
+
 /* ---- 响应式断点 ---- */
 @media (max-width: 1199px) {
   .ow-control-metrics {
@@ -503,7 +859,7 @@
   }
 
   .ow-metric:nth-child(n + 3) {
-    border-top: 1px solid var(--line-soft);
+    border-top: 1px solid var(--prism-hairline);
   }
 
   .ow-monitor-grid {
@@ -512,6 +868,10 @@
 }
 
 @media (max-width: 767px) {
+  .ow-control-head {
+    padding: 0.875rem;
+  }
+
   .ow-log-head {
     display: none;
   }
@@ -519,7 +879,16 @@
   .ow-log-row {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.25rem;
-    padding: var(--sp-2) var(--sp-4);
+    padding: 0.5rem 0.875rem;
+  }
+
+  .ow-optical-shell {
+    padding: 0.75rem 0.875rem;
+  }
+
+  .ow-page .kk-dirty-bar {
+    bottom: 68px;
+    border-radius: 20px;
   }
 }
 
@@ -530,10 +899,17 @@
 
   .ow-metric {
     border-right: 0;
-    border-top: 1px solid var(--line-soft);
+    border-top: 1px solid var(--prism-hairline);
+    padding: 0.6875rem 0.875rem;
   }
 
   .ow-metric:first-child {
     border-top: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ow-e-beam::after {
+    animation: none !important;
   }
 }

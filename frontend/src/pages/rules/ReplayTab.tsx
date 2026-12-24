@@ -62,6 +62,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
     <>
       <Segmented<string>
         ariaLabel="对比范围"
+        className="prism-seg-glass"
         value={String(limit)}
         onChange={(v) => setLimit(v === '500' ? 500 : 100)}
         options={[
@@ -88,6 +89,7 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
     <div className="stack" role="tabpanel" id="rules-panel-replay" aria-labelledby="rules-tab-replay" data-testid="rules-replay-page">
       <Panel
         title="标题变化"
+        className="crystal-lens"
         badge={draftWords ? <span className="badge b-accent">未保存的词表</span> : undefined}
         actions={
           onNavigate ? (
@@ -145,7 +147,13 @@ export function ReplayTab({ draftWords = null, onNavigate }: ReplayTabProps) {
                     <td className="mono t-meta u-max-w-cell-md u-break-all">
                       {row.original_name}
                     </td>
-                    <td className="t-meta u-break-word">{row.old_title || '—'}</td>
+                    <td className="t-meta u-break-word">
+                      {row.changed && row.old_title ? (
+                        <span className="prism-cut-tok">{row.old_title}</span>
+                      ) : (
+                        row.old_title || '—'
+                      )}
+                    </td>
                     <td className={`t-item u-break-word ${row.changed ? 'u-accent' : 'u-ink'}`}>
                       {row.new_title || '—'}
                     </td>

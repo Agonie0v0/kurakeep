@@ -13,6 +13,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { OpticVeil } from '../../components/OpticVeil';
 import { useToast } from '../../components/Toast';
 import {
   Badge,
@@ -29,7 +30,6 @@ import {
   artIndexFor,
 } from '../../components/ui';
 import { api, buildActorAvatarUrl } from '../../lib/api';
-import { usePrivacyMode } from '../../lib/theme';
 import type {
   ActorConflict,
   ActorDetail,
@@ -45,15 +45,16 @@ function ActorAvatar({
   actor: ActorView;
   bust?: number;
 }) {
-  const [privacyMode] = usePrivacyMode();
   const [step, setStep] = useState<'local' | 'remote' | 'none'>('local');
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     setStep('local');
+    setLoaded(false);
   }, [actor.id, actor.avatar_url, actor.avatar_cache, bust]);
 
   const src =
-    privacyMode || step === 'none'
+    step === 'none'
       ? null
       : step === 'local'
         ? buildActorAvatarUrl(actor.id, bust)
@@ -62,22 +63,25 @@ function ActorAvatar({
   return (
     <div className={`media-actor-avatar-sm art-${artIndexFor(actor.name)}`}>
       {src ? (
-        <img
-          src={src}
-          alt={actor.name}
-          loading="lazy"
-          referrerPolicy="no-referrer"
-          onError={() => {
-            if (step === 'local' && actor.avatar_url) {
-              setStep('remote');
-            } else {
-              setStep('none');
-            }
-          }}
-        />
-      ) : (
-        <span aria-hidden="true">{actor.name.slice(0, 1)}</span>
-      )}
+        <OpticVeil mini className="prism-avatar-veil">
+          <img
+            src={src}
+            alt={actor.name}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onLoad={() => setLoaded(true)}
+            onError={() => {
+              setLoaded(false);
+              if (step === 'local' && actor.avatar_url) {
+                setStep('remote');
+              } else {
+                setStep('none');
+              }
+            }}
+          />
+        </OpticVeil>
+      ) : null}
+      {!loaded ? <span aria-hidden="true">{actor.name.slice(0, 1)}</span> : null}
     </div>
   );
 }
@@ -715,7 +719,7 @@ export function ActorsManageView({
             return (
               <div
                 key={actor.id}
-                className={`media-actor-card${checked ? ' is-selected' : ''}`}
+                className={`media-actor-card crystal-lens poster-card${checked ? ' is-selected' : ''}`}
                 data-testid={`media-actor-card-${actor.id}`}
               >
                 <div className="u-flex u-between u-items-start u-gap-2">
@@ -725,8 +729,11 @@ export function ActorsManageView({
                       <div className="t-item trunc" title={actor.name}>
                         {actor.name}
                       </div>
-                      <div className="t-meta tnum">
-                        {actor.media_count ?? 0} 部关联影片
+                      <div className="u-flex u-items-center u-gap-1 u-mt-1 u-wrap">
+                        <span className="badge b-accent tnum">
+                          {actor.media_count ?? 0} 部
+                        </span>
+                        {embySyncBadge(actor.emby_sync_status)}
                       </div>
                     </div>
                   </div>
@@ -738,20 +745,21 @@ export function ActorsManageView({
                   />
                 </div>
 
-                <Cluster gap="1">
-                  {embySyncBadge(actor.emby_sync_status)}
-                  {actor.tmdb_id ? (
-                    <span className="badge mono">TMDB {actor.tmdb_id}</span>
-                  ) : null}
-                  {(actor.aliases ?? []).slice(0, 3).map((al) => (
-                    <span key={al} className="badge">
-                      {al}
-                    </span>
-                  ))}
-                  {(actor.aliases ?? []).length > 3 ? (
-                    <span className="badge">+{(actor.aliases ?? []).length - 3}</span>
-                  ) : null}
-                </Cluster>
+                {(actor.tmdb_id || (actor.aliases ?? []).length > 0) ? (
+                  <Cluster gap="1">
+                    {actor.tmdb_id ? (
+                      <span className="badge mono">TMDB {actor.tmdb_id}</span>
+                    ) : null}
+                    {(actor.aliases ?? []).slice(0, 3).map((al) => (
+                      <span key={al} className="badge">
+                        {al}
+                      </span>
+                    ))}
+                    {(actor.aliases ?? []).length > 3 ? (
+                      <span className="badge">+{(actor.aliases ?? []).length - 3}</span>
+                    ) : null}
+                  </Cluster>
+                ) : null}
 
                 {actor.bio ? (
                   <p

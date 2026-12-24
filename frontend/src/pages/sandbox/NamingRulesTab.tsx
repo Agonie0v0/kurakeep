@@ -531,6 +531,7 @@ function NamingTemplatePanel({
   return (
     <Panel
       title="日区命名模板"
+      className="crystal-lens"
       actions={PRESET_TEMPLATES.map(([name, dir, file]) => (
         <button
           key={name}
@@ -684,9 +685,9 @@ function NamingPreviewPanel({
     });
   }
   return (
-    <Panel title="Emby 目录预览">
+    <Panel title="Emby 目录预览" className="crystal-lens">
       <div
-        className="emby-tree-card"
+        className="emby-tree-card prism-code-panel"
         data-testid="emby-tree-preview"
       >
         {lines.map((l, i) => (
@@ -729,6 +730,7 @@ function WordsLibraryPanel({
   return (
     <Panel
       title="国产标题去除词表"
+      className="crystal-lens"
       actions={
         <button type="button" className="btn btn-sm" disabled={busy} onClick={onOpenReset}>
           <RotateCcw size={13} aria-hidden="true" />

@@ -33,6 +33,7 @@ import {
   buildStrmDraftPatch,
   normalizeStrmConfig,
 } from './settings/StrmSection';
+import '../styles/settings-anchor.css';
 import './settings/setup.css';
 
 export interface StrmPageProps {
@@ -178,7 +179,7 @@ export function StrmPage({
 
   return (
     <div
-      className={`stack${showDirtyBar ? ' is-dirty' : ''}`}
+      className={`stack prism-view-glide${showDirtyBar ? ' is-dirty' : ''}`}
       data-testid="strm-page"
     >
       <PageHeader
@@ -212,6 +213,7 @@ export function StrmPage({
       <SectionTabs<StrmTabId>
         id="strm"
         label="STRM 与直链标签"
+        className="prism-seg-glass"
         active={activeTab}
         onChange={onTabChange}
         tabs={[
@@ -263,7 +265,7 @@ export function StrmPage({
 
       {activeTab === 'config' ? (
         config ? (
-          <Panel>
+          <Panel className="crystal-lens">
             <StrmSection
               config={config}
               onChange={setConfig}
@@ -272,12 +274,12 @@ export function StrmPage({
             />
           </Panel>
         ) : loadingConfig ? (
-          <Panel>
+          <Panel className="crystal-lens">
             <Skeleton size="title" width="sm" />
             <Skeleton size="tall" />
           </Panel>
         ) : (
-          <Panel>
+          <Panel className="crystal-lens">
             <div className="opt-row">
               <span className="t-meta">STRM 配置尚未加载</span>
               <Button size="sm" onClick={() => void loadConfig()}>

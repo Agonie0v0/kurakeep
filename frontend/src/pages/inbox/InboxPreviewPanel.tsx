@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import {
   AlertTriangle,
   Ban,
@@ -33,7 +33,7 @@ import {
 } from '../../lib/format';
 import { safeExternalHref } from '../../lib/url';
 import type { CategoryConfig, InboxEntry, ReviewItem } from '../../types/api';
-import { CoverArt, TypeBadge } from './shared';
+import { CoverArt, SegmentedPath, TypeBadge } from './shared';
 import {
   candidateMatchesNumber,
   categorizeReviewFiles,
@@ -152,7 +152,7 @@ export interface InboxPreviewPanelProps {
   onDraftChange: (patch: Partial<DraftEdit>, fallback: DraftEdit) => void;
   onRescrape: (override?: RescrapeOverride) => void;
   onDryRun: () => void;
-  onLiveOrganize: () => void;
+  onLiveOrganize: (event?: MouseEvent<HTMLButtonElement>) => void;
   onDismiss: () => void;
   onBlockSource?: () => void;
   onRestore?: () => void;
@@ -687,7 +687,7 @@ export function InboxPreviewPanel({
         <div className="stitch-diff-row">
           <span className="stitch-diff-tag is-new">目标路径</span>
           <span className="stitch-diff-path" title={targetPath}>
-            {targetPath}
+            <SegmentedPath path={targetPath} />
           </span>
         </div>
 
@@ -1111,7 +1111,7 @@ export function InboxPreviewPanel({
               disabled={isBusy || engineRunning}
               data-testid="review-confirm-btn"
               title={dirty ? '检测到未应用的修改，点击将先更新预览' : undefined}
-              onClick={onLiveOrganize}
+              onClick={(e) => onLiveOrganize(e)}
             >
               {dirty ? '应用修改并预览' : '开始整理'}
             </Button>
@@ -1158,7 +1158,7 @@ export interface InboxUnscrapedInspectorProps {
   onDraftChange: (patch: Partial<DraftEdit>, fallback: DraftEdit) => void;
   onPrepare: () => void;
   onDryRun: () => void;
-  onLiveOrganize: () => void;
+  onLiveOrganize: (event?: MouseEvent<HTMLButtonElement>) => void;
   onDismiss: () => void;
   onRestore: () => void;
   onInspectChildren?: (entry: InboxEntry) => void;

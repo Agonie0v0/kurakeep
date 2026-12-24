@@ -420,6 +420,7 @@ export function StrmSection({
             <Field label="目录布局模式（layout_mode）">
               <Segmented<StrmLayoutMode>
                 ariaLabel="STRM 目录布局模式"
+                className="prism-seg-glass"
                 value={strm.layout_mode}
                 options={LAYOUT_MODE_OPTIONS}
                 onChange={(val) => updateStrm({ layout_mode: val })}
@@ -509,6 +510,7 @@ export function StrmSection({
             <Field label=".strm 内容生成模式（content_mode）">
               <Segmented<StrmContentMode>
                 ariaLabel="STRM 内容模式"
+                className="prism-seg-glass"
                 value={strm.content_mode}
                 options={CONTENT_MODE_OPTIONS}
                 onChange={(val) => updateStrm({ content_mode: val })}
@@ -541,6 +543,7 @@ export function StrmSection({
                 <Field label="播放分发模式（playback_mode）">
                   <Segmented<StrmPlaybackMode>
                     ariaLabel="播放分发模式"
+                    className="prism-seg-glass"
                     value={strm.playback_mode}
                     options={PLAYBACK_MODE_OPTIONS}
                     onChange={(val) => updateStrm({ playback_mode: val })}
@@ -747,6 +750,7 @@ export function StrmSection({
             >
               <Segmented<StrmScheduleSource>
                 ariaLabel="定时同步数据源"
+                className="prism-seg-glass"
                 value={strm.schedule_source}
                 options={SCHEDULE_SOURCE_OPTIONS}
                 onChange={(schedule_source) => updateStrm({ schedule_source })}

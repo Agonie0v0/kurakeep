@@ -259,6 +259,7 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
       {/* 自动备份 */}
       <Panel
         title="自动备份"
+        className="crystal-lens"
         actions={
           <Button size="sm" variant="primary" loading={savingPolicy} onClick={() => void handleSavePolicy()}>
             <Save size={13} aria-hidden="true" />
@@ -313,6 +314,7 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
       {/* 快照列表 */}
       <Panel
         title="数据库备份"
+        className="crystal-lens"
         badge={<span className="badge tnum">{items.length} 份</span>}
         flush
       >
@@ -373,7 +375,7 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
       </Panel>
 
       {/* JSON 配置迁移 */}
-      <Panel title="配置和词表">
+      <Panel title="配置和词表" className="crystal-lens">
         <div className="kv u-gap-3">
           <div className="opt-row">
             <div>
@@ -415,6 +417,7 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
             </div>
             <Segmented<'words_only' | 'full'>
               ariaLabel="配置导入模式"
+              className="prism-seg-glass"
               value={importMode}
               onChange={setImportMode}
               options={[

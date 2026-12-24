@@ -133,6 +133,7 @@ export function BlacklistView({ embedded = false }: BlacklistViewProps = {}) {
         </Panel>
       ) : (
         <Panel
+          className="prism-glass-panel"
           title="拦截规则与命中策略"
           badge={
             embedded ? (

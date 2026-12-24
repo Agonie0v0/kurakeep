@@ -12,8 +12,21 @@ import { ArticleSection, articleConfigError } from './settings/ArticleSection';
 import type { PickDirHandler } from './settings/CategorySection';
 import { hasDriveAccess, resolveFallbackCategories } from './settings/StorageSection';
 import '../styles/settings-anchor.css';
+import '../styles/organize-progress.css';
 import './settings/setup.css';
 import '../styles/article.css';
+
+function SegmentedDirPath({ path }: { path: string }) {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const slashIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (slashIdx < 0) return <span className="mono">{path}</span>;
+  return (
+    <span className="prism-path-seg" title={path}>
+      <span className="prism-path-parent">{trimmed.slice(0, slashIdx + 1)}</span>
+      <span className="prism-path-leaf">{trimmed.slice(slashIdx + 1)}</span>
+    </span>
+  );
+}
 
 interface ArticlePageProps {
   embedded?: boolean;
@@ -206,8 +219,13 @@ export default function ArticlePage({
                           {cat.enabled ? '已启用' : '已停用'}
                         </Badge>
                       </div>
-                      <span className="t-meta mono u-break-word">
-                        存放目录：{cat.library_dir || '未选存放目录'}
+                      <span className="t-meta u-break-word">
+                        存放目录：
+                        {cat.library_dir ? (
+                          <SegmentedDirPath path={cat.library_dir} />
+                        ) : (
+                          <span className="mono">未选存放目录</span>
+                        )}
                       </span>
                     </div>
                   </div>

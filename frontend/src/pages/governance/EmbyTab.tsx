@@ -86,7 +86,7 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
   if (!statusData || !statusData.configured) {
     return (
       <div className="stack" data-testid="gov-emby-page">
-        <Panel>
+        <Panel className="crystal-lens">
           <EmptyState
             icon={<Tv size={20} />}
             title="尚未连接 Emby"
@@ -129,7 +129,7 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
         </div>
       </div>
 
-      <Panel flush>
+      <Panel className="crystal-lens" flush>
         <KpiStrip
           items={[
             {
@@ -172,7 +172,7 @@ export function EmbyTab({ onNavigate, onCountChange }: EmbyTabProps) {
         </Callout>
       ) : null}
 
-      <Panel title="待同步与未匹配" flush>
+      <Panel title="待同步与未匹配" className="crystal-lens" flush>
         {statusData.items.length === 0 ? (
           <div className="panel-body">
             <EmptyState

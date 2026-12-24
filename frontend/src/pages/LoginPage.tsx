@@ -1,4 +1,9 @@
-import { useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,9 +16,12 @@ import {
   User,
 } from 'lucide-react';
 import { BrandMark } from '../components/BrandMark';
+import { PrismBackdrop } from '../components/PrismBackdrop';
 import { Button } from '../components/ui';
 import { api } from '../lib/api';
+import { runThemeIrisTransition } from '../lib/prism-bus';
 import type { AppearanceController } from '../lib/theme';
+import '../styles/settings-anchor.css';
 
 export interface LoginPageProps {
   appearance: AppearanceController;
@@ -32,6 +40,12 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
 
   const handlePasswordKey = (e: KeyboardEvent<HTMLInputElement>) => {
     setCapsLockOn(Boolean(e.getModifierState?.('CapsLock')));
+  };
+
+  const handleToggleTheme = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    runThemeIrisTransition(e.clientX, e.clientY, () => {
+      appearance.setMode(dark ? 'light' : 'dark');
+    });
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -63,13 +77,30 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
   const passwordInvalid = Boolean(error && (!password || Boolean(username.trim())));
 
   return (
-    <main className="login-page">
-      <section className="login-dialog" aria-labelledby="kurakeep-login-title">
+    <main className="login-page prism-login-page">
+      <PrismBackdrop
+        dark={dark}
+        ambientGlow={appearance.appearance.ambientGlow}
+        customAccent={appearance.appearance.customAccent}
+      />
+      <div className="login-orbit login-orbit-inner" aria-hidden="true" />
+      <div className="login-orbit login-orbit-outer" aria-hidden="true" />
+
+      <section
+        className="login-dialog crystal-lens prism-login-vault prism-view-glide"
+        aria-labelledby="kurakeep-login-title"
+      >
         <div className="login-content">
-          <h1 className="login-brand-row" id="kurakeep-login-title">
-            <span className="login-brand-mark" aria-hidden="true"><BrandMark size={24} /></span>
-            KuraKeep
-          </h1>
+          <div className="prism-login-header">
+            <span className="prism-login-gem" aria-hidden="true">
+              <BrandMark size={28} />
+            </span>
+            <h1 className="prism-login-title" id="kurakeep-login-title">
+              KuraKeep
+            </h1>
+            <p className="prism-login-sub">流光棱镜影音资产空间</p>
+          </div>
+
           <form
             onSubmit={(e) => void handleSubmit(e)}
             className="login-form"
@@ -94,6 +125,7 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
                     setUsername(e.target.value);
                     if (error) setError('');
                   }}
+                  placeholder="输入用户名"
                   autoComplete="username"
                   autoFocus
                   disabled={submitting}
@@ -131,6 +163,7 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
                   onKeyDown={handlePasswordKey}
                   onKeyUp={handlePasswordKey}
                   onBlur={() => setCapsLockOn(false)}
+                  placeholder="输入登录密码"
                   autoComplete="current-password"
                   disabled={submitting}
                   aria-invalid={passwordInvalid}
@@ -166,21 +199,25 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
               type="submit"
               variant="primary"
               loading={submitting}
-              className="login-submit"
+              className="login-submit prism-btn is-prism"
             >
-              {submitting ? '正在登录…' : <>登录 <ArrowRight /></>}
+              {submitting ? '正在登录…' : <>进入空间 <ArrowRight size={16} aria-hidden="true" /></>}
             </Button>
           </form>
+
+          <div className="prism-login-foot">
+            <button
+              className="prism-login-theme-btn"
+              type="button"
+              aria-label={dark ? '切换到浅色模式' : '切换到深色模式'}
+              onClick={handleToggleTheme}
+            >
+              {dark ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
+              <span>{dark ? '切换浅色流光' : '切换深空暗房'}</span>
+            </button>
+          </div>
         </div>
       </section>
-      <button
-        className="login-mode"
-        type="button"
-        aria-label={dark ? '切换到浅色模式' : '切换到深色模式'}
-        onClick={() => appearance.setMode(dark ? 'light' : 'dark')}
-      >
-        {dark ? <Sun size={19} /> : <Moon size={19} />}
-      </button>
     </main>
   );
 }

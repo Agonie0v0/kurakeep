@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Copy, ScanSearch, Trash2 } from 'lucide-react';
+import { OpticVeil } from '../../components/OpticVeil';
 import { useToast } from '../../components/Toast';
 import {
   Button,
@@ -11,7 +12,7 @@ import {
   Segmented,
   Skeleton,
 } from '../../components/ui';
-import { api } from '../../lib/api';
+import { api, buildCnCoverUrl, buildScraperImageUrl } from '../../lib/api';
 import { formatBytes, formatShortTime } from '../../lib/format';
 import { useCategories } from '../../lib/categories';
 import type { DuplicateGroup } from '../../types/api';
@@ -155,6 +156,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
         <div className="kk-bar-group">
           <Segmented<DupStatusFilter>
             ariaLabel="重复组状态筛选"
+            className="prism-seg-glass"
             value={statusFilter}
             onChange={setStatusFilter}
             options={[
@@ -171,12 +173,12 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
       </div>
 
       {loading ? (
-        <Panel>
+        <Panel className="crystal-lens">
           <Skeleton size="lg" />
           <Skeleton size="lg" />
         </Panel>
       ) : groups.length === 0 ? (
-        <Panel>
+        <Panel className="crystal-lens">
           <EmptyState
             icon={<Copy size={20} />}
             title={statusFilter === 'pending' ? '暂无待处理的重复文件' : '暂无重复文件'}
@@ -192,6 +194,7 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
           return (
             <Panel
               key={group.id}
+              className="crystal-lens"
               title={
                 <span className="u-inline-flex u-items-center u-gap-2 u-wrap">
                   <TypeBadge type={group.media_type} labelOverride={catMeta.name} />
@@ -235,62 +238,84 @@ export function DuplicatesTab({ onCountChange }: DuplicatesTabProps) {
                 {group.records.map((rec) => {
                   const isKept = keptSet.has(rec.id);
                   const isRec = rec.id === group.recommended_id;
+                  const thumbUrl = rec.cover_file
+                    ? buildCnCoverUrl(rec.id)
+                    : rec.jav_cover_url
+                      ? buildScraperImageUrl({ url: rec.jav_cover_url })
+                      : null;
                   return (
                     <label
                       key={rec.id}
-                      className={`kv u-gap-2${isPending ? (isKept ? ' is-picked u-pointer' : ' u-pointer') : ''}`}
+                      className={`kv u-gap-2${isPending ? (isKept ? ' is-picked prism-wash-new u-pointer' : ' prism-wash-old u-pointer') : ''}`}
                     >
-                      <InlineRow justify="between" gap="2">
-                        <span className="u-inline-flex u-items-center u-gap-2">
-                          {isPending ? (
-                            <input
-                              type="checkbox"
-                              checked={isKept}
-                              disabled={isBusy}
-                              onChange={() => toggleKeepRecord(group.id, rec.id)}
-                              aria-label={`保留记录 #${rec.id}`}
+                      <div className="u-flex u-items-start u-gap-3">
+                        {thumbUrl ? (
+                          <OpticVeil mini className="prism-thumb-wrap">
+                            <img
+                              src={thumbUrl}
+                              alt={rec.jav_title || rec.original_name}
+                              loading="lazy"
+                              onError={(e) => {
+                                const box = e.currentTarget.closest('.prism-thumb-wrap') as HTMLElement | null;
+                                if (box) box.style.display = 'none';
+                              }}
                             />
-                          ) : null}
-                          {isPending ? (
-                            isKept ? (
-                              <span className={`badge ${isRec ? 'b-ok' : 'b-accent'}`}>
-                                {isRec ? '推荐保留' : '已选保留'}
+                          </OpticVeil>
+                        ) : null}
+                        <div className="u-flex-1 u-min-w-0 u-grid u-gap-2">
+                          <InlineRow justify="between" gap="2">
+                            <span className="u-inline-flex u-items-center u-gap-2">
+                              {isPending ? (
+                                <input
+                                  type="checkbox"
+                                  checked={isKept}
+                                  disabled={isBusy}
+                                  onChange={() => toggleKeepRecord(group.id, rec.id)}
+                                  aria-label={`保留记录 #${rec.id}`}
+                                />
+                              ) : null}
+                              {isPending ? (
+                                isKept ? (
+                                  <span className={`badge ${isRec ? 'b-ok' : 'b-accent'}`}>
+                                    {isRec ? '推荐保留' : '已选保留'}
+                                  </span>
+                                ) : (
+                                  <span className="badge b-danger">
+                                    {isRec ? '待删除（原推荐）' : '待删除'}
+                                  </span>
+                                )
+                              ) : isRec ? (
+                                <span className="badge b-ok">推荐保留</span>
+                              ) : (
+                                <span className="badge">#{rec.id}</span>
+                              )}
+                            </span>
+                            <span className="t-meta mono tnum">#{rec.id}</span>
+                          </InlineRow>
+
+                          <div className="t-item u-break-word">
+                            {rec.jav_title || rec.original_name}
+                          </div>
+
+                          <Cluster gap="1">
+                            {rec.jav_number ? (
+                              <span className="badge mono">
+                                {rec.jav_number}{rec.jav_suffix}
                               </span>
-                            ) : (
-                              <span className="badge b-danger">
-                                {isRec ? '待删除（原推荐）' : '待删除'}
-                              </span>
-                            )
-                          ) : isRec ? (
-                            <span className="badge b-ok">推荐保留</span>
-                          ) : (
-                            <span className="badge">#{rec.id}</span>
-                          )}
-                        </span>
-                        <span className="t-meta mono tnum">#{rec.id}</span>
-                      </InlineRow>
+                            ) : null}
+                            {rec.quality_tier ? (
+                              <span className="badge b-accent">{rec.quality_tier}</span>
+                            ) : null}
+                            {rec.file_size ? (
+                              <span className="badge mono tnum">{formatBytes(rec.file_size)}</span>
+                            ) : null}
+                            <span className="badge mono">{formatShortTime(rec.ts)}</span>
+                          </Cluster>
 
-                      <div className="t-item u-break-word">
-                        {rec.jav_title || rec.original_name}
-                      </div>
-
-                      <Cluster gap="1">
-                        {rec.jav_number ? (
-                          <span className="badge mono">
-                            {rec.jav_number}{rec.jav_suffix}
-                          </span>
-                        ) : null}
-                        {rec.quality_tier ? (
-                          <span className="badge b-accent">{rec.quality_tier}</span>
-                        ) : null}
-                        {rec.file_size ? (
-                          <span className="badge mono tnum">{formatBytes(rec.file_size)}</span>
-                        ) : null}
-                        <span className="badge mono">{formatShortTime(rec.ts)}</span>
-                      </Cluster>
-
-                      <div className="t-meta mono u-break-all">
-                        {rec.target_dir || rec.source_path || '—'}
+                          <div className="t-meta mono u-break-all">
+                            {rec.target_dir || rec.source_path || '—'}
+                          </div>
+                        </div>
                       </div>
                     </label>
                   );

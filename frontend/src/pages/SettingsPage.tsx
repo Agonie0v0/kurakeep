@@ -463,11 +463,11 @@ export function SettingsPage({
     if (loadingConfig) {
       return (
         <div className="settings-grid-2">
-          <Panel>
+          <Panel className="crystal-lens">
             <Skeleton size="title" width="sm" />
             <Skeleton size="panel" />
           </Panel>
-          <Panel>
+          <Panel className="crystal-lens">
             <Skeleton size="title" width="sm" />
             <Skeleton size="tall" />
           </Panel>
@@ -475,7 +475,7 @@ export function SettingsPage({
       );
     }
     return (
-      <Panel>
+      <Panel className="crystal-lens">
         <div className="opt-row">
           <span className="t-meta">配置尚未加载</span>
           <Button size="sm" onClick={() => void loadConfig()}>
@@ -488,7 +488,7 @@ export function SettingsPage({
 
   return (
     <div
-      className={`stack settings-single${isDirty ? ' is-dirty' : ''}`}
+      className={`stack settings-single prism-view-glide${isDirty ? ' is-dirty' : ''}`}
       data-testid="settings-page"
     >
       <PageHeader
@@ -516,6 +516,7 @@ export function SettingsPage({
       <SectionTabs<SettingsTabId>
         id="settings"
         label="系统设置分区"
+        className="prism-seg-glass"
         active={routeTab}
         onChange={handleTabChange}
         tabs={[
@@ -550,7 +551,7 @@ export function SettingsPage({
         >
           {config ? (
             <>
-              <Panel>
+              <Panel className="crystal-lens">
                 <StorageSection
                   config={config}
                   baselineBackend={baselineConfig?.backend ?? config.backend}
@@ -619,7 +620,7 @@ export function SettingsPage({
           {config ? (
             <>
               <div className="settings-grid-2">
-                <Panel>
+                <Panel className="crystal-lens">
                   <EmbyServerSection
                     config={config}
                     embyApiKeyInput={secrets.embyApiKey}
@@ -643,7 +644,7 @@ export function SettingsPage({
                     <EmbyMappingsSection config={config} onChange={setConfig} />
                   </details>
                 </Panel>
-                <Panel>
+                <Panel className="crystal-lens">
                   <NotifyControlSection
                     config={config}
                     telegramBotTokenInput={secrets.telegramBotToken}
@@ -654,7 +655,7 @@ export function SettingsPage({
                 </Panel>
               </div>
               <div className="settings-grid-2">
-                <Panel>
+                <Panel className="crystal-lens">
                   <NotifyTelegramSection
                     config={config}
                     telegramBotTokenInput={secrets.telegramBotToken}
@@ -664,7 +665,7 @@ export function SettingsPage({
                     }
                   />
                 </Panel>
-                <Panel>
+                <Panel className="crystal-lens">
                   <NotifyBarkSection
                     config={config}
                     barkKeyInput={secrets.barkKey}
@@ -697,7 +698,7 @@ export function SettingsPage({
           role="tabpanel"
           aria-labelledby="settings-tab-appearance"
         >
-          <Panel>
+          <Panel className="crystal-lens">
             <AppearanceSection controller={appearance} />
           </Panel>
         </section>
@@ -710,7 +711,7 @@ export function SettingsPage({
           aria-labelledby="settings-tab-system"
         >
           <div className="settings-grid-2">
-            <Panel>
+            <Panel className="crystal-lens">
               <SecuritySection
                 username={username}
                 defaultPassword={defaultPassword}
@@ -718,7 +719,7 @@ export function SettingsPage({
                 onRefreshAll={onRefreshAll}
               />
             </Panel>
-            <Panel>
+            <Panel className="crystal-lens">
               <Block title="版本与更新">
                 <UpdateSettings
                   versionInfo={versionInfo}

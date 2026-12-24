@@ -1,19 +1,48 @@
 /* ==================== organize-progress.css ====================
-   可复用的实时整理进度与日志流卡片（OrganizeProgressCard）。
-   全部颜色与尺寸引用 themes.css / tokens.css 语义令牌，遵循实底、无嵌套重卡、最小字号 >= 0.75rem 规范。 */
+   PRISM OS v2.5 — 实时整理进度与日志流卡片（OrganizeProgressCard）
+   + 预览结果（PreviewResults）水晶面板与发光进度条样式。 */
 
 .opc-card {
-  background: var(--content-bg);
-  border: 1px solid color-mix(in oklch, var(--accent) 32%, var(--content-border));
-  border-radius: var(--r-panel);
-  box-shadow: var(--content-shadow);
+  position: relative;
+  background: var(--prism-lens);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid color-mix(in srgb, var(--dyn-b) 34%, var(--prism-hairline));
+  border-radius: 22px;
+  box-shadow:
+    var(--prism-shadow),
+    0 0 0 1px color-mix(in srgb, var(--dyn-b) 12%, transparent);
   overflow: hidden;
   min-width: 0;
   display: grid;
+  transition: border-color 0.24s var(--prism-ease), box-shadow 0.24s var(--prism-ease);
+}
+
+.opc-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: linear-gradient(
+    125deg,
+    color-mix(in srgb, var(--dyn-b) 60%, transparent),
+    color-mix(in srgb, var(--dyn-c) 45%, transparent) 52%,
+    color-mix(in srgb, var(--dyn-a) 50%, transparent)
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0.55;
 }
 
 .opc-card.is-cancelling {
-  border-color: color-mix(in oklch, var(--warn) 42%, var(--content-border));
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--prism-hairline));
+}
+
+.opc-card.is-cancelling::before {
+  background: linear-gradient(125deg, var(--warn), color-mix(in srgb, var(--dyn-a) 65%, transparent));
 }
 
 .opc-head {
@@ -22,16 +51,16 @@
   justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--sp-2) var(--sp-3);
-  padding: var(--sp-3) var(--sp-4);
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0.875rem 1.125rem;
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline);
 }
 
 .opc-stage-wrap {
   display: grid;
-  gap: 0.1875rem;
+  gap: 0.25rem;
   min-width: 0;
-  flex: 1 1 16rem;
+  flex: 1 1 15rem;
 }
 
 .opc-stage-row {
@@ -47,6 +76,7 @@
   font-weight: 700;
   color: var(--ink);
   white-space: nowrap;
+  letter-spacing: -0.01em;
 }
 
 .opc-detail {
@@ -68,34 +98,78 @@
 
 .opc-count {
   font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--ink-2);
+  font-weight: 700;
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  padding: 0.1875rem 0.625rem;
+  border-radius: 999px;
+  background: var(--prism-lens-strong);
+  border: 1px solid var(--prism-hairline);
 }
 
 .opc-progress-wrap {
-  padding: 0.5rem var(--sp-4);
-  background: var(--content-bg);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0.625rem 1.125rem;
+  background: transparent;
+  border-bottom: 1px solid var(--prism-hairline);
+}
+
+/* PRISM 发光虹彩进度条 */
+.prism-prog-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--prism-hairline-hi);
+  overflow: hidden;
+  width: 100%;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.12);
+}
+
+.prism-prog-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--dyn-b), var(--dyn-c), var(--dyn-a));
+  box-shadow: 0 0 14px color-mix(in srgb, var(--dyn-b) 55%, transparent);
+  transition: width 0.35s var(--prism-ease);
+}
+
+.prism-prog-fill.is-ok {
+  background: linear-gradient(90deg, var(--ok), color-mix(in srgb, var(--dyn-b) 65%, var(--ok)));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ok) 48%, transparent);
+}
+
+.prism-prog-fill.is-warn {
+  background: linear-gradient(90deg, var(--warn), var(--dyn-a));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--warn) 48%, transparent);
+}
+
+.prism-prog-fill.is-danger {
+  background: linear-gradient(90deg, var(--danger), var(--dyn-c));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--danger) 48%, transparent);
 }
 
 .opc-progress-indeterminate {
   position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--prism-hairline-hi);
+  overflow: hidden;
 }
 
 .opc-progress-indeterminate-bar {
   position: absolute;
   inset-block: 0;
   left: 0;
-  width: 36%;
+  width: 38%;
   border-radius: inherit;
-  background: var(--accent);
-  animation: opc-indeterminate-slide 1.5s ease-in-out infinite;
+  background: linear-gradient(90deg, var(--dyn-b), var(--dyn-c), var(--dyn-a));
+  box-shadow: 0 0 14px color-mix(in srgb, var(--dyn-c) 55%, transparent);
+  animation: opc-indeterminate-slide 1.35s var(--prism-ease) infinite;
 }
 
 .opc-card.is-cancelling .opc-progress-indeterminate-bar {
-  background: var(--warn);
+  background: linear-gradient(90deg, var(--warn), var(--dyn-a));
 }
 
 @keyframes opc-indeterminate-slide {
@@ -103,7 +177,7 @@
     transform: translateX(-110%);
   }
   100% {
-    transform: translateX(310%);
+    transform: translateX(300%);
   }
 }
 
@@ -112,9 +186,9 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: 0.375rem var(--sp-4);
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0.4375rem 1.125rem;
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline);
   font-size: 0.75rem;
   color: var(--muted);
 }
@@ -123,7 +197,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  font-weight: 600;
+  font-weight: 650;
   color: var(--ink-2);
 }
 
@@ -131,10 +205,10 @@
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 11.5rem;
+  max-height: 12rem;
   min-height: 4.25rem;
   overflow-y: auto;
-  background: var(--content-bg);
+  background: transparent;
 }
 
 .opc-log-row {
@@ -142,10 +216,11 @@
   grid-template-columns: 5.25rem 3.75rem 5.25rem minmax(0, 1fr);
   align-items: baseline;
   gap: 0.5rem;
-  padding: 0.3125rem var(--sp-4);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0.375rem 1.125rem;
+  border-bottom: 1px solid var(--prism-hairline);
   font-size: 0.75rem;
-  line-height: 1.45;
+  line-height: 1.48;
+  transition: background 140ms var(--prism-ease);
 }
 
 .opc-log-row:last-child {
@@ -153,15 +228,15 @@
 }
 
 .opc-log-row:hover {
-  background: var(--row-hover);
+  background: var(--prism-lens-soft);
 }
 
 .opc-log-row[data-level="error"] {
-  background: color-mix(in oklch, var(--danger) 5%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
 }
 
 .opc-log-row[data-level="warn"] {
-  background: color-mix(in oklch, var(--warn) 5%, transparent);
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
 }
 
 .opc-log-msg {
@@ -174,27 +249,122 @@
 }
 
 .opc-log-empty {
-  padding: 1.25rem var(--sp-4);
+  padding: 1.25rem 1.125rem;
   text-align: center;
   font-size: 0.78125rem;
   color: var(--muted);
 }
 
+/* ---- Segmented Target Path Leaf Highlighting ---- */
+.prism-path-seg {
+  display: inline;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.prism-path-parent {
+  color: var(--muted);
+  opacity: 0.88;
+}
+
+.prism-path-leaf {
+  color: var(--accent);
+  font-weight: 680;
+}
+
+:root[data-theme="dark"] .prism-path-leaf {
+  color: color-mix(in srgb, var(--dyn-b) 72%, #ffffff);
+}
+
+/* ---- PreviewResults Crystal Lens Styling ---- */
+.prism-preview-wrap {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.prism-preview-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.prism-preview-entry {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.75rem 0.9375rem;
+  border-radius: 16px;
+  background: var(--prism-lens-strong);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: inset 0 1px 0 var(--prism-border);
+  min-width: 0;
+  transition: border-color 0.18s var(--prism-ease), background 0.18s var(--prism-ease);
+}
+
+.prism-preview-entry:hover {
+  border-color: var(--prism-hairline-hi);
+}
+
+.prism-preview-target {
+  display: flex;
+  align-items: baseline;
+  gap: 0.375rem;
+  font-size: 0.78125rem;
+  padding: 0.3125rem 0.625rem;
+  border-radius: 10px;
+  background: var(--prism-lens-soft);
+  border: 1px solid var(--prism-hairline);
+  min-width: 0;
+}
+
+.prism-preview-arrow {
+  color: var(--dyn-b);
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.prism-preview-kept {
+  display: grid;
+  gap: 0.1875rem;
+  padding-left: 0.25rem;
+}
+
+.prism-preview-entry summary {
+  cursor: pointer;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.prism-preview-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding-top: 0.25rem;
+}
+
 :root[data-density="compact"] .opc-head {
-  padding: var(--sp-2) var(--sp-3);
+  padding: 0.625rem 0.875rem;
 }
 
 :root[data-density="compact"] .opc-progress-wrap,
 :root[data-density="compact"] .opc-log-bar,
 :root[data-density="compact"] .opc-log-row {
-  padding-inline: var(--sp-3);
+  padding-inline: 0.875rem;
 }
 
 @media (max-width: 767px) {
+  .opc-head {
+    padding: 0.75rem 0.875rem;
+  }
   .opc-log-row {
     grid-template-columns: minmax(0, 1fr);
-    gap: 0.125rem;
-    padding-block: 0.375rem;
+    gap: 0.1875rem;
+    padding-block: 0.4375rem;
+    padding-inline: 0.875rem;
   }
 }
 
@@ -202,7 +372,7 @@
   .opc-progress-indeterminate-bar {
     animation: none;
     width: 100%;
-    opacity: 0.45;
+    opacity: 0.48;
     transform: none;
   }
 }

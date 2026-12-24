@@ -245,7 +245,7 @@ export function RunsRollbackTab({
       />
 
       <div className="split">
-        <Panel title="整理记录" flush>
+        <Panel title="整理记录" className="crystal-lens" flush>
           {isRunning && status ? (
             <Stack gap="2" className="u-p-4 u-px-5 u-border-b">
               <div className="opt-row">
@@ -256,7 +256,9 @@ export function RunsRollbackTab({
                   {status.processed}/{status.total} ({progressPct}%)
                 </span>
               </div>
-              <ProgressBar value={progressPct} ariaLabel="当前批次执行进度" />
+              <div className="prism-progress">
+                <ProgressBar value={progressPct} ariaLabel="当前批次执行进度" />
+              </div>
             </Stack>
           ) : null}
 
@@ -398,7 +400,7 @@ export function RunsRollbackTab({
               <span className="badge tnum">{runActions.length} 条</span>
             ) : undefined
           }
-          className="sticky"
+          className="crystal-lens sticky"
           flush
         >
           {!selectedRun ? (

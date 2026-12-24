@@ -19,6 +19,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { OpticVeil } from '../../components/OpticVeil';
 import { useToast } from '../../components/Toast';
 import {
   Badge,
@@ -41,7 +42,6 @@ import {
   type NFODeliveryResult,
 } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
-import { usePrivacyMode } from '../../lib/theme';
 import { safeExternalHref } from '../../lib/url';
 import type {
   MediaAsset,
@@ -233,7 +233,6 @@ export function ArtworkTabPanel({
   onCropOpenChange?: (open: boolean) => void;
 }) {
   const toast = useToast();
-  const [privacyMode] = usePrivacyMode();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const item = detail.item;
 
@@ -383,9 +382,7 @@ export function ArtworkTabPanel({
                 )}
               </div>
               <div className={`media-artwork-preview${poster ? ' is-poster' : ''}`}>
-                {privacyMode ? (
-                  <span className="t-meta">隐私模式已隐藏</span>
-                ) : (
+                <OpticVeil className="prism-cover-veil">
                   <img
                     src={url}
                     alt={label}
@@ -394,7 +391,7 @@ export function ArtworkTabPanel({
                       e.currentTarget.style.display = 'none';
                     }}
                   />
-                )}
+                </OpticVeil>
               </div>
               <div className="t-meta tnum">
                 {asset?.width && asset?.height ? `${asset.width}×${asset.height}` : '—'}
@@ -543,15 +540,13 @@ export function ArtworkTabPanel({
             {extrafanartAssets.map((ex) => (
               <div className="media-artwork-card" key={ex.id}>
                 <div className="media-artwork-preview">
-                  {privacyMode ? (
-                    <span className="t-meta">隐私模式</span>
-                  ) : (
+                  <OpticVeil mini className="prism-cover-veil">
                     <img
                       src={buildMediaArtworkUrl(item.id, `extrafanart/${ex.asset_key}`, artBust)}
                       alt={ex.asset_key}
                       loading="lazy"
                     />
-                  )}
+                  </OpticVeil>
                 </div>
                 <span className="t-meta mono trunc" title={ex.asset_key}>
                   {ex.asset_key}

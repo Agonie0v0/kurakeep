@@ -107,6 +107,7 @@ export function LearnTab({ onCountChange }: LearnTabProps) {
       </select>
       <Segmented<LearnStatusFilter>
         ariaLabel="建议状态"
+        className="prism-seg-glass"
         value={status}
         onChange={setStatus}
         options={[
@@ -122,6 +123,7 @@ export function LearnTab({ onCountChange }: LearnTabProps) {
     <div className="stack" data-testid="rules-learn-page">
       <Panel
         title="建议移除的词"
+        className="crystal-lens"
         actions={filterControls}
         flush
       >
@@ -151,8 +153,8 @@ export function LearnTab({ onCountChange }: LearnTabProps) {
                 <div className="row" key={item.id}>
                   <div className="row-main u-gap-1">
                     <div className="row-title u-wrap">
-                      <strong>{item.token}</strong>
-                      <span className="t-meta">
+                      <strong className="prism-cut-tok">{item.token}</strong>
+                      <span className="badge">
                         {TARGET_LIST_LABEL[item.target_list] ?? item.target_list}
                       </span>
                       <span className="t-meta tnum">出现 {item.hits} 次</span>

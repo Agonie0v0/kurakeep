@@ -142,8 +142,9 @@
   justify-content: center;
   padding: 1rem;
   background: #ffffff;
-  border: 1px solid var(--line);
-  border-radius: var(--r-ctl);
+  border: 1px solid var(--prism-border, var(--line));
+  border-radius: 1.125rem;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
 }
 
 .p115-qr-img {
@@ -157,13 +158,14 @@
 
 .strm-code-box {
   margin: 0;
-  padding: 0.75rem 0.875rem;
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  padding: 0.8125rem 0.9375rem;
+  border-radius: 0.875rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(9, 13, 24, 0.92);
+  color: #dce8ff;
   font-family: var(--mono);
   font-size: var(--fs-meta);
-  line-height: 1.5;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
   overflow: auto;

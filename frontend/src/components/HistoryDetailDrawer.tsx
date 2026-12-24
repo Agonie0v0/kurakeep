@@ -1,10 +1,13 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -39,7 +42,7 @@ import {
   isTruthyFlag,
   safeParseJsonArray,
 } from '../lib/format';
-import { usePrivacyMode } from '../lib/theme';
+import { paletteForKey } from '../lib/prism-bus';
 import { safeExternalHref } from '../lib/url';
 import type {
   EmbyAncestorNode,
@@ -48,6 +51,7 @@ import type {
   HistoryItem,
 } from '../types/api';
 import { formatNavHash } from './Navigation';
+import { OpticVeil } from './OpticVeil';
 import '../styles/emby-library.css';
 import { useToast } from './Toast';
 import { Badge, Button, Cluster, InlineRow, artIndexFor } from './ui';
@@ -155,6 +159,8 @@ export function ArtCoverSources({
   variant,
   codeSize,
   className,
+  mini = false,
+  allowHoverReveal = true,
   children,
 }: {
   sources: string[];
@@ -164,14 +170,11 @@ export function ArtCoverSources({
   variant: 'poster' | 'backdrop';
   codeSize?: CoverCodeSize;
   className?: string;
+  mini?: boolean;
+  allowHoverReveal?: boolean;
   children?: ReactNode;
 }) {
-  const [privacyMode] = usePrivacyMode();
-  const effectiveSources = useMemo(
-    () => (privacyMode ? [] : sources),
-    [privacyMode, sources],
-  );
-  const sourceKey = effectiveSources.join('|');
+  const sourceKey = sources.join('|');
   const prevSourceKeyRef = useRef(sourceKey);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [idx, setIdx] = useState(0);
@@ -185,7 +188,7 @@ export function ArtCoverSources({
     }
   }, [sourceKey]);
 
-  const src = privacyMode ? undefined : effectiveSources[idx];
+  const src = sources[idx];
 
   useLayoutEffect(() => {
     const img = imgRef.current;
@@ -202,28 +205,34 @@ export function ArtCoverSources({
     <div
       className={[
         `art art-${artIndexFor(seed)} ${variant}`,
-        loaded && !privacyMode ? 'is-img-loaded' : '',
+        loaded ? 'is-img-loaded' : '',
         className,
       ]
         .filter(Boolean)
         .join(' ')}
     >
       {src ? (
-        <img
-          ref={imgRef}
-          key={src}
-          src={src}
-          loading="lazy"
-          alt={alt}
-          decoding="async"
-          referrerPolicy="no-referrer"
-          className={`art-img is-fade${loaded ? ' is-loaded' : ''}`}
-          onLoad={() => setLoaded(true)}
-          onError={() => {
-            setLoaded(false);
-            setIdx((n) => n + 1);
-          }}
-        />
+        <OpticVeil
+          mini={mini || !loaded}
+          allowHoverReveal={allowHoverReveal}
+          className="prism-cover-veil"
+        >
+          <img
+            ref={imgRef}
+            key={src}
+            src={src}
+            loading="lazy"
+            alt={alt}
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className={`art-img is-fade${loaded ? ' is-loaded' : ''}`}
+            onLoad={() => setLoaded(true)}
+            onError={() => {
+              setLoaded(false);
+              setIdx((n) => n + 1);
+            }}
+          />
+        </OpticVeil>
       ) : null}
       {!loaded && <Clapperboard className="art-placeholder" aria-hidden="true" />}
       {children}
@@ -232,7 +241,7 @@ export function ArtCoverSources({
   );
 }
 
-/** 演员圆形头像（修复浏览器同步缓存竞态，并支持隐私模式） */
+/** 演员圆形头像（修复浏览器同步缓存竞态，并支持 PRISM 三级光学雾幕） */
 export function ActorPortrait({
   name,
   imageUrl,
@@ -240,49 +249,49 @@ export function ActorPortrait({
   name: string;
   imageUrl: string | null;
 }) {
-  const [privacyMode] = usePrivacyMode();
-  const effectiveUrl = privacyMode ? null : imageUrl;
-  const prevUrlRef = useRef(effectiveUrl);
+  const prevUrlRef = useRef(imageUrl);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
 
   useLayoutEffect(() => {
-    if (prevUrlRef.current !== effectiveUrl) {
-      prevUrlRef.current = effectiveUrl;
+    if (prevUrlRef.current !== imageUrl) {
+      prevUrlRef.current = imageUrl;
       setLoaded(false);
       setFailed(false);
     }
-  }, [effectiveUrl]);
+  }, [imageUrl]);
 
   useLayoutEffect(() => {
     const img = imgRef.current;
-    if (!effectiveUrl || failed || !img) {
+    if (!imageUrl || failed || !img) {
       setLoaded(false);
       return;
     }
     if (img.complete && img.naturalWidth > 0) {
       setLoaded(true);
     }
-  }, [effectiveUrl, failed]);
+  }, [imageUrl, failed]);
 
   return (
     <div className={`emby-actor-portrait art-${artIndexFor(name)}`}>
-      {effectiveUrl && !failed ? (
-        <img
-          ref={imgRef}
-          src={effectiveUrl}
-          loading="lazy"
-          alt={name}
-          decoding="async"
-          referrerPolicy="no-referrer"
-          className={`emby-actor-portrait-img${loaded ? ' is-loaded' : ''}`}
-          onLoad={() => setLoaded(true)}
-          onError={() => {
-            setLoaded(false);
-            setFailed(true);
-          }}
-        />
+      {imageUrl && !failed ? (
+        <OpticVeil mini className="prism-avatar-veil">
+          <img
+            ref={imgRef}
+            src={imageUrl}
+            loading="lazy"
+            alt={name}
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className={`emby-actor-portrait-img${loaded ? ' is-loaded' : ''}`}
+            onLoad={() => setLoaded(true)}
+            onError={() => {
+              setLoaded(false);
+              setFailed(true);
+            }}
+          />
+        </OpticVeil>
       ) : null}
       {!loaded ? (
         <span className="emby-actor-initial" aria-hidden="true">
@@ -293,7 +302,7 @@ export function ActorPortrait({
   );
 }
 
-/** 媒体库海报 / 剧照卡片（KuraKeep & Emby 通用） */
+/** 媒体库海报 / 剧照全息卡片（PRISM OS v2.5 · 3D 倾角 + 镜面高光 + 氛围光晕） */
 export function MediaTile({
   variant,
   selected = false,
@@ -307,6 +316,7 @@ export function MediaTile({
   title,
   subLine,
   isFolder = false,
+  glowSeed,
 }: {
   variant: 'poster' | 'backdrop';
   selected?: boolean;
@@ -320,33 +330,75 @@ export function MediaTile({
   title: string;
   subLine: string;
   isFolder?: boolean;
+  glowSeed?: string;
 }) {
   const isPoster = variant === 'poster';
-  const baseClass = isPoster ? 'emby-poster-card' : 'emby-backdrop-card';
+  const baseClass = isPoster ? 'emby-poster-card poster-card' : 'emby-backdrop-card poster-card';
+  const cardRef = useRef<HTMLButtonElement | null>(null);
+  const glow = useMemo(() => paletteForKey(glowSeed ?? title), [glowSeed, title]);
   const pct =
     typeof playbackPct === 'number' && playbackPct > 0
       ? Math.min(100, Math.max(2, Math.round(playbackPct)))
       : 0;
+
+  const handlePointerMove = useCallback((e: ReactPointerEvent<HTMLButtonElement>) => {
+    const el = cardRef.current;
+    if (!el || typeof window === 'undefined') return;
+    if (
+      !window.matchMedia('(hover: hover) and (pointer: fine)').matches ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    const px = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const py = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    const rx = ((0.5 - py) * 7.5).toFixed(2);
+    const ry = ((px - 0.5) * 9.5).toFixed(2);
+    el.style.transform = `perspective(760px) rotateX(${rx}deg) rotateY(${ry}deg) translateY(-4px)`;
+    el.style.setProperty('--gx', `${(px * 100).toFixed(1)}%`);
+    el.style.setProperty('--gy', `${(py * 100).toFixed(1)}%`);
+  }, []);
+
+  const handlePointerLeave = useCallback(() => {
+    const el = cardRef.current;
+    if (!el) return;
+    el.style.transform = '';
+  }, []);
+
   return (
     <button
+      ref={cardRef}
       type="button"
       role="button"
       tabIndex={0}
       className={selected ? `${baseClass} is-selected` : baseClass}
+      style={
+        {
+          '--card-glow': glow.a,
+          '--card-glow-b': glow.b,
+        } as CSSProperties
+      }
       aria-label={ariaLabel}
       data-testid={testId}
       onClick={onOpen}
+      onPointerMove={handlePointerMove}
+      onPointerLeave={handlePointerLeave}
     >
       <div className={isPoster ? 'emby-poster-frame' : 'emby-backdrop-frame'}>
         {cover}
+        <div className="prism-card-glare" aria-hidden="true" />
         {cornerMarks}
         {!isFolder ? (
           <div className="emby-poster-overlay" aria-hidden="true">
             <span className="emby-poster-play">
               <Play size={18} fill="currentColor" />
             </span>
-            {rating > 0 ? <span className="emby-poster-rating tnum">★ {rating}</span> : null}
           </div>
+        ) : null}
+        {!isFolder && rating > 0 ? (
+          <span className="emby-poster-rating prism-card-rating tnum">★ {rating}</span>
         ) : null}
         {pct > 0 ? (
           <div
@@ -381,6 +433,7 @@ export function MediaCover({
   bust,
   codeSize,
   className,
+  mini = false,
   children,
 }: {
   item: HistoryItem;
@@ -388,6 +441,7 @@ export function MediaCover({
   bust?: number;
   codeSize?: CoverCodeSize;
   className?: string;
+  mini?: boolean;
   children?: ReactNode;
 }) {
   const { getMeta } = useCategories();
@@ -406,6 +460,7 @@ export function MediaCover({
       variant={variant}
       codeSize={codeSize}
       className={className}
+      mini={mini}
     >
       {children}
     </ArtCoverSources>
@@ -471,7 +526,6 @@ export function HistoryDetailContent({
   const [savingTags, setSavingTags] = useState(false);
 
   const [resolvedServerUrl, setResolvedServerUrl] = useState<string>(embyServerUrl || '');
-  const [privacyMode] = usePrivacyMode();
   const [embyDetail, setEmbyDetail] = useState<EmbyBrowseItem | null>(null);
   const [embyAncestors, setEmbyAncestors] = useState<EmbyAncestorNode[]>([]);
   const embyDetailId = !item ? embyItem?.id || '' : '';
@@ -854,12 +908,27 @@ export function HistoryDetailContent({
     .filter(Boolean)
     .join(' · ');
 
+  const drawerPalette = paletteForKey(
+    isHistory ? item.jav_number || item.original_name || String(item.id) : activeEmby!.id,
+  );
+
   return (
-    <div className="emby-detail-root" data-testid={testId}>
-      {/* 全宽 16:9 模糊渐变头图 */}
+    <div
+      className="emby-detail-root"
+      data-testid={testId}
+      style={
+        {
+          '--drawer-halo-a': drawerPalette.a,
+          '--drawer-halo-b': drawerPalette.b,
+          '--drawer-halo-c': drawerPalette.c,
+        } as CSSProperties
+      }
+    >
+      {/* 全宽 16:9 模糊渐变头图 + PRISM 柔和氛围光晕 */}
       <div className="emby-hero-backdrop">
+        <div className="prism-drawer-halo" aria-hidden="true" />
         {isHistory ? (
-          <MediaCover item={item} variant="backdrop" bust={coverBust} codeSize="xl" />
+          <MediaCover item={item} variant="backdrop" bust={coverBust} codeSize="xl" mini />
         ) : (
           <ArtCoverSources
             sources={embyCoverSources(activeEmby!, 'backdrop')}
@@ -868,6 +937,7 @@ export function HistoryDetailContent({
             code={activeEmby!.type || 'Emby'}
             variant="backdrop"
             codeSize="xl"
+            mini
           />
         )}
         <div className="emby-hero-backdrop-fade" aria-hidden="true" />
@@ -1175,17 +1245,19 @@ export function HistoryDetailContent({
                   }}
                 >
                   <span className={`emby-cast-avatar art-${artIndexFor(person.name)}`} aria-hidden="true">
-                    {person.id && !privacyMode ? (
-                      <img
-                        src={buildEmbyImageUrl(person.id, 'Primary', 160)}
-                        alt=""
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className="emby-cast-avatar-img"
-                        onError={(e) => {
-                          e.currentTarget.style.display = 'none';
-                        }}
-                      />
+                    {person.id ? (
+                      <OpticVeil mini className="prism-avatar-veil">
+                        <img
+                          src={buildEmbyImageUrl(person.id, 'Primary', 160)}
+                          alt=""
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className="emby-cast-avatar-img"
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                        />
+                      </OpticVeil>
                     ) : null}
                     <span>{person.name.slice(0, 1)}</span>
                   </span>
@@ -1478,7 +1550,7 @@ export function HistoryDetailDrawer({
       aria-modal="true"
       aria-label={heading}
     >
-      <aside className="drawer emby-detail-drawer" onClick={(e) => e.stopPropagation()}>
+      <aside className="drawer emby-detail-drawer prism-glass-drawer" onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
           className="emby-drawer-close"

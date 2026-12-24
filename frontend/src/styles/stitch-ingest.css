@@ -1,34 +1,37 @@
 /* ==================== stitch-ingest.css ====================
-   Stitch Liquid Studio 样式层：离线任务工作台、收件箱、待确认双栏审核台与洗版中心
-   全部配色引用 themes.css / tokens.css 的 OKLCH 语义令牌，原生适配多套主题预设与紧凑密度。
-   约束：内容区实底、无嵌套阴影重卡、纯色平滑边框、字号 >= 0.75rem (12px)。 */
+   PRISM OS v2.5 — 离线下载工作台、3-Column 手动整理收件箱、待确认审核工作台与洗版中心
+   Translucent Crystal Lenses · OpticVeil Cover Thumbs · Floating Pill Dock · Iridescent Progress */
 
-/* ---- 通用语义胶囊与状态点 ---- */
+/* ---- 通用容器与 Crystal Lens 卡片 ---- */
 .stitch-view {
   display: grid;
-  gap: var(--sp-4);
+  gap: 0.875rem;
   min-width: 0;
 }
 
 :root[data-density="compact"] .stitch-view {
-  gap: var(--sp-3);
+  gap: 0.6875rem;
 }
 
 .stitch-card {
-  background: var(--content-bg);
-  border: 1px solid var(--content-border);
-  border-radius: var(--r-panel);
-  box-shadow: var(--content-shadow);
+  position: relative;
+  background: var(--prism-lens);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid var(--prism-hairline);
+  border-radius: 22px;
+  box-shadow: var(--prism-shadow);
   min-width: 0;
   overflow: hidden;
+  transition: border-color 0.22s var(--prism-ease), box-shadow 0.22s var(--prism-ease);
 }
 
 .stitch-card-pad {
-  padding: var(--sp-4) var(--sp-5);
+  padding: 1rem 1.125rem;
 }
 
 :root[data-density="compact"] .stitch-card-pad {
-  padding: var(--sp-3) var(--sp-4);
+  padding: 0.75rem 0.9375rem;
 }
 
 .stitch-card-head {
@@ -37,7 +40,7 @@
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
-  margin-bottom: var(--sp-3);
+  margin-bottom: 0.75rem;
 }
 
 .stitch-card-head-lined {
@@ -46,8 +49,9 @@
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
-  padding: var(--sp-3) var(--sp-5);
-  border-bottom: 1px solid var(--line-soft);
+  padding: 0.8125rem 1.125rem;
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline);
 }
 
 .stitch-card-title {
@@ -59,18 +63,20 @@
   align-items: center;
   gap: var(--sp-2);
   min-width: 0;
+  letter-spacing: -0.015em;
 }
 
 .stitch-pill {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  padding: 0.125rem 0.5625rem;
-  min-height: 1.375rem;
+  padding: 0.125rem 0.625rem;
+  min-height: 1.4375rem;
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 600;
-  background: var(--surface-3);
+  background: var(--prism-lens-soft);
+  border: 1px solid var(--prism-hairline);
   color: var(--ink-2);
   white-space: nowrap;
   flex-shrink: 0;
@@ -78,21 +84,25 @@
 
 .stitch-pill.is-ok {
   background: var(--ok-soft);
+  border-color: transparent;
   color: var(--ok);
 }
 
 .stitch-pill.is-warn {
   background: var(--warn-soft);
+  border-color: transparent;
   color: var(--warn);
 }
 
 .stitch-pill.is-danger {
   background: var(--danger-soft);
+  border-color: transparent;
   color: var(--danger);
 }
 
 .stitch-pill.is-brand {
   background: var(--accent-soft);
+  border-color: transparent;
   color: var(--accent);
 }
 
@@ -103,9 +113,9 @@
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--accent);
-  padding: 0.25rem 0.375rem;
-  border-radius: var(--r-ctl);
-  transition: background 140ms var(--ease);
+  padding: 0.25rem 0.5rem;
+  border-radius: 999px;
+  transition: background 140ms var(--prism-ease);
 }
 
 .stitch-link-btn:hover {
@@ -114,7 +124,7 @@
 
 .stitch-review-quick-list {
   display: grid;
-  gap: var(--sp-2);
+  gap: 0.5rem;
 }
 
 .stitch-review-quick-row {
@@ -122,60 +132,196 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-3);
-  padding: 0.625rem 0.75rem;
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  padding: 0.6875rem 0.875rem;
+  border-radius: 16px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-strong);
+  box-shadow: inset 0 1px 0 var(--prism-border);
   min-width: 0;
-  transition: border-color 140ms var(--ease);
+  transition: border-color 140ms var(--prism-ease), transform 160ms var(--prism-ease);
 }
 
 .stitch-review-quick-row:hover {
-  border-color: var(--accent-line);
+  border-color: color-mix(in srgb, var(--dyn-b) 45%, var(--prism-hairline));
+  transform: translateY(-1px);
 }
 
 .stitch-review-quick-main {
   display: grid;
-  gap: 0.1875rem;
+  gap: 0.25rem;
   min-width: 0;
   flex: 1 1 auto;
+}
+
+/* ==================== PRISM 3-Column Manual Browse Workspace ==================== */
+.prism-inbox-grid {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1.25fr) minmax(320px, 0.95fr);
+  gap: 0.875rem;
+  align-items: start;
+  min-width: 0;
+}
+
+.prism-inbox-grid.is-two-col {
+  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.95fr);
+}
+
+.prism-inbox-grid > * {
+  min-width: 0;
+}
+
+.prism-glass-panel {
+  position: relative;
+  border-radius: 22px;
+  background: var(--prism-lens);
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.prism-glass-panel > .panel-head {
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline);
+}
+
+.prism-inbox-source-col {
+  position: sticky;
+  top: 4.25rem;
+}
+
+.prism-inbox-source-list {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.625rem;
+}
+
+.prism-source-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: 14px;
+  background: var(--prism-lens-strong);
+  border: 1px solid var(--prism-hairline);
+  text-align: left;
+  min-width: 0;
+  transition:
+    transform 0.16s var(--prism-ease),
+    border-color 0.18s var(--prism-ease),
+    background 0.18s var(--prism-ease),
+    box-shadow 0.18s var(--prism-ease);
+}
+
+.prism-source-item:hover {
+  border-color: var(--prism-hairline-hi);
+  transform: translateY(-1px);
+}
+
+.prism-source-item.sel {
+  border-color: transparent;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--dyn-b) 16%, var(--prism-lens-strong)),
+    color-mix(in srgb, var(--dyn-c) 12%, var(--prism-lens-strong))
+  );
+  box-shadow: 0 0 0 1.5px var(--dyn-b), 0 8px 20px color-mix(in srgb, var(--dyn-b) 16%, transparent);
+}
+
+.prism-browse-list {
+  display: grid;
+}
+
+.prism-browse-list .row {
+  transition: background 150ms var(--prism-ease), box-shadow 150ms var(--prism-ease);
+  border-bottom: 1px solid var(--prism-hairline);
+}
+
+.prism-browse-list .row:last-child {
+  border-bottom: 0;
+}
+
+.prism-browse-list .row:hover {
+  background: var(--prism-lens-soft);
+}
+
+.prism-browse-list .row.sel {
+  background: color-mix(in srgb, var(--dyn-b) 12%, var(--prism-lens-soft));
+  box-shadow: inset 3px 0 0 var(--dyn-b);
+}
+
+/* Floating PRISM Pill Selection Bar (sits cleanly above Magnetic Dock) */
+.selection-bar.prism-selection-bar {
+  bottom: 78px;
+  border-radius: 999px;
+  padding: 0.5rem 0.625rem 0.5rem 1.125rem;
+  background: var(--prism-dock-bg);
+  backdrop-filter: blur(30px) saturate(210%);
+  -webkit-backdrop-filter: blur(30px) saturate(210%);
+  border: 1px solid var(--prism-border);
+  box-shadow:
+    var(--prism-dock-shadow),
+    0 0 0 1px color-mix(in srgb, var(--dyn-b) 22%, transparent);
+  gap: 0.875rem;
+}
+
+.prism-sel-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.prism-sel-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--dyn-b), var(--dyn-c));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--dyn-b) 60%, transparent);
 }
 
 /* ==================== Screen 3: 离线任务工作台 ==================== */
 .stitch-offline-composer {
   display: grid;
-  gap: var(--sp-3);
-  padding: var(--sp-1);
-  border-radius: var(--r-ctl);
+  gap: 0.75rem;
+  padding: 0.25rem;
+  border-radius: 16px;
   border: 1.5px dashed transparent;
-  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+  transition: border-color 180ms var(--prism-ease), background 180ms var(--prism-ease);
 }
 
 .stitch-offline-composer.is-dragover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--dyn-b);
+  background: color-mix(in srgb, var(--dyn-b) 10%, var(--prism-lens-soft));
 }
 
 .stitch-offline-textarea {
   width: 100%;
-  min-height: 6rem;
-  padding: 0.6875rem 0.875rem;
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line);
-  background: var(--surface-2);
+  min-height: 5.75rem;
+  padding: 0.75rem 0.9375rem;
+  border-radius: 14px;
+  border: 1px solid var(--prism-hairline-hi);
+  background: var(--prism-lens-strong);
   color: var(--ink);
   font-family: var(--mono);
   font-size: 0.8125rem;
   line-height: 1.55;
   resize: vertical;
-  transition: border-color 140ms var(--ease), background 140ms var(--ease), box-shadow 140ms var(--ease);
+  box-shadow: inset 0 1px 0 var(--prism-border);
+  transition: border-color 160ms var(--prism-ease), background 160ms var(--prism-ease), box-shadow 160ms var(--prism-ease);
 }
 
 .stitch-offline-textarea:focus {
   outline: none;
-  background: var(--surface-solid);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--dyn-b);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dyn-b) 24%, transparent);
 }
 
 .stitch-offline-dropbar {
@@ -184,18 +330,18 @@
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
-  padding: 0.5625rem 0.875rem;
-  border-radius: var(--r-ctl);
-  border: 1.5px dashed var(--line-strong);
-  background: var(--surface-2);
+  padding: 0.625rem 0.9375rem;
+  border-radius: 14px;
+  border: 1.5px dashed var(--prism-hairline-hi);
+  background: var(--prism-lens-soft);
   font-size: 0.75rem;
   color: var(--ink-2);
-  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+  transition: border-color 160ms var(--prism-ease), background 160ms var(--prism-ease);
 }
 
 .stitch-offline-composer.is-dragover .stitch-offline-dropbar {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--dyn-b);
+  background: color-mix(in srgb, var(--dyn-b) 12%, transparent);
 }
 
 .stitch-offline-bar {
@@ -204,8 +350,8 @@
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
-  padding-top: var(--sp-2);
-  border-top: 1px solid var(--line-soft);
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--prism-hairline);
 }
 
 .stitch-offline-controls {
@@ -227,6 +373,112 @@
   padding-inline-start: var(--sp-1);
 }
 
+/* PRISM Offline Glass Task Rows */
+.prism-offline-toolbar-filters {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.prism-offline-list {
+  display: grid;
+  gap: 0.625rem;
+  padding: 0.875rem 1rem 1rem;
+}
+
+.prism-offline-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) auto minmax(10.5rem, 0.95fr) auto;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 0.875rem 1rem;
+  border-radius: 18px;
+  background: var(--prism-lens-strong);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: inset 0 1px 0 var(--prism-border), 0 4px 14px rgba(15, 23, 42, 0.045);
+  min-width: 0;
+  transition:
+    transform 0.18s var(--prism-ease),
+    border-color 0.2s var(--prism-ease),
+    box-shadow 0.22s var(--prism-ease);
+}
+
+.prism-offline-row:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--dyn-b) 34%, var(--prism-hairline-hi));
+  box-shadow:
+    inset 0 1px 0 var(--prism-border),
+    0 10px 26px color-mix(in srgb, var(--dyn-b) 12%, rgba(15, 23, 42, 0.08));
+}
+
+.prism-offline-main {
+  display: grid;
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+.prism-offline-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.625rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  min-width: 0;
+}
+
+.prism-offline-progress {
+  display: grid;
+  gap: 0.3125rem;
+  min-width: 0;
+}
+
+.prism-offline-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+}
+
+.prism-offline-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--prism-hairline-hi);
+  overflow: hidden;
+  width: 100%;
+}
+
+.prism-offline-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--dyn-b), var(--dyn-c), var(--dyn-a));
+  box-shadow: 0 0 12px color-mix(in srgb, var(--dyn-b) 48%, transparent);
+  transition: width 0.35s var(--prism-ease);
+}
+
+.prism-offline-bar-fill.is-done {
+  background: linear-gradient(90deg, var(--ok), var(--dyn-b));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--ok) 44%, transparent);
+}
+
+.prism-offline-bar-fill.is-failed {
+  background: linear-gradient(90deg, var(--danger), var(--dyn-c));
+  box-shadow: 0 0 10px color-mix(in srgb, var(--danger) 44%, transparent);
+}
+
+.prism-offline-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+}
+
 .stitch-table-wrap {
   width: 100%;
   overflow-x: auto;
@@ -244,14 +496,14 @@
   font-size: 0.75rem;
   font-weight: 650;
   color: var(--muted);
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line-soft);
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline-hi);
   white-space: nowrap;
 }
 
 .stitch-table td {
   padding: 0.75rem 1rem;
-  border-bottom: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--prism-hairline);
   vertical-align: middle;
 }
 
@@ -264,12 +516,12 @@
 }
 
 .stitch-table tbody tr:hover td {
-  background: var(--row-hover);
+  background: var(--prism-lens-soft);
 }
 
 .stitch-table tbody tr.sel td,
 .stitch-table tbody tr.sel:hover td {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--dyn-b) 13%, var(--prism-lens-soft));
 }
 
 .stitch-offline-progress-cell {
@@ -290,6 +542,13 @@
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
+  padding: 0.6875rem 0.9375rem;
+  border-radius: 20px;
+  background: var(--prism-lens);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
 }
 
 .stitch-review-topbar-left,
@@ -298,18 +557,19 @@
   align-items: center;
   gap: var(--sp-2);
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .stitch-split-review {
   display: grid;
   grid-template-columns: minmax(290px, 38%) minmax(0, 62%);
-  gap: var(--sp-4);
+  gap: 0.875rem;
   align-items: start;
 }
 
 .stitch-review-queue-col {
   display: grid;
-  gap: var(--sp-2);
+  gap: 0.5625rem;
   min-width: 0;
 }
 
@@ -318,59 +578,99 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
-  padding: 0.5rem 0.75rem;
-  border-radius: var(--r-ctl);
-  background: var(--content-bg);
-  border: 1px solid var(--content-border);
+  padding: 0.5rem 0.875rem;
+  border-radius: 16px;
+  background: var(--prism-lens);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--prism-hairline);
 }
 
 .stitch-review-card {
   width: 100%;
   text-align: left;
-  padding: 0.875rem;
-  border-radius: var(--r-panel);
-  border: 1px solid var(--content-border);
-  background: var(--content-bg);
-  box-shadow: var(--content-shadow);
+  padding: 0.8125rem 0.9375rem;
+  border-radius: 18px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens);
+  backdrop-filter: blur(24px) saturate(185%);
+  -webkit-backdrop-filter: blur(24px) saturate(185%);
+  box-shadow: var(--prism-shadow);
   display: grid;
   gap: 0.5rem;
   cursor: pointer;
   min-width: 0;
-  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+  transition:
+    transform 0.18s var(--prism-ease),
+    border-color 0.18s var(--prism-ease),
+    background 0.2s var(--prism-ease),
+    box-shadow 0.22s var(--prism-ease);
 }
 
 .stitch-review-card:hover {
-  border-color: var(--line-strong);
+  transform: translateY(-1px);
+  border-color: var(--prism-hairline-hi);
+  background: var(--prism-lens-strong);
 }
 
 .stitch-review-card.is-selected {
-  border: 1.5px solid var(--accent);
-  background: var(--accent-soft);
+  border-color: transparent;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--dyn-b) 15%, var(--prism-lens-strong)),
+    color-mix(in srgb, var(--dyn-c) 11%, var(--prism-lens-strong))
+  );
+  box-shadow:
+    0 0 0 1.5px var(--dyn-b),
+    0 12px 28px color-mix(in srgb, var(--dyn-b) 18%, transparent);
 }
 
 .stitch-review-card.is-dim {
-  opacity: 0.65;
+  opacity: 0.66;
 }
 
 .stitch-review-card-top {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--sp-2);
+  gap: 0.625rem;
   min-width: 0;
 }
 
 .stitch-review-card-lead {
   display: flex;
   align-items: flex-start;
-  gap: var(--sp-2);
+  gap: 0.625rem;
   min-width: 0;
   flex: 1 1 auto;
 }
 
+/* Compact Review Queue Cover Thumbnail wrapped with OpticVeil */
+.prism-review-thumb {
+  width: 2.75rem;
+  height: 3.75rem;
+  border-radius: 10px;
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-soft);
+}
+
+.prism-review-thumb .prism-media-box,
+.prism-review-thumb .thumb,
+.prism-review-thumb img {
+  width: 100%;
+  height: 100%;
+}
+
+.prism-review-thumb .thumb {
+  border-radius: 0;
+  border: 0;
+}
+
 .stitch-review-card-title {
   font-size: 0.875rem;
-  font-weight: 650;
+  font-weight: 660;
   color: var(--ink);
   word-break: break-all;
   line-height: 1.35;
@@ -403,10 +703,12 @@
 }
 
 .stitch-review-detail {
-  background: var(--content-bg);
-  border: 1px solid var(--content-border);
-  border-radius: var(--r-panel);
-  box-shadow: var(--content-shadow);
+  background: var(--prism-lens);
+  backdrop-filter: blur(28px) saturate(195%);
+  -webkit-backdrop-filter: blur(28px) saturate(195%);
+  border: 1px solid var(--prism-hairline);
+  border-radius: 22px;
+  box-shadow: var(--prism-shadow);
   overflow: hidden;
   min-width: 0;
 }
@@ -414,23 +716,23 @@
 .stitch-review-detail.is-sticky {
   position: sticky;
   top: 4.5rem;
-  max-height: calc(100dvh - 5.5rem);
+  max-height: calc(100dvh - 10rem);
   display: flex;
   flex-direction: column;
 }
 
 .stitch-review-detail-body {
-  padding: var(--sp-5);
+  padding: 1.125rem;
   display: grid;
-  gap: var(--sp-4);
+  gap: 0.9375rem;
   overflow-y: auto;
   flex: 1 1 auto;
 }
 
 .stitch-review-detail-foot {
-  padding: var(--sp-3) var(--sp-5);
-  border-top: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  padding: 0.75rem 1.125rem;
+  border-top: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-soft);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -442,24 +744,26 @@
 /* 多源刮削预览卡 */
 .stitch-scrape-card {
   display: flex;
-  gap: var(--sp-4);
-  padding: var(--sp-4);
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  gap: 1rem;
+  padding: 0.9375rem;
+  border-radius: 18px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-strong);
+  box-shadow: inset 0 1px 0 var(--prism-border);
   min-width: 0;
 }
 
 .stitch-scrape-poster {
-  width: 5.75rem;
+  width: 6.25rem;
   aspect-ratio: 2 / 3;
-  border-radius: var(--r-ctl);
+  border-radius: 14px;
   overflow: hidden;
-  border: 1px solid var(--line-soft);
-  background: var(--surface-3);
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-soft);
   flex-shrink: 0;
 }
 
+.stitch-scrape-poster .prism-media-box,
 .stitch-scrape-poster .art,
 .stitch-scrape-poster .art-banner {
   width: 100%;
@@ -484,16 +788,16 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-3);
   padding-top: var(--sp-2);
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px solid var(--prism-hairline);
   font-size: 0.75rem;
 }
 
 /* 高级重刮控制（URL / 数据源勾选 / 锁定字段） */
 .stitch-rescrape-advanced {
-  padding: var(--sp-3) var(--sp-4);
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  padding: 0.875rem 1rem;
+  border-radius: 16px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-strong);
   display: grid;
   gap: var(--sp-3);
 }
@@ -508,27 +812,27 @@
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.25rem 0.625rem;
+  padding: 0.25rem 0.6875rem;
   border-radius: 999px;
-  border: 1px solid var(--line);
-  background: var(--surface-solid);
+  border: 1px solid var(--prism-hairline-hi);
+  background: var(--prism-lens-soft);
   color: var(--ink-2);
   font-family: var(--mono);
   font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 140ms var(--ease), background 140ms var(--ease), color 140ms var(--ease);
+  transition: border-color 140ms var(--prism-ease), background 140ms var(--prism-ease), color 140ms var(--prism-ease);
 }
 
 .stitch-provider-chip:hover:not(:disabled) {
-  border-color: var(--line-strong);
+  border-color: var(--dyn-b);
   color: var(--ink);
 }
 
 .stitch-provider-chip[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: transparent;
+  background: linear-gradient(125deg, var(--dyn-b), var(--dyn-c));
+  color: #ffffff;
   font-weight: 700;
 }
 
@@ -536,19 +840,19 @@
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.125rem 0.5rem;
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line);
-  background: var(--surface-solid);
+  padding: 0.1875rem 0.5625rem;
+  border-radius: 999px;
+  border: 1px solid var(--prism-hairline-hi);
+  background: var(--prism-lens-soft);
   color: var(--muted);
   font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 140ms var(--ease), background 140ms var(--ease), color 140ms var(--ease);
+  transition: border-color 140ms var(--prism-ease), background 140ms var(--prism-ease), color 140ms var(--prism-ease);
 }
 
 .stitch-lock-btn:hover:not(:disabled) {
-  border-color: var(--line-strong);
+  border-color: var(--prism-hairline-hi);
   color: var(--ink);
 }
 
@@ -562,14 +866,14 @@
 .stitch-trace-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(13.5rem, 1fr));
-  gap: var(--sp-2);
+  gap: 0.5rem;
 }
 
 .stitch-trace-card {
-  padding: 0.5625rem 0.75rem;
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  padding: 0.625rem 0.75rem;
+  border-radius: 14px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-strong);
   display: grid;
   gap: 0.25rem;
   min-width: 0;
@@ -588,7 +892,7 @@
   grid-template-columns: repeat(auto-fit, minmax(12.5rem, 1fr));
   gap: var(--sp-2);
   padding-top: var(--sp-2);
-  border-top: 1px solid var(--line-soft);
+  border-top: 1px solid var(--prism-hairline);
 }
 
 .stitch-file-bucket {
@@ -659,43 +963,44 @@
   flex: 1 1 0;
   height: 100%;
   padding: 0 0.5rem;
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line);
-  background: var(--surface-solid);
+  border-radius: 999px;
+  border: 1px solid var(--prism-hairline-hi);
+  background: var(--prism-lens-strong);
   color: var(--ink-2);
   font-family: var(--mono);
   font-size: 0.75rem;
   font-weight: 600;
   white-space: nowrap;
-  transition: border-color 140ms var(--ease), background 140ms var(--ease), color 140ms var(--ease);
+  transition: border-color 140ms var(--prism-ease), background 140ms var(--prism-ease), color 140ms var(--prism-ease);
 }
 
 .stitch-suffix-chip:hover:not(:disabled) {
-  border-color: var(--line-strong);
+  border-color: var(--dyn-b);
   color: var(--ink);
 }
 
 .stitch-suffix-chip[aria-pressed="true"] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: transparent;
+  background: linear-gradient(125deg, var(--dyn-b), var(--dyn-c));
+  color: #ffffff;
   font-weight: 700;
 }
 
 /* Before / After 移动路径对比 */
 .stitch-diff-box {
-  padding: var(--sp-3) var(--sp-4);
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  padding: 0.8125rem 0.9375rem;
+  border-radius: 16px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-strong);
+  box-shadow: inset 0 1px 0 var(--prism-border);
   display: grid;
-  gap: var(--sp-2);
+  gap: 0.5rem;
 }
 
 .stitch-diff-row {
   display: flex;
   align-items: baseline;
-  gap: var(--sp-2);
+  gap: 0.5rem;
   min-width: 0;
   font-family: var(--mono);
   font-size: 0.75rem;
@@ -703,20 +1008,21 @@
 
 .stitch-diff-tag {
   flex-shrink: 0;
-  padding: 0.0625rem 0.4375rem;
-  border-radius: 0.3125rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
   font-family: var(--sans);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 650;
 }
 
 .stitch-diff-tag.is-old {
-  background: var(--surface-3);
+  background: var(--prism-lens-soft);
+  border: 1px solid var(--prism-hairline);
   color: var(--ink-2);
 }
 
 .stitch-diff-tag.is-new {
-  background: var(--accent-soft);
+  background: linear-gradient(125deg, color-mix(in srgb, var(--dyn-b) 20%, transparent), color-mix(in srgb, var(--dyn-c) 18%, transparent));
   color: var(--accent);
 }
 
@@ -734,10 +1040,10 @@
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
-  padding-top: var(--sp-2);
-  border-top: 1px solid var(--line-soft);
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--prism-hairline);
   font-size: 0.75rem;
-  font-weight: 550;
+  font-weight: 560;
 }
 
 /* ---- 智能洗版工作台 ---- */
@@ -750,9 +1056,9 @@
 
 .gov-replace-col {
   padding: var(--sp-4);
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  border-radius: 16px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-strong);
   display: grid;
   gap: var(--sp-3);
   align-content: start;
@@ -784,20 +1090,40 @@
   gap: var(--sp-3);
   flex-wrap: wrap;
   padding: 0.5rem 0.75rem;
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  border-radius: 14px;
+  border: 1px solid var(--prism-hairline);
+  background: var(--prism-lens-strong);
   font-size: 0.75rem;
 }
 
 /* ---- 响应式降级 ---- */
 @media (max-width: 1200px) {
+  .prism-inbox-grid,
+  .prism-inbox-grid.is-two-col {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .prism-inbox-source-col {
+    position: static;
+  }
+  .prism-inbox-source-list {
+    grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr));
+  }
   .stitch-split-review {
     grid-template-columns: minmax(0, 1fr);
   }
   .stitch-review-detail.is-sticky {
     position: static;
     max-height: none;
+  }
+}
+
+@media (max-width: 960px) {
+  .prism-offline-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.625rem;
+  }
+  .prism-offline-actions {
+    justify-content: flex-start;
   }
 }
 
@@ -814,10 +1140,28 @@
 }
 
 @media (max-width: 640px) {
+  .stitch-card-pad,
+  .stitch-card-head-lined {
+    padding: 0.75rem 0.875rem;
+  }
+  .prism-offline-list {
+    padding: 0.625rem 0.75rem 0.875rem;
+  }
+  .prism-offline-row {
+    padding: 0.75rem 0.875rem;
+  }
   .stitch-scrape-meta-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .stitch-scrape-card {
     flex-direction: column;
+  }
+  .stitch-scrape-poster {
+    width: 5.5rem;
+  }
+  .selection-bar.prism-selection-bar {
+    bottom: 68px;
+    border-radius: 20px;
+    padding: 0.5625rem 0.75rem;
   }
 }

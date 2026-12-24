@@ -55,7 +55,7 @@ export function ActorsPage({
         }
       />
 
-      <section className="panel emby-library-panel" aria-label="演员档案管理">
+      <section className="panel emby-library-panel crystal-lens prism-view-glide" aria-label="演员档案管理">
         <Suspense fallback={<ActorsSkeleton />}>
           <ActorsManageView
             onSelectActorForLibrary={onSelectActorForLibrary}

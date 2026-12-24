@@ -8,12 +8,18 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  border-radius: 1.5rem;
+  background: var(--prism-lens-strong, var(--content-bg));
+  backdrop-filter: blur(32px) saturate(195%);
+  -webkit-backdrop-filter: blur(32px) saturate(195%);
+  border: 1px solid var(--prism-border, var(--line-strong));
+  box-shadow: var(--prism-hi-shadow, var(--shadow-lg));
 }
 
 .setup-wizard-modal .dialog-heading {
   margin: 0;
   padding: 1.125rem 1.5rem 0.875rem;
-  border-bottom: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--prism-hairline, var(--line-soft));
   flex-shrink: 0;
 }
 
@@ -28,12 +34,12 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 0.625rem;
-  background: var(--accent-soft);
-  color: var(--accent);
-  border: 1px solid var(--accent-line);
+  width: 2.125rem;
+  height: 2.125rem;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--dyn-a, var(--accent)), var(--dyn-c, var(--accent)) 55%, var(--dyn-b, var(--accent)));
+  color: #fff;
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--dyn-b, var(--accent)) 36%, transparent);
   flex-shrink: 0;
 }
 
@@ -63,8 +69,8 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0.5rem;
   padding: 0.75rem 1.5rem;
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--line-soft);
+  background: var(--prism-lens-soft, var(--surface-2));
+  border-bottom: 1px solid var(--prism-hairline, var(--line-soft));
   flex-shrink: 0;
 }
 
@@ -73,26 +79,26 @@
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
-  padding: 0.4375rem 0.625rem;
-  border-radius: var(--r-ctl);
+  padding: 0.4375rem 0.75rem;
+  border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;
   text-align: left;
-  transition: background 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+  transition: background 160ms var(--prism-ease, var(--ease)), border-color 160ms var(--ease), color 160ms var(--ease);
 }
 
 .sw-step-btn:hover:not(:disabled) {
-  background: var(--surface-3);
+  background: var(--prism-lens, var(--surface-3));
 }
 
 .sw-step-btn.is-active {
-  background: var(--content-bg);
-  border-color: var(--accent-line);
-  box-shadow: var(--shadow-sm);
+  background: var(--prism-lens-strong, var(--content-bg));
+  border-color: color-mix(in srgb, var(--dyn-b, var(--accent)) 38%, transparent);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
 }
 
 .sw-step-btn.is-done:not(.is-active) {
-  background: color-mix(in oklch, var(--ok-soft) 45%, transparent);
+  background: color-mix(in oklch, var(--ok-soft) 50%, transparent);
 }
 
 .sw-step-index {
@@ -106,15 +112,15 @@
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
-  background: var(--surface-3);
+  background: var(--prism-lens, var(--surface-3));
   color: var(--muted);
-  border: 1px solid var(--line);
+  border: 1px solid var(--prism-hairline-hi, var(--line));
   transition: background 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
 }
 
 .sw-step-btn.is-active .sw-step-index {
-  background: var(--accent);
-  color: var(--on-accent);
+  background: linear-gradient(135deg, var(--dyn-b, var(--accent)), var(--dyn-c, var(--accent)));
+  color: #fff;
   border-color: transparent;
 }
 
@@ -179,9 +185,9 @@
 /* ---- 表单与目录配置卡片 ---- */
 .sw-card {
   padding: 1rem 1.125rem;
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  border-radius: 1rem;
+  border: 1px solid var(--prism-hairline, var(--line-soft));
+  background: var(--prism-lens-soft, var(--surface-2));
   display: grid;
   gap: 0.875rem;
   min-width: 0;
@@ -189,20 +195,20 @@
 
 .sw-card.is-enabled {
   border-color: var(--accent-line);
-  background: var(--content-bg);
+  background: var(--prism-lens-strong, var(--content-bg));
 }
 
 .sw-feature-card {
-  border-radius: var(--r-ctl);
-  border: 1px solid var(--line-soft);
-  background: var(--surface-2);
+  border-radius: 1rem;
+  border: 1px solid var(--prism-hairline, var(--line-soft));
+  background: var(--prism-lens-soft, var(--surface-2));
   overflow: hidden;
   transition: border-color 140ms var(--ease), background 140ms var(--ease);
 }
 
 .sw-feature-card.is-enabled {
   border-color: var(--accent-line);
-  background: var(--content-bg);
+  background: var(--prism-lens-strong, var(--content-bg));
 }
 
 .sw-feature-head {

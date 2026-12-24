@@ -102,11 +102,12 @@ export function LogsPage({
   );
 
   return (
-    <div className="stack" data-testid="ops-page">
+    <div className="stack prism-view-glide" data-testid="ops-page">
       <PageHeader title="运维与日志" meta={headerMeta} />
       <SectionTabs<OpsTabId>
         id="ops"
         label="运维与日志标签"
+        className="prism-seg-glass"
         active={activeRoute}
         onChange={handleTabChange}
         tabs={[

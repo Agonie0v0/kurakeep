@@ -1028,6 +1028,7 @@ export function SetupWizardModal({
                         <div className="field-span-2">
                           <Segmented<BackendType>
                             ariaLabel="选择存储后端"
+                            className="prism-seg-glass"
                             value={draft.backend}
                             options={BACKEND_OPTIONS}
                             onChange={(backend) => {
@@ -1233,6 +1234,7 @@ export function SetupWizardModal({
                   <InlineRow justify="between" gap="2" wrap>
                     <Segmented<FolderSetupMode>
                       ariaLabel="目录配置模式"
+                      className="prism-seg-glass"
                       value={folderMode}
                       options={FOLDER_MODE_OPTIONS}
                       onChange={setFolderMode}

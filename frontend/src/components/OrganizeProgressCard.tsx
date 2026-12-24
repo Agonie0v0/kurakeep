@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Square, Terminal } from 'lucide-react';
-import { Badge, Button, ProgressBar, StatusDot } from './ui';
+import { Badge, Button, StatusDot } from './ui';
 import { formatShortTime, formatTimestamp, phaseLabel } from '../lib/format';
 import {
   logLevelBadgeVariant,
@@ -274,12 +274,21 @@ export function OrganizeProgressCard({
 
       <div className="opc-progress-wrap">
         {isDeterminate ? (
-          <ProgressBar
-            value={progressPct}
-            tone={isCancelling ? 'warn' : 'accent'}
-            minVisible
-            ariaLabel="整理进度"
-          />
+          <div
+            className="prism-prog-track"
+            role="progressbar"
+            aria-label="整理进度"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progressPct}
+          >
+            <i
+              className={['prism-prog-fill', isCancelling ? 'is-warn' : '']
+                .filter(Boolean)
+                .join(' ')}
+              style={{ width: `${Math.max(4, progressPct)}%` }}
+            />
+          </div>
         ) : (
           <div
             className="kk-progress opc-progress-indeterminate"

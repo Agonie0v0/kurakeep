@@ -16,10 +16,10 @@ import { mergeAndSortLogs, normalizeLogLevel } from '../../lib/logs';
 import type { LogEntry } from '../../types/api';
 
 const LEVEL_OPTIONS = [
-  { value: 'all', label: '全部' },
-  { value: 'ERROR', label: 'ERROR' },
-  { value: 'WARN', label: 'WARN' },
+  { value: 'all', label: 'ALL' },
   { value: 'INFO', label: 'INFO' },
+  { value: 'WARN', label: 'WARN' },
+  { value: 'ERROR', label: 'ERROR' },
   { value: 'DEBUG', label: 'DEBUG' },
 ] as const;
 
@@ -42,11 +42,11 @@ const LOG_MERGE_CAP = 3000;
 
 const lvlClass = (lvl: string) =>
   lvl === 'ERROR'
-    ? 'b-danger'
+    ? 'is-error'
     : lvl === 'WARN'
-      ? 'b-warn'
+      ? 'is-warn'
       : lvl === 'INFO'
-        ? 'b-accent'
+        ? 'is-info'
         : '';
 
 function findOldestLogId(entries: readonly LogEntry[]): number | null {
@@ -301,6 +301,7 @@ export function LiveLogsTab({
   const levelSeg = (
     <Segmented
       ariaLabel="日志级别"
+      className="prism-seg-glass"
       value={levelFilter as (typeof LEVEL_OPTIONS)[number]['value']}
       options={LEVEL_OPTIONS}
       onChange={setLevelFilter}
@@ -321,7 +322,7 @@ export function LiveLogsTab({
         }
         actions={levelSeg}
         flush
-        className="logs-live-panel"
+        className="crystal-lens logs-live-panel"
       >
         <div className="toolbar" data-testid="logs-toolbar">
           <div className="filters">
@@ -436,97 +437,99 @@ export function LiveLogsTab({
           </div>
         ) : null}
 
-        <div className="logs-terminal-head" aria-hidden="true">
-          <span>时间</span>
-          <span>级别</span>
-          <span>模块</span>
-          <span>批次</span>
-          <span>日志内容</span>
-        </div>
+        <div className="logs-terminal-shell">
+          <div className="logs-terminal-head" aria-hidden="true">
+            <span>时间</span>
+            <span>级别</span>
+            <span>模块</span>
+            <span>批次</span>
+            <span>日志内容</span>
+          </div>
 
-        <ol
-          ref={listRef}
-          className="logs-terminal-list"
-          role="log"
-          data-testid="logs-list"
-          aria-label="运行日志列表"
-          aria-live="off"
-          onScroll={() => {
-            const el = listRef.current;
-            if (el && follow && el.scrollHeight - el.scrollTop - el.clientHeight > 48) {
-              setFollow(false);
-            }
-          }}
-        >
-          {!logsLoading && (filteredLogs.length > 0 || hasMoreOlder) ? (
-            <li className="logs-terminal-load-more">
+          <ol
+            ref={listRef}
+            className="logs-terminal-list"
+            role="log"
+            data-testid="logs-list"
+            aria-label="运行日志列表"
+            aria-live="off"
+            onScroll={() => {
+              const el = listRef.current;
+              if (el && follow && el.scrollHeight - el.scrollTop - el.clientHeight > 48) {
+                setFollow(false);
+              }
+            }}
+          >
+            {!logsLoading && (filteredLogs.length > 0 || hasMoreOlder) ? (
+              <li className="logs-terminal-load-more">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  data-testid="logs-load-older"
+                  disabled={logsLoading || loadingOlder || !hasMoreOlder || oldestLoadedId === null}
+                  onClick={() => void loadOlderLogs()}
+                >
+                  <ChevronUp size={13} aria-hidden="true" />
+                  {loadingOlder
+                    ? '正在加载更早日志…'
+                    : hasMoreOlder
+                      ? '加载更早日志'
+                      : historyLogs.length >= LOG_MERGE_CAP
+                        ? `已达显示上限 (${LOG_MERGE_CAP} 条)`
+                        : '已无更早日志'}
+                </button>
+              </li>
+            ) : null}
+            {filteredLogs.map((entry, idx) => {
+              const lvl = normalizeLogLevel(entry.level);
+              const mod = (entry.module || 'core').trim();
+              return (
+                <li
+                  key={`${entry.id}-${idx}`}
+                  className="logs-terminal-row"
+                  data-level={lvl.toLowerCase()}
+                >
+                  <time
+                    className="mono t-meta tnum"
+                    dateTime={String(entry.ts)}
+                    title={formatTimestamp(entry.ts)}
+                  >
+                    {formatShortTime(entry.ts)}
+                  </time>
+                  <span>
+                    <span className={`logs-terminal-lvl ${lvlClass(lvl)}`}>{lvl}</span>
+                  </span>
+                  <span className="mono t-meta trunc" title={mod}>
+                    {mod}
+                  </span>
+                  <span className="mono t-meta tnum">
+                    {entry.run_id ? `#${entry.run_id}` : '—'}
+                  </span>
+                  <span className="logs-terminal-msg">{entry.message}</span>
+                </li>
+              );
+            })}
+            {!filteredLogs.length ? (
+              <li className="logs-terminal-empty">
+                {logsLoading ? '正在读取日志…' : '暂无匹配日志'}
+              </li>
+            ) : null}
+          </ol>
+
+          {!follow ? (
+            <div className="logs-terminal-foot">
+              <span className="t-meta">已停止自动滚动</span>
               <button
                 type="button"
                 className="btn btn-sm btn-ghost"
-                data-testid="logs-load-older"
-                disabled={logsLoading || loadingOlder || !hasMoreOlder || oldestLoadedId === null}
-                onClick={() => void loadOlderLogs()}
+                onClick={() => setFollow(true)}
               >
-                <ChevronUp size={13} aria-hidden="true" />
-                {loadingOlder
-                  ? '正在加载更早日志…'
-                  : hasMoreOlder
-                    ? '加载更早日志'
-                    : historyLogs.length >= LOG_MERGE_CAP
-                      ? `已达显示上限 (${LOG_MERGE_CAP} 条)`
-                      : '已无更早日志'}
+                <ArrowDown size={13} aria-hidden="true" />
+                跳到最新
               </button>
-            </li>
+            </div>
           ) : null}
-          {filteredLogs.map((entry, idx) => {
-            const lvl = normalizeLogLevel(entry.level);
-            const mod = (entry.module || 'core').trim();
-            return (
-              <li
-                key={`${entry.id}-${idx}`}
-                className="logs-terminal-row"
-                data-level={lvl.toLowerCase()}
-              >
-                <time
-                  className="mono t-meta tnum"
-                  dateTime={String(entry.ts)}
-                  title={formatTimestamp(entry.ts)}
-                >
-                  {formatShortTime(entry.ts)}
-                </time>
-                <span>
-                  <span className={`badge ${lvlClass(lvl)}`}>{lvl}</span>
-                </span>
-                <span className="mono t-meta trunc" title={mod}>
-                  {mod}
-                </span>
-                <span className="mono t-meta tnum">
-                  {entry.run_id ? `#${entry.run_id}` : '—'}
-                </span>
-                <span className="logs-terminal-msg">{entry.message}</span>
-              </li>
-            );
-          })}
-          {!filteredLogs.length ? (
-            <li className="logs-terminal-empty">
-              {logsLoading ? '正在读取日志…' : '暂无匹配日志'}
-            </li>
-          ) : null}
-        </ol>
-
-        {!follow ? (
-          <div className="logs-terminal-foot">
-            <span className="t-meta">已停止自动滚动</span>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
-              onClick={() => setFollow(true)}
-            >
-              <ArrowDown size={13} aria-hidden="true" />
-              跳到最新
-            </button>
-          </div>
-        ) : null}
+        </div>
       </Panel>
     </div>
   );

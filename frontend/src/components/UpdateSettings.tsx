@@ -431,7 +431,9 @@ export function UpdateSettings({
               {progressPct}%
             </span>
           </div>
-          <ProgressBar value={progressPct} ariaLabel="容器更新进度" />
+          <div className="prism-progress">
+            <ProgressBar value={progressPct} ariaLabel="容器更新进度" />
+          </div>
           {effectiveState?.detail ? (
             <span className="kk-mono t-meta">
               {effectiveState.error || effectiveState.detail}
@@ -532,7 +534,7 @@ export function UpdateSettings({
             </span>
           </InlineRow>
           <div className="kk-input-row">
-            <div className="update-cmd-box">
+            <div className="update-cmd-box prism-code-panel">
               <Terminal
                 size={14}
                 className="u-accent u-shrink-0"

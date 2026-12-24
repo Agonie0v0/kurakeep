@@ -127,32 +127,40 @@
   --lg-sheen: linear-gradient(transparent, transparent);
 }
 
-/* 默认主预设：青瓷 / 液态琉璃 (Stitch KuraKeep Liquid Studio) */
+/* 默认主预设：珍珠棱镜 PRISM OS (浅色流光) */
 :root[data-preset="liquid-glass"] {
-  --bg-a: #f5f7f8;
-  --bg-b: #eef4f3;
-  --body-spots: radial-gradient(70rem 32rem at 70% 0%, #eaf3f2, transparent 70%);
-  --body-base: linear-gradient(var(--bg-a), var(--bg-a));
-  --ink: #162f32;
-  --ink-2: #3d5158;
-  --muted: #64757b;
-  --surface-2: #f3f6f7;
-  --surface-3: #eaf0f1;
-  --content-border: #e1e9e9;
-  --content-shadow: 0 2px 4px rgba(32, 63, 64, 0.025);
-  --line: #dde6e7;
-  --line-soft: #e9eeee;
-  --line-strong: #cad7d8;
-  --rail-bg: #fff;
-  --top-bg: rgb(255 255 255 / calc(.65 + var(--g) * .35));
-  --nav-hover: #f2f6f6;
-  --row-hover: #f1f7f6;
-  --accent: #087d72;
-  --accent-hover: #06665d;
-  --accent-soft: #e0f3ef;
-  --accent-ink: #076f65;
-  --accent-line: #a7d6ce;
-  --ok: #07805b;
+  --bg-a: #f6f7fc;
+  --bg-b: #eef2fb;
+  --body-spots:
+    radial-gradient(64rem 38rem at 14% 6%, rgba(245, 158, 11, 0.12), transparent 58%),
+    radial-gradient(58rem 36rem at 86% 12%, rgba(59, 130, 246, 0.14), transparent 56%),
+    radial-gradient(54rem 40rem at 54% 96%, rgba(236, 72, 153, 0.10), transparent 60%);
+  --body-base: linear-gradient(160deg, #f6f7fc 0%, #eef2fb 100%);
+  --ink: #0f1626;
+  --ink-2: #485673;
+  --muted: #71819f;
+  --surface-2: #f2f5fc;
+  --surface-3: #e8eef9;
+  --content-border: rgba(16, 26, 52, 0.09);
+  --content-shadow: 0 10px 30px rgba(16, 28, 60, 0.07);
+  --line: rgba(16, 26, 52, 0.09);
+  --line-soft: rgba(16, 26, 52, 0.06);
+  --line-strong: rgba(16, 26, 52, 0.17);
+  --rail-bg: rgba(255, 255, 255, 0.72);
+  --top-bg: rgb(255 255 255 / calc(.58 + var(--g) * .36));
+  --nav-hover: rgba(37, 99, 235, 0.08);
+  --row-hover: rgba(37, 99, 235, 0.055);
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --accent-ink: #1d4ed8;
+  --accent-line: rgba(37, 99, 235, 0.34);
+  --ok: #059669;
+  --ok-soft: rgba(5, 150, 105, 0.13);
+  --warn: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.14);
+  --danger: #e11d48;
+  --danger-soft: rgba(225, 29, 72, 0.12);
   --on-coral: #ffffff;
   --on-ok: #ffffff;
   --on-warn: #ffffff;
@@ -330,10 +338,10 @@
     radial-gradient(58rem 40rem at 8% 4%, rgba(59, 130, 246, 0.16), transparent 56%),
     radial-gradient(52rem 36rem at 94% 10%, rgba(99, 102, 241, 0.14), transparent 54%),
     radial-gradient(56rem 42rem at 70% 100%, rgba(16, 185, 129, 0.1), transparent 58%);
-  --body-base: linear-gradient(160deg, #0f131d 0%, #141927 100%);
+  --body-base: linear-gradient(160deg, #060912 0%, #0b1121 100%);
   --body-bg: var(--body-spots), var(--body-base);
-  --bg-a: #0f131d;
-  --bg-b: #141927;
+  --bg-a: #060912;
+  --bg-b: #0b1121;
 
   /* 内容区深色不透明实底 */
   --surface-solid: #171d2b;

@@ -1,8 +1,35 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { OpticVeil } from '../../components/OpticVeil';
 import { artIndexFor } from '../../components/ui';
 import { resolveScrapeImageUrl } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
-import { usePrivacyMode } from '../../lib/theme';
+
+/** 分段路径展示：上级目录柔和弱化，末级文件名/目录名高亮突出 */
+export function SegmentedPath({
+  path,
+  className = '',
+}: {
+  path: string;
+  className?: string;
+}) {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const slashIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (slashIdx < 0) {
+    return (
+      <span className={['prism-path-seg', className].filter(Boolean).join(' ')} title={path}>
+        <span className="prism-path-leaf">{path}</span>
+      </span>
+    );
+  }
+  const parent = trimmed.slice(0, slashIdx + 1);
+  const leaf = trimmed.slice(slashIdx + 1);
+  return (
+    <span className={['prism-path-seg', className].filter(Boolean).join(' ')} title={path}>
+      <span className="prism-path-parent">{parent}</span>
+      <span className="prism-path-leaf">{leaf}</span>
+    </span>
+  );
+}
 
 /** 动态媒体分类徽标（使用分类色板 Token） */
 export function TypeBadge({ type, labelOverride }: { type: string; labelOverride?: string }) {
@@ -49,11 +76,13 @@ export interface CoverArtProps {
   top?: ReactNode;
   alt?: string;
   className?: string;
+  /** 缩略图隐藏雾幕胶囊文案，仅保留透色磨砂 */
+  miniVeil?: boolean;
 }
 
 /**
- * 封面：有真实图片时展示图片，加载失败 / 无图时回退到原型的渐变占位（.art-n）。
- * thumb = 列表行缩略图（.thumb）；banner = 核验面板封面横幅（最高 11rem）。
+ * 封面：有真实图片时通过 <OpticVeil> 光学雾幕包装展示（hover 透色悬停揭幕 / strict 锁定 / open 全清），
+ * 加载失败或无图时回退到渐变占位（.art-n）。
  */
 export function CoverArt({
   src,
@@ -66,8 +95,8 @@ export function CoverArt({
   top,
   alt = '封面',
   className,
+  miniVeil,
 }: CoverArtProps) {
-  const [privacyMode] = usePrivacyMode();
   const resolvedUrl =
     src && (src.startsWith('/') || src.startsWith('data:') || src.startsWith('blob:'))
       ? src
@@ -77,17 +106,18 @@ export function CoverArt({
           imageUrl: src,
           kind,
         });
-  const url = privacyMode ? '' : resolvedUrl;
+  const url = resolvedUrl || '';
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     setFailed(false);
   }, [url]);
-  const showImg = !privacyMode && Boolean(url) && !failed;
+  const showImg = Boolean(url) && !failed;
   const art = `art art-${artIndexFor(seed ?? code ?? '')}`;
+  const isMini = miniVeil ?? variant === 'thumb';
 
   const img = showImg ? (
     <img
-      src={url ?? undefined}
+      src={url}
       alt={alt}
       decoding="async"
       referrerPolicy="no-referrer"
@@ -97,7 +127,7 @@ export function CoverArt({
   ) : null;
 
   if (variant === 'banner') {
-    return (
+    const inner = (
       <div
         className={[art, 'art-banner', className].filter(Boolean).join(' ')}
         role="img"
@@ -105,16 +135,13 @@ export function CoverArt({
       >
         {img}
         {top ? <div className="art-top">{top}</div> : null}
-        {code ? (
-          <div className="art-code">
-            {code}
-          </div>
-        ) : null}
+        {code ? <div className="art-code">{code}</div> : null}
       </div>
     );
+    return showImg ? <OpticVeil mini={isMini}>{inner}</OpticVeil> : inner;
   }
 
-  return (
+  const thumbInner = (
     <div
       className={[showImg ? 'thumb is-photo' : `thumb ${art}`, className].filter(Boolean).join(' ')}
       role="img"
@@ -124,4 +151,6 @@ export function CoverArt({
       {!showImg && code ? <span className="art-code">{code}</span> : null}
     </div>
   );
+
+  return showImg ? <OpticVeil mini={isMini}>{thumbInner}</OpticVeil> : thumbInner;
 }

@@ -4,25 +4,43 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
 import {
   ChevronDown,
-  ChevronRight,
+  Clapperboard,
+  Download,
   Eye,
   EyeOff,
+  FlaskConical,
+  FolderOpen,
   HeartPulse,
+  Home,
+  Link2,
+  ListChecks,
   LogOut,
   Moon,
-  PanelLeft,
   Palette,
   Plus,
+  Radar,
   Search,
   Settings,
   ShieldCheck,
+  Subtitles,
   Sun,
+  Terminal,
+  Users,
+  Workflow,
+  Zap,
+  type LucideIcon,
 } from 'lucide-react';
 import { formatDisplayVersion } from '../lib/format';
+import {
+  PRIVACY_LEVEL_META,
+  runThemeIrisTransition,
+  usePrismState,
+} from '../lib/prism-bus';
 import { THEME_PRESETS, type AppearanceController } from '../lib/theme';
 import type {
   CanonicalNavPage,
@@ -36,22 +54,18 @@ import { BrandMark } from './BrandMark';
 import { CommandPalette, type CommandItem } from './CommandPalette';
 import {
   NAV_SECTIONS,
-  Navigation,
-  SECTION_META,
   getSectionGroupLabel,
-  getSectionTabLabel,
 } from './Navigation';
+import { PrismBackdrop } from './PrismBackdrop';
+import { useToast } from './Toast';
 
 export interface AppShellProps {
   currentPage: CanonicalNavPage;
   currentSubTab?: NavSubTab;
   onNavigate: (page: NavPage, subTab?: string) => void;
   status: SystemStatus | null;
-  /** 「离线任务」活跃任务角标数字 */
   offlineActiveCount?: number;
-  /** 「待确认」角标数字 */
   pendingCount: number;
-  /** 「媒体库」总入库数角标 */
   libraryTotalCount?: number;
   dupCount?: number;
   deadlinkCount?: number;
@@ -72,6 +86,97 @@ export interface AppShellProps {
   commandItems?: readonly CommandItem[];
   topbarActions?: ReactNode;
   children: ReactNode;
+}
+
+type DockSpaceId = 'home' | 'pipeline' | 'vault' | 'scraper' | 'tools' | 'system';
+
+interface SpaceSubItem {
+  page: CanonicalNavPage;
+  label: string;
+  icon: LucideIcon;
+}
+
+interface DockSpaceDef {
+  id: DockSpaceId;
+  label: string;
+  tip: string;
+  icon: LucideIcon;
+  defaultPage: CanonicalNavPage;
+  pages: readonly SpaceSubItem[];
+}
+
+const DOCK_SPACES: readonly DockSpaceDef[] = [
+  {
+    id: 'home',
+    label: '剧场',
+    tip: '光学剧场',
+    icon: Home,
+    defaultPage: 'overview',
+    pages: [{ page: 'overview', label: '光学剧场', icon: Home }],
+  },
+  {
+    id: 'pipeline',
+    label: '流水线',
+    tip: '整理流水线',
+    icon: Workflow,
+    defaultPage: 'organize',
+    pages: [
+      { page: 'organize', label: '整理中心', icon: Zap },
+      { page: 'review', label: '待确认审片室', icon: ListChecks },
+      { page: 'offline', label: '离线下载', icon: Download },
+    ],
+  },
+  {
+    id: 'vault',
+    label: '媒体库',
+    tip: '全息媒体库',
+    icon: Clapperboard,
+    defaultPage: 'library',
+    pages: [
+      { page: 'library', label: '全息媒体库', icon: Clapperboard },
+      { page: 'actors', label: '演员星图', icon: Users },
+      { page: 'subtitles', label: '字幕中心', icon: Subtitles },
+    ],
+  },
+  {
+    id: 'scraper',
+    label: '刮削台',
+    tip: '多源刮削台',
+    icon: Radar,
+    defaultPage: 'scraper',
+    pages: [{ page: 'scraper', label: '多源刮削中心', icon: Radar }],
+  },
+  {
+    id: 'tools',
+    label: '工具',
+    tip: '洗版与工具',
+    icon: FlaskConical,
+    defaultPage: 'maintenance',
+    pages: [
+      { page: 'maintenance', label: '补齐与洗版', icon: ShieldCheck },
+      { page: 'strm', label: 'STRM & 302', icon: Link2 },
+      { page: 'explorer', label: '云盘浏览', icon: FolderOpen },
+      { page: 'rules', label: '规则实验室', icon: FlaskConical },
+    ],
+  },
+  {
+    id: 'system',
+    label: '系统',
+    tip: '系统与运维',
+    icon: Palette,
+    defaultPage: 'settings',
+    pages: [
+      { page: 'settings', label: '系统与主题', icon: Settings },
+      { page: 'ops', label: '运维与日志', icon: Terminal },
+    ],
+  },
+];
+
+function resolveSpaceForPage(page: CanonicalNavPage): DockSpaceDef {
+  return (
+    DOCK_SPACES.find((sp) => sp.pages.some((p) => p.page === page)) ??
+    DOCK_SPACES[0]!
+  );
 }
 
 const isMac =
@@ -106,17 +211,116 @@ export function AppShell({
   topbarActions,
   children,
 }: AppShellProps) {
+  const toast = useToast();
+  const prism = usePrismState();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuWrapRef = useRef<HTMLDivElement>(null);
   const userMenuTriggerRef = useRef<HTMLButtonElement>(null);
-  const [collapsed, setCollapsed] = useState(() => {
-    try { return localStorage.getItem('kurakeep.rail') === 'collapsed'; }
-    catch { return false; }
-  });
-  const dark = appearance.resolvedScheme === 'dark';
-  const privacyMode = appearance.appearance.privacyMode;
+  const dockRef = useRef<HTMLElement>(null);
 
+  const dark = appearance.resolvedScheme === 'dark';
+  const activeSpace = resolveSpaceForPage(currentPage);
+  const privMeta = PRIVACY_LEVEL_META[prism.privacyLevel];
+  const PrivIcon =
+    prism.privacyLevel === 'strict'
+      ? EyeOff
+      : prism.privacyLevel === 'open'
+        ? Eye
+        : ShieldCheck;
+
+  const isRunning = Boolean(status?.running);
+  const hasOpsError = Boolean(status?.last_error);
+  const hasUpdate = Boolean(updateCheck?.update_available);
+  const govAlertCount = dupCount + deadlinkCount + embyPendingCount;
+  const versionText = formatDisplayVersion(versionInfo?.current?.version);
+  const displayUsername = username?.trim() || 'admin';
+  const userInitial = displayUsername.slice(0, 1).toUpperCase() || 'A';
+
+  // Shift+P 0ms Boss Key Privacy Toggle
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (
+        event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'p'
+      ) {
+        event.preventDefault();
+        const next = prism.toggleBossKeyPrivacy();
+        appearance.setPrivacyMode(next !== 'open');
+        if (next === 'strict') {
+          toast.warning('Boss Key 触发：全站封面已隐身锁死');
+        } else {
+          toast.success(`已恢复隐私模式：${PRIVACY_LEVEL_META[next].label}`);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [appearance, prism, toast]);
+
+  // Pointer-tracking iridescent highlight on .crystal-lens cards
+  useEffect(() => {
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    const onMove = (e: PointerEvent) => {
+      const el = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+        '.crystal-lens',
+      );
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      el.style.setProperty('--mx', `${Math.round(e.clientX - r.left)}px`);
+      el.style.setProperty('--my', `${Math.round(e.clientY - r.top)}px`);
+    };
+    document.addEventListener('pointermove', onMove, { passive: true });
+    return () => document.removeEventListener('pointermove', onMove);
+  }, []);
+
+  // Cosine-Wave Magnetic Dock Magnification (fine pointers only)
+  useEffect(() => {
+    const dock = dockRef.current;
+    if (!dock || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) {
+      return;
+    }
+    const onMove = (e: PointerEvent) => {
+      const items = dock.querySelectorAll<HTMLElement>('.prism-dock-item');
+      const range = 118;
+      items.forEach((btn) => {
+        const r = btn.getBoundingClientRect();
+        const dist = Math.abs(e.clientX - (r.left + r.width / 2));
+        const k = dist < range ? Math.cos((dist / range) * (Math.PI / 2)) : 0;
+        const sc = 1 + k * (btn.classList.contains('is-active') ? 0.14 : 0.34);
+        const lift = -k * 9;
+        btn.style.transform = `translateY(${lift.toFixed(1)}px) scale(${sc.toFixed(3)})`;
+      });
+    };
+    const onLeave = () => {
+      dock
+        .querySelectorAll<HTMLElement>('.prism-dock-item')
+        .forEach((b) => {
+          b.style.transform = '';
+        });
+    };
+    dock.addEventListener('pointermove', onMove);
+    dock.addEventListener('pointerleave', onLeave);
+    return () => {
+      dock.removeEventListener('pointermove', onMove);
+      dock.removeEventListener('pointerleave', onLeave);
+    };
+  }, []);
+
+  // Close user menu on outside click / Escape
   useEffect(() => {
     if (!userMenuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
@@ -144,17 +348,21 @@ export function AppShell({
   }, [onOpenCommandPalette]);
   const closePalette = useCallback(() => setPaletteOpen(false), []);
 
-  const isRunning = Boolean(status?.running);
-  const hasOpsError = Boolean(status?.last_error);
-  const hasUpdate = Boolean(updateCheck?.update_available);
-  const hasSettingsAlert = Boolean(
-    hasUpdate || defaultPassword || defaultCredentials,
+  const handleCyclePrivacy = useCallback(() => {
+    const next = prism.cyclePrivacyLevel();
+    appearance.setPrivacyMode(next !== 'open');
+    toast.success(`隐私模式：${PRIVACY_LEVEL_META[next].label}`);
+  }, [appearance, prism, toast]);
+
+  const handleToggleTheme = useCallback(
+    (e: ReactMouseEvent<HTMLButtonElement>) => {
+      runThemeIrisTransition(e.clientX, e.clientY, () => {
+        appearance.setMode(dark ? 'light' : 'dark');
+      });
+    },
+    [appearance, dark],
   );
 
-  const sectionMeta = SECTION_META[currentPage] ?? SECTION_META.overview;
-  const groupLabel = getSectionGroupLabel(currentPage);
-  const subTabLabel = getSectionTabLabel(currentPage, currentSubTab);
-  const versionText = formatDisplayVersion(versionInfo?.current?.version);
   const items = useMemo<CommandItem[]>(() => {
     if (!paletteOpen) return [];
     const pages: CommandItem[] = [];
@@ -194,10 +402,10 @@ export function AppShell({
     const privacyCmd: CommandItem = {
       id: 'action:privacy',
       group: '外观',
-      title: '隐私模式（隐藏封面）',
-      keywords: '遮罩 海报 剧照 演员头像',
-      hint: privacyMode ? '已开启' : undefined,
-      run: () => appearance.setPrivacyMode(!privacyMode),
+      title: `切换三级隐私面纱（当前：${privMeta.label}）`,
+      keywords: '遮罩 雾幕 隐身 海报 Shift+P',
+      hint: 'Shift+P',
+      run: () => handleCyclePrivacy(),
     };
     const logout: CommandItem = {
       id: 'action:logout',
@@ -209,183 +417,166 @@ export function AppShell({
   }, [
     appearance,
     commandItems,
-    paletteOpen,
     currentPage,
     currentSubTab,
+    handleCyclePrivacy,
     onLogout,
     onNavigate,
-    privacyMode,
+    paletteOpen,
+    privMeta.label,
   ]);
 
-  const breadcrumbContent = (
-    <>
-      {currentPage !== 'overview' && (
-        <>
-          <span className="topbar-crumb-group">{groupLabel}</span>
-          <ChevronRight className="topbar-crumb-sep" aria-hidden="true" />
-        </>
-      )}
-      <span className={subTabLabel ? 'topbar-crumb-group' : 'topbar-crumb-cur'}>
-        {sectionMeta.name}
-      </span>
-      {subTabLabel ? (
-        <>
-          <ChevronRight className="topbar-crumb-sep" aria-hidden="true" />
-          <span className="topbar-crumb-cur">{subTabLabel}</span>
-        </>
-      ) : null}
-    </>
-  );
+  const badgeForSubPage = (page: CanonicalNavPage): { count: number; warn?: boolean } => {
+    switch (page) {
+      case 'review':
+        return { count: pendingCount, warn: pendingCount > 0 };
+      case 'offline':
+        return { count: offlineActiveCount };
+      case 'library':
+        return { count: libraryTotalCount };
+      case 'maintenance':
+        return { count: govAlertCount, warn: govAlertCount > 0 };
+      case 'rules':
+        return { count: learnCount };
+      default:
+        return { count: 0 };
+    }
+  };
 
-  const displayUsername = username?.trim() || 'admin';
-  const userInitial = displayUsername.slice(0, 1).toUpperCase() || 'A';
+  const dockBadge = (spaceId: DockSpaceId): { text: string; live?: boolean } | null => {
+    if (spaceId === 'pipeline') {
+      if (isRunning) return { text: '•', live: true };
+      const sum = pendingCount + offlineActiveCount;
+      if (sum > 0) return { text: sum > 99 ? '99+' : String(sum) };
+    }
+    if (spaceId === 'tools' && govAlertCount > 0) {
+      return { text: govAlertCount > 99 ? '99+' : String(govAlertCount) };
+    }
+    if (spaceId === 'system' && (hasOpsError || hasUpdate || defaultPassword || defaultCredentials)) {
+      return { text: '!' };
+    }
+    return null;
+  };
 
   return (
-    <div className={`app${collapsed ? ' rail-collapsed' : ''}`}>
-      <aside className="rail" aria-label="主导航栏">
-        <div className="rail-head">
+    <>
+      <PrismBackdrop
+        dark={dark}
+        ambientGlow={appearance.appearance.ambientGlow}
+        customAccent={appearance.appearance.customAccent}
+      />
+
+      <div className="prism-app">
+        <header className="prism-omni-bar">
           <button
             type="button"
-            className="brand"
+            className="prism-brand-gem"
             onClick={() => onNavigate('overview')}
-            aria-label="KuraKeep 概览"
+            aria-label="KuraKeep 光学剧场"
+            title={`KuraKeep ${versionText} · ${sseConnected ? '实时推送在线' : '定时轮询中'}`}
           >
-            <span className="brand-mark" aria-hidden="true">
-              <BrandMark size={18} />
+            <span className="prism-gem-icon" aria-hidden="true">
+              <BrandMark size={17} />
             </span>
-            <span className="brand-copy">
-              <span className="brand-name">KuraKeep</span>
-            </span>
+            <strong style={{ fontSize: '15px', letterSpacing: '-0.03em' }}>
+              KuraKeep
+            </strong>
+            <span
+              className={`prism-live-pulse${sseConnected ? '' : ' is-warn'}`}
+              data-testid="rail-telemetry"
+              aria-hidden="true"
+            />
           </button>
-        </div>
 
-        <Navigation
-          variant="rail"
-          active={currentPage}
-          change={(next) => onNavigate(next)}
-          offlineActiveCount={offlineActiveCount}
-          pendingCount={pendingCount}
-          libraryTotalCount={libraryTotalCount}
-          dupCount={dupCount}
-          deadlinkCount={deadlinkCount}
-          embyPendingCount={embyPendingCount}
-          learnCount={learnCount}
-          hasUpdate={hasUpdate}
-          hasSettingsAlert={hasSettingsAlert}
-          hasOpsError={hasOpsError}
-          isRunning={isRunning}
-        />
+          <button
+            type="button"
+            className="prism-omni-pill"
+            data-testid="cmd-trigger"
+            onClick={openPalette}
+            aria-label="打开全局命令面板"
+          >
+            <span className="prism-omni-pill-main">
+              <Search size={15} aria-hidden="true" />
+              <span className="trunc">直搜番号、馆藏影片或按指令快捷跳转…</span>
+            </span>
+            <span className="prism-kbd-chip">{isMac ? '⌘K' : 'Ctrl K'}</span>
+          </button>
 
-        <button className="rail-foot" data-testid="rail-telemetry" onClick={() => onNavigate('ops', 'health')} title="查看系统体检">
-          <span className={`dot ${sseConnected ? 'ok' : 'warn'}`} />
-          <span>{sseConnected ? '实时更新' : '定时更新'}</span>
-          <span className="brand-ver">{versionText}</span>
-        </button>
-      </aside>
-
-      <div className="main">
-        <header className="topbar">
-          <nav className="topbar-crumb" aria-label="当前位置">
-            <button
-              className="topbar-icon rail-toggle"
-              aria-label={collapsed ? '展开侧栏' : '收起侧栏'}
-              aria-expanded={!collapsed}
-              onClick={() => {
-                setCollapsed(!collapsed);
-                try { localStorage.setItem('kurakeep.rail', collapsed ? 'expanded' : 'collapsed'); }
-                catch { /* The toggle still works without browser storage. */ }
-              }}
-            ><PanelLeft /></button>
-            <span className="mobile-brand brand-mark"><BrandMark /></span>
-            {breadcrumbContent}
-          </nav>
-
-          <div className="top-right">
+          <div className="prism-omni-tools">
             <button
               type="button"
-              className="cmd"
-              data-testid="cmd-trigger"
-              onClick={openPalette}
-              aria-label="打开全局命令面板"
+              className="prism-stat-capsule"
+              onClick={() => onNavigate('review')}
+              data-testid="nav-review"
             >
-              <span>
-                <Search aria-hidden="true" />
-                <span className="trunc">搜索页面、影片或操作</span>
-              </span>
-              <span className="kbd">{isMac ? '⌘ K' : 'Ctrl K'}</span>
+              <span className="prism-stat-dot" style={{ background: 'var(--warn)' }} />
+              <span>待审 {pendingCount}</span>
             </button>
-            {onOpenAddOffline ? (
-              <button
-                type="button"
-                className="btn topbar-add-offline"
-                data-testid="global-add-offline"
-                aria-label="新建离线任务"
-                onClick={onOpenAddOffline}
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span className="btn-label">新建离线任务</span>
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className="prism-stat-capsule"
+              onClick={() => onNavigate('offline')}
+              data-testid="nav-offline"
+            >
+              <span className="prism-stat-dot" style={{ background: 'var(--accent)' }} />
+              <span>离线 {offlineActiveCount}</span>
+            </button>
             {topbarActions}
             {hasUpdate && onOpenUpdate ? (
               <button
                 type="button"
-                className="btn btn-sm topbar-update"
+                className="prism-stat-capsule"
                 onClick={onOpenUpdate}
                 title="有新版本可用"
               >
-                <span className="badge b-accent">新版本</span>
+                <span className="prism-stat-dot" style={{ background: 'var(--ok)' }} />
+                <span>新版本</span>
               </button>
             ) : null}
             <button
-              className="topbar-icon"
-              aria-label={dark ? '切换到浅色' : '切换到深色'}
-              title={dark ? '切换到浅色' : '切换到深色'}
-              onClick={() => appearance.setMode(dark ? 'light' : 'dark')}
-            >{dark ? <Sun /> : <Moon />}</button>
+              type="button"
+              className={`prism-stat-capsule is-priv${prism.privacyLevel === 'strict' ? ' is-strict' : ''}`}
+              data-testid="topbar-privacy-toggle"
+              aria-pressed={prism.privacyLevel !== 'open'}
+              title={privMeta.tip}
+              aria-label={privMeta.tip}
+              onClick={handleCyclePrivacy}
+            >
+              <PrivIcon size={14} aria-hidden="true" />
+              <span>{privMeta.label}</span>
+            </button>
             <button
               type="button"
-              className={`topbar-icon topbar-privacy-btn${privacyMode ? ' is-active' : ''}`}
-              data-testid="topbar-privacy-toggle"
-              aria-pressed={privacyMode}
-              aria-label="隐私模式：隐藏全站封面"
-              title="隐私模式：隐藏全站封面"
-              onClick={() => appearance.setPrivacyMode(!privacyMode)}
+              className="prism-glass-orb"
+              aria-label={dark ? '切换到浅色流光' : '切换到深空暗色'}
+              title={dark ? '切换到浅色流光' : '切换到深空暗色'}
+              onClick={handleToggleTheme}
             >
-              {privacyMode ? (
-                <EyeOff size={15} aria-hidden="true" />
-              ) : (
-                <Eye size={15} aria-hidden="true" />
-              )}
+              {dark ? <Sun size={15} /> : <Moon size={15} />}
             </button>
+
             <div className="topbar-user-wrap" ref={userMenuWrapRef}>
               <button
                 ref={userMenuTriggerRef}
                 type="button"
-                className="topbar-user-pill"
+                className="prism-glass-orb"
                 onClick={() => setUserMenuOpen((prev) => !prev)}
                 aria-haspopup="menu"
                 aria-expanded={userMenuOpen}
                 aria-label={`当前账号 ${displayUsername}，打开账号菜单`}
                 title={`当前账号：${displayUsername}`}
                 data-testid="topbar-user-pill"
+                style={{ position: 'relative', fontWeight: 700, fontSize: '12.5px' }}
               >
-                <span className="topbar-user-avatar" aria-hidden="true">
-                  {userInitial}
-                </span>
-                <span className="topbar-user-name">{displayUsername}</span>
+                <span>{userInitial}</span>
                 {defaultCredentials || defaultPassword ? (
                   <span
                     className="topbar-user-dot"
-                    title="建议修改默认登录凭据"
+                    style={{ position: 'absolute', top: '4px', right: '4px' }}
                     aria-hidden="true"
                   />
                 ) : null}
-                <ChevronDown
-                  size={14}
-                  className={`topbar-user-chevron${userMenuOpen ? ' is-open' : ''}`}
-                  aria-hidden="true"
-                />
+                <ChevronDown size={11} style={{ display: 'none' }} aria-hidden="true" />
               </button>
 
               {userMenuOpen ? (
@@ -396,7 +587,7 @@ export function AppShell({
                 >
                   <div className="topbar-user-menu-head">
                     <span className="topbar-user-menu-name">
-                      {displayUsername}
+                      {displayUsername} · {versionText}
                     </span>
                     {defaultCredentials || defaultPassword ? (
                       <span className="topbar-user-menu-warn">
@@ -415,7 +606,7 @@ export function AppShell({
                     }}
                   >
                     <Palette size={15} aria-hidden="true" />
-                    <span>外观与主题</span>
+                    <span>活态棱镜主题</span>
                   </button>
                   <button
                     type="button"
@@ -451,7 +642,7 @@ export function AppShell({
                     }}
                   >
                     <HeartPulse size={15} aria-hidden="true" />
-                    <span>体检与备份</span>
+                    <span>全链路体检与备份</span>
                   </button>
                   <div className="topbar-user-menu-sep" role="separator" />
                   <button
@@ -472,27 +663,98 @@ export function AppShell({
           </div>
         </header>
 
-        <main className="workspace">
-          {children}
-        </main>
+        {activeSpace.pages.length > 1 ? (
+          <nav className="prism-subnav-bar" aria-label={`${activeSpace.label}子工作空间`}>
+            <div className="prism-seg-glass">
+              {activeSpace.pages.map(({ page, label, icon: Icon }) => {
+                const isActive = currentPage === page;
+                const b = badgeForSubPage(page);
+                return (
+                  <button
+                    key={page}
+                    type="button"
+                    data-testid={`nav-${page}`}
+                    className={`prism-seg-btn${isActive ? ' is-active' : ''}`}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => onNavigate(page)}
+                  >
+                    <Icon size={14} aria-hidden="true" />
+                    <span>{label}</span>
+                    {b.count > 0 && page !== 'library' ? (
+                      <span
+                        className={`prism-seg-badge${b.warn ? ' is-warn' : ''}`}
+                        data-testid={`nav-badge-${page}`}
+                      >
+                        {b.count > 99 ? '99+' : b.count}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        ) : null}
+
+        <main className="prism-workspace workspace">{children}</main>
       </div>
 
-      <Navigation
-        variant="dock"
-        active={currentPage}
-        change={(next) => onNavigate(next)}
-        offlineActiveCount={offlineActiveCount}
-        pendingCount={pendingCount}
-        libraryTotalCount={libraryTotalCount}
-        dupCount={dupCount}
-        deadlinkCount={deadlinkCount}
-        embyPendingCount={embyPendingCount}
-        learnCount={learnCount}
-        hasUpdate={hasUpdate}
-        hasSettingsAlert={hasSettingsAlert}
-        hasOpsError={hasOpsError}
-        isRunning={isRunning}
-      />
+      <div className="prism-dock-anchor">
+        <nav
+          ref={dockRef}
+          className="prism-magic-dock"
+          aria-label="PRISM 磁吸工作空间 Dock"
+        >
+          {DOCK_SPACES.map((sp) => {
+            const Icon = sp.icon;
+            const isActive = activeSpace.id === sp.id;
+            const badge = dockBadge(sp.id);
+            return (
+              <button
+                key={sp.id}
+                type="button"
+                data-testid={`dock-${sp.defaultPage}`}
+                className={`prism-dock-item${isActive ? ' is-active' : ''}`}
+                aria-current={isActive ? 'page' : undefined}
+                aria-label={sp.tip}
+                onClick={() => onNavigate(sp.defaultPage)}
+              >
+                <Icon aria-hidden="true" />
+                <span className="prism-dock-lbl">{sp.label}</span>
+                <span className="prism-dock-tip">{sp.tip}</span>
+                {badge ? (
+                  <span
+                    className={`prism-dock-badge${badge.live ? ' is-live' : ''}`}
+                  >
+                    {badge.text}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+          <span className="prism-dock-sep" aria-hidden="true" />
+          {onOpenAddOffline ? (
+            <button
+              type="button"
+              className="prism-dock-item prism-dock-extra-add"
+              data-testid="global-add-offline"
+              aria-label="新建离线任务"
+              onClick={onOpenAddOffline}
+            >
+              <Plus aria-hidden="true" />
+              <span className="prism-dock-tip">新建离线</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="prism-dock-item"
+            aria-label="打开全局指令面板"
+            onClick={openPalette}
+          >
+            <Search aria-hidden="true" />
+            <span className="prism-dock-tip">指令 {isMac ? '⌘K' : 'Ctrl K'}</span>
+          </button>
+        </nav>
+      </div>
 
       <CommandPalette
         open={paletteOpen}
@@ -500,8 +762,8 @@ export function AppShell({
         onOpen={openPalette}
         onLibrarySearch={onLibrarySearch}
         items={items}
-        placeholder="搜索页面、影片或操作"
+        placeholder="搜索页面、番号、演员或快捷操作"
       />
-    </div>
+    </>
   );
 }

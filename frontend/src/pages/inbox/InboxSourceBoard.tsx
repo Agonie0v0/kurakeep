@@ -24,6 +24,7 @@ export function InboxSourceBoard({
   const { categories } = useCategories();
   return (
     <Panel
+      className="prism-glass-panel"
       title="收件箱来源"
       flush
       actions={
@@ -37,21 +38,24 @@ export function InboxSourceBoard({
           暂无收件箱分区。Article 创建板块和分类目录后，刷新即可查看。
         </div>
       ) : (
-        <div className="list">
+        <div className="prism-inbox-source-list">
           {inboxes.map((box, idx) => {
             const clickable = isRouteFilter(box.route) ? box.route : null;
             const isActive = clickable !== null && routeFilter === clickable;
             const hasError = Boolean(box.error);
             const content = (
               <>
-                <div className="row-main">
-                  <div className="t-item">{formatRouteLabel(categories, box.route)}</div>
-                  <div className="t-meta mono trunc" title={box.error ? `${box.ref} · ${box.error}` : box.ref}>
+                <div className="row-main u-min-w-0">
+                  <div className="t-item trunc">{formatRouteLabel(categories, box.route)}</div>
+                  <div
+                    className="t-meta mono trunc"
+                    title={box.error ? `${box.ref} · ${box.error}` : box.ref}
+                  >
                     {box.error || box.ref || '—'}
                   </div>
                 </div>
                 <span className={`badge ${hasError ? 'b-danger' : box.count > 0 ? 'b-warn' : 'b-ok'}`}>
-                  {hasError ? '路径异常' : box.count > 0 ? `${box.count} 待处理` : '已清空'}
+                  {hasError ? '异常' : box.count > 0 ? `${box.count}` : '已清'}
                 </span>
               </>
             );
@@ -60,7 +64,7 @@ export function InboxSourceBoard({
               <button
                 key={key}
                 type="button"
-                className={`row${isActive ? ' sel' : ''}`}
+                className={`prism-source-item${isActive ? ' sel' : ''}`}
                 aria-pressed={isActive}
                 title={isActive ? '点击取消筛选' : '点击按此来源筛选'}
                 onClick={() => onSelectRoute(isActive ? 'all' : clickable)}
@@ -68,7 +72,7 @@ export function InboxSourceBoard({
                 {content}
               </button>
             ) : (
-              <div key={key} className="row">
+              <div key={key} className="prism-source-item">
                 {content}
               </div>
             );

@@ -33,12 +33,12 @@ import {
   ConfirmDialog,
   EmptyState,
   PageHeader,
-  ProgressBar,
   type BadgeVariant,
 } from '../components/ui';
 import { ApiError, api } from '../lib/api';
 import { onConfigUpdated } from '../lib/configSync';
 import { formatBytes, formatShortTime } from '../lib/format';
+import '../styles/organize-progress.css';
 import '../styles/stitch-ingest.css';
 import type {
   NavPage,
@@ -55,6 +55,31 @@ export interface OfflinePageProps {
 }
 
 type StatusFilter = 'all' | OfflineTaskStatus;
+type ProtocolFilter = 'all' | 'Magnet' | 'ED2K' | 'HTTP' | 'Torrent';
+
+const PROTOCOL_FILTERS: readonly { id: ProtocolFilter; label: string }[] = [
+  { id: 'all', label: '全部协议' },
+  { id: 'Magnet', label: 'Magnet' },
+  { id: 'ED2K', label: 'ED2K' },
+  { id: 'HTTP', label: 'HTTP' },
+  { id: 'Torrent', label: 'Torrent' },
+];
+
+function SegmentedTargetPath({ path }: { path: string }) {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const slashIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (slashIdx < 0) {
+    return <span className="mono t-meta trunc" title={path}>{path}</span>;
+  }
+  const parent = trimmed.slice(0, slashIdx + 1);
+  const leaf = trimmed.slice(slashIdx + 1);
+  return (
+    <span className="prism-path-seg t-meta trunc" title={path}>
+      <span className="prism-path-parent">{parent}</span>
+      <span className="prism-path-leaf">{leaf}</span>
+    </span>
+  );
+}
 
 const STATUS_META: Record<
   OfflineTaskStatus,
@@ -175,6 +200,7 @@ export function OfflinePage({
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('all');
+  const [protocolFilter, setProtocolFilter] = useState<ProtocolFilter>('all');
   const [autoOrganize, setAutoOrganize] = useState(readOfflineAutoOrganize);
   const [retryingKey, setRetryingKey] = useState<string | null>(null);
 
@@ -338,10 +364,38 @@ export function OfflinePage({
     return { all: tasks.length, running, done, failed };
   }, [tasks]);
 
+  const protocolCounts = useMemo(() => {
+    const map: Record<ProtocolFilter, number> = {
+      all: tasks.length,
+      Magnet: 0,
+      ED2K: 0,
+      HTTP: 0,
+      Torrent: 0,
+    };
+    for (const t of tasks) {
+      const tag = inferSourceTag(t);
+      if (tag === 'Magnet' || tag === 'ED2K' || tag === 'HTTP' || tag === 'Torrent') {
+        map[tag] += 1;
+      }
+    }
+    return map;
+  }, [tasks]);
+
+  const visibleProtocols = useMemo(
+    () =>
+      PROTOCOL_FILTERS.filter(
+        (p) => p.id === 'all' || protocolCounts[p.id] > 0 || protocolFilter === p.id,
+      ),
+    [protocolCounts, protocolFilter],
+  );
+
   const filteredTasks = useMemo(() => {
-    if (filter === 'all') return tasks;
-    return tasks.filter((t) => normalizeOfflineStatus(t) === filter);
-  }, [filter, tasks]);
+    return tasks.filter((t) => {
+      if (filter !== 'all' && normalizeOfflineStatus(t) !== filter) return false;
+      if (protocolFilter !== 'all' && inferSourceTag(t) !== protocolFilter) return false;
+      return true;
+    });
+  }, [filter, protocolFilter, tasks]);
 
   const handleRetryTask = async (task: OfflineTask) => {
     const key = task.info_hash || task.url || task.save_path || task.name;
@@ -436,7 +490,7 @@ export function OfflinePage({
     <div className="stitch-view">
       <PageHeader title="离线下载" />
 
-      <section className="stitch-card stitch-card-pad" aria-label="新建离线任务">
+      <section className="stitch-card crystal-lens stitch-card-pad" aria-label="新建离线任务">
         <div className="stitch-card-head">
           <h2 className="stitch-card-title">新建离线任务</h2>
           <Button size="sm" variant="ghost" onClick={() => onNavigate('organize', 'article')}><Workflow />整理中心 · Article</Button>
@@ -460,7 +514,7 @@ export function OfflinePage({
       </section>
 
       {(effectiveConfigured && effectiveSupported) || tasks.length > 0 || Boolean(loadError) ? (
-      <section className="stitch-card" aria-label="离线任务队列">
+      <section className="stitch-card crystal-lens" aria-label="离线任务队列">
         <div className="stitch-card-head-lined" data-testid="offline-queue-toolbar">
           <div className="u-flex u-items-center u-gap-3 u-wrap">
             <div className="u-flex u-items-center u-gap-2">
@@ -491,8 +545,8 @@ export function OfflinePage({
             ) : null}
           </div>
 
-          <div className="u-flex u-items-center u-gap-2 u-wrap">
-            <div className="seg" role="group" aria-label="任务状态筛选">
+          <div className="prism-offline-toolbar-filters">
+            <div className="prism-seg-glass" role="group" aria-label="任务状态筛选">
               {(
                 [
                   ['all', '全部', counts.all],
@@ -506,16 +560,39 @@ export function OfflinePage({
                   <button
                     key={key}
                     type="button"
-                    className={active ? 'on' : undefined}
+                    className={`prism-seg-btn${active ? ' is-active' : ''}`}
                     aria-pressed={active}
                     data-testid={`offline-filter-${key}`}
                     onClick={() => setFilter(key)}
                   >
-                    {label} <span className="tnum">{cnt}</span>
+                    {label}
+                    <span className="prism-seg-badge">{cnt}</span>
                   </button>
                 );
               })}
             </div>
+
+            {visibleProtocols.length > 1 ? (
+              <div className="prism-seg-glass" role="group" aria-label="下载协议筛选">
+                {visibleProtocols.map((p) => {
+                  const active = protocolFilter === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`prism-seg-btn${active ? ' is-active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => setProtocolFilter(p.id)}
+                    >
+                      {p.label}
+                      {p.id !== 'all' ? (
+                        <span className="prism-seg-badge">{protocolCounts[p.id]}</span>
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
 
             <Button
               size="sm"
@@ -574,196 +651,187 @@ export function OfflinePage({
           ) : filteredTasks.length === 0 ? (
             <div className="t-meta u-p-4">当前筛选下无任务</div>
           ) : (
-            <div className="stitch-table-wrap">
-              <table className="stitch-table">
-                <thead>
-                  <tr>
-                    <th>任务名 / 来源</th>
-                    <th>状态</th>
-                    <th>进度</th>
-                    <th>体积</th>
-                    <th>目标路径</th>
-                    <th>更新时间</th>
-                    <th className="u-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredTasks.map((task) => {
-                    const st = normalizeOfflineStatus(task);
-                    const meta = STATUS_META[st];
-                    const pct = taskProgressPct(task);
-                    const displayName = task.name || task.url || task.info_hash;
-                    const sourceTag = inferSourceTag(task);
-                    const rawTargetRef = task.save_path || task.dir_id || '';
-                    const normalizedSavePath = normalizeCompareRef(task.save_path);
-                    const normalizedDirId = normalizeCompareRef(task.dir_id);
-                    const dirLabel =
-                      (normalizedSavePath && targetLabelMap.get(normalizedSavePath)) ||
-                      (task.save_path && targetLabelMap.get(task.save_path)) ||
-                      (normalizedDirId && targetLabelMap.get(normalizedDirId)) ||
-                      (task.dir_id && targetLabelMap.get(task.dir_id)) ||
-                      rawTargetRef ||
-                      '默认目录';
-                    const inInbox = isTaskInConfiguredInbox(
-                      task,
-                      configuredInboxRefs,
-                      effectiveBackend,
-                      hasUnresolvedPathInbox,
-                    );
-                    const updated = formatShortTime(task.update_time || task.add_time);
-                    const retryId =
-                      task.info_hash || task.url || task.save_path || task.name;
-                    const isRetrying = retryingKey !== null && retryingKey === retryId;
-                    const canRetry =
-                      st === 'failed' &&
-                      Boolean(task.info_hash || task.url || task.save_path);
+            <div className="prism-offline-list" role="list" aria-label="离线任务列表">
+              {filteredTasks.map((task) => {
+                const st = normalizeOfflineStatus(task);
+                const meta = STATUS_META[st];
+                const pct = taskProgressPct(task);
+                const displayName = task.name || task.url || task.info_hash;
+                const sourceTag = inferSourceTag(task);
+                const rawTargetRef = task.save_path || task.dir_id || '';
+                const normalizedSavePath = normalizeCompareRef(task.save_path);
+                const normalizedDirId = normalizeCompareRef(task.dir_id);
+                const dirLabel =
+                  (normalizedSavePath && targetLabelMap.get(normalizedSavePath)) ||
+                  (task.save_path && targetLabelMap.get(task.save_path)) ||
+                  (normalizedDirId && targetLabelMap.get(normalizedDirId)) ||
+                  (task.dir_id && targetLabelMap.get(task.dir_id)) ||
+                  rawTargetRef ||
+                  '默认目录';
+                const inInbox = isTaskInConfiguredInbox(
+                  task,
+                  configuredInboxRefs,
+                  effectiveBackend,
+                  hasUnresolvedPathInbox,
+                );
+                const updated = formatShortTime(task.update_time || task.add_time);
+                const retryId =
+                  task.info_hash || task.url || task.save_path || task.name;
+                const isRetrying = retryingKey !== null && retryingKey === retryId;
+                const canRetry =
+                  st === 'failed' &&
+                  Boolean(task.info_hash || task.url || task.save_path);
 
-                    return (
-                      <tr
-                        key={task.info_hash || `${displayName}-${task.add_time}`}
-                        data-testid="offline-task-row"
-                      >
-                        <td className="u-max-w-cell-md">
-                          <div className="u-flex u-items-center u-gap-2 u-min-w-0">
-                            <span className="t-item trunc" title={displayName}>
-                              {displayName}
-                            </span>
-                            {sourceTag ? (
-                              <span className="stitch-pill">{sourceTag}</span>
-                            ) : null}
-                          </div>
-                          {task.info_hash || task.url ? (
-                            <div
-                              className="t-meta mono trunc"
-                              title={task.url || task.info_hash}
-                            >
-                              {task.info_hash || task.url}
-                            </div>
-                          ) : null}
-                        </td>
-                        <td>
-                          <Badge variant={meta.variant}>
-                            {st === 'done' ? (
-                              <CheckCircle2 size={12} aria-hidden="true" />
-                            ) : st === 'failed' ? (
-                              <XCircle size={12} aria-hidden="true" />
-                            ) : (
-                              <Clock size={12} aria-hidden="true" />
-                            )}
-                            {meta.label}
-                          </Badge>
-                        </td>
-                        <td>
-                          <div className="stitch-offline-progress-cell">
-                            <ProgressBar
-                              value={pct}
-                              tone={meta.tone}
-                              ariaLabel={`${displayName} 进度 ${pct}%`}
-                            />
-                            <span className="t-meta mono tnum u-shrink-0">
-                              {pct}%
-                            </span>
-                          </div>
-                        </td>
-                        <td className="mono tnum u-nowrap">{formatBytes(task.size)}</td>
-                        <td className="u-max-w-cell-sm">
-                          <div className="u-flex u-items-center u-gap-1 u-min-w-0">
+                return (
+                  <article
+                    key={task.info_hash || `${displayName}-${task.add_time}`}
+                    role="listitem"
+                    className="prism-offline-row"
+                    data-testid="offline-task-row"
+                  >
+                    <div className="prism-offline-main">
+                      <div className="u-flex u-items-center u-gap-2 u-min-w-0">
+                        <span className="t-item trunc" title={displayName}>
+                          {displayName}
+                        </span>
+                        {sourceTag ? (
+                          <span className="stitch-pill is-brand mono">{sourceTag}</span>
+                        ) : null}
+                      </div>
+                      <div className="prism-offline-meta">
+                        {task.info_hash || task.url ? (
+                          <span
+                            className="mono trunc"
+                            style={{ maxWidth: '18rem' }}
+                            title={task.url || task.info_hash}
+                          >
+                            {task.info_hash || task.url}
+                          </span>
+                        ) : null}
+                        <span className="mono tnum u-nowrap">{formatBytes(task.size)}</span>
+                        <span className="u-inline-flex u-items-center u-gap-1 u-min-w-0">
+                          <SegmentedTargetPath path={dirLabel} />
+                          {st === 'done' && !inInbox ? (
                             <span
-                              className="mono t-meta trunc"
-                              title={rawTargetRef || dirLabel}
+                              className="badge"
+                              title="此任务保存路径不在已配置的收件箱目录中，全局「整理收件箱」不会处理它"
                             >
-                              {dirLabel}
+                              非收件箱
                             </span>
-                            {st === 'done' && !inInbox ? (
-                              <span
-                                className="badge"
-                                title="此任务保存路径不在已配置的收件箱目录中，全局「整理收件箱」不会处理它"
-                              >
-                                非收件箱
-                              </span>
-                            ) : null}
-                          </div>
-                        </td>
-                        <td className="mono t-meta tnum u-nowrap">{updated}</td>
-                        <td className="u-right u-nowrap">
-                          <div className="u-inline-flex u-items-center u-gap-1">
-                            {st === 'done' ? (
-                              inInbox ? (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    variant="primary"
-                                    data-testid="offline-organize-btn"
-                                    onClick={onConfirmRun}
-                                  >
-                                    <Play size={12} aria-hidden="true" />
-                                    整理收件箱
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    data-testid="offline-inbox-btn"
-                                    onClick={() => onNavigate('organize', 'inbox')}
-                                  >
-                                    <FolderInput size={13} aria-hidden="true" />
-                                    收件箱
-                                  </Button>
-                                </>
-                              ) : (
-                                <>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    data-testid="offline-manual-btn"
-                                    title="该任务未下载至收件箱，可前往手动整理选择目录处理"
-                                    onClick={() => onNavigate('organize', 'manual')}
-                                  >
-                                    <FolderInput size={13} aria-hidden="true" />
-                                    手动整理
-                                  </Button>
-                                  <Button
-                                    size="sm"
-                                    variant="ghost"
-                                    data-testid="offline-explorer-btn"
-                                    title="前往云盘文件查看下载结果"
-                                    onClick={() => onNavigate('explorer')}
-                                  >
-                                    <FolderOpen size={13} aria-hidden="true" />
-                                    云盘文件
-                                  </Button>
-                                </>
-                              )
-                            ) : canRetry ? (
-                              <Button
-                                size="sm"
-                                loading={isRetrying}
-                                data-testid="offline-retry-btn"
-                                onClick={() => void handleRetryTask(task)}
-                              >
-                                <RotateCw size={12} aria-hidden="true" />
-                                重试
-                              </Button>
-                            ) : null}
+                          ) : null}
+                        </span>
+                        <span className="mono tnum u-nowrap">{updated}</span>
+                      </div>
+                    </div>
+
+                    <div>
+                      <Badge variant={meta.variant}>
+                        {st === 'done' ? (
+                          <CheckCircle2 size={12} aria-hidden="true" />
+                        ) : st === 'failed' ? (
+                          <XCircle size={12} aria-hidden="true" />
+                        ) : (
+                          <Clock size={12} aria-hidden="true" />
+                        )}
+                        {meta.label}
+                      </Badge>
+                    </div>
+
+                    <div className="prism-offline-progress">
+                      <div className="prism-offline-progress-head">
+                        <span className="t-meta">进度</span>
+                        <span className="mono tnum u-ink">{pct}%</span>
+                      </div>
+                      <div
+                        className="prism-offline-bar-track"
+                        role="progressbar"
+                        aria-label={`${displayName} 进度 ${pct}%`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={pct}
+                      >
+                        <i
+                          className={`prism-offline-bar-fill${st === 'done' ? ' is-done' : st === 'failed' ? ' is-failed' : ''}`}
+                          style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="prism-offline-actions">
+                      {st === 'done' ? (
+                        inInbox ? (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              data-testid="offline-organize-btn"
+                              onClick={onConfirmRun}
+                            >
+                              <Play size={12} aria-hidden="true" />
+                              整理收件箱
+                            </Button>
                             <Button
                               size="sm"
                               variant="ghost"
-                              disabled={!task.info_hash}
-                              aria-label={`删除任务 ${displayName}`}
-                              data-testid="offline-delete-btn"
-                              onClick={() => {
-                                setDeleteFilesChecked(false);
-                                setDeleteTarget(task);
-                              }}
+                              data-testid="offline-inbox-btn"
+                              onClick={() => onNavigate('organize', 'inbox')}
                             >
-                              <Trash2 size={14} aria-hidden="true" />
+                              <FolderInput size={13} aria-hidden="true" />
+                              收件箱
                             </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                          </>
+                        ) : (
+                          <>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              data-testid="offline-manual-btn"
+                              title="该任务未下载至收件箱，可前往手动整理选择目录处理"
+                              onClick={() => onNavigate('organize', 'manual')}
+                            >
+                              <FolderInput size={13} aria-hidden="true" />
+                              手动整理
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              data-testid="offline-explorer-btn"
+                              title="前往云盘文件查看下载结果"
+                              onClick={() => onNavigate('explorer')}
+                            >
+                              <FolderOpen size={13} aria-hidden="true" />
+                              云盘文件
+                            </Button>
+                          </>
+                        )
+                      ) : canRetry ? (
+                        <Button
+                          size="sm"
+                          loading={isRetrying}
+                          data-testid="offline-retry-btn"
+                          onClick={() => void handleRetryTask(task)}
+                        >
+                          <RotateCw size={12} aria-hidden="true" />
+                          重试
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={!task.info_hash}
+                        aria-label={`删除任务 ${displayName}`}
+                        data-testid="offline-delete-btn"
+                        onClick={() => {
+                          setDeleteFilesChecked(false);
+                          setDeleteTarget(task);
+                        }}
+                      >
+                        <Trash2 size={14} aria-hidden="true" />
+                      </Button>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </div>

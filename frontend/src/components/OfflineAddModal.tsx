@@ -640,6 +640,7 @@ export function OfflineComposer({
         <Button
           variant="primary"
           size="sm"
+          className="prism-btn is-prism"
           loading={submitting}
           disabled={!canSubmit}
           data-testid="offline-submit"

@@ -15,6 +15,7 @@ import { EmbyTab } from './governance/EmbyTab';
 import { ReplacementTab } from './governance/ReplacementTab';
 import { RewashTab } from './governance/RewashTab';
 import '../styles/media-library.css';
+import '../styles/settings-anchor.css';
 import '../styles/stitch-media-sandbox.css';
 import '../styles/stitch-ingest.css';
 
@@ -145,11 +146,12 @@ export function GovernancePage({
   const cleanupBadge = (counts?.dupCount ?? 0) + (counts?.deadlinkCount ?? 0);
 
   return (
-    <div className="stack" data-testid="governance-page">
+    <div className="stack prism-view-glide" data-testid="governance-page">
       <PageHeader title="补齐与洗版" />
       <SectionTabs<MaintenanceTabId>
         id="maintenance"
         label="补齐与洗版标签"
+        className="prism-seg-glass"
         active={currentTab}
         onChange={handleTabChange}
         tabs={[
@@ -166,7 +168,7 @@ export function GovernancePage({
       />
 
       {currentTab === 'backfill' ? (
-        <section className="panel emby-library-panel" aria-label="缺失补齐">
+        <section className="panel crystal-lens emby-library-panel" aria-label="缺失补齐">
           <BackfillView
             onOpenMissingKind={(kind, scope) => {
               if (onOpenLibraryMissing) onOpenLibraryMissing(kind, scope);
@@ -188,6 +190,7 @@ export function GovernancePage({
           <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
             <Segmented<CleanupSubTab>
               ariaLabel="重复与死链子功能"
+              className="prism-seg-glass"
               value={cleanupTab}
               onChange={handleCleanupTabChange}
               options={[

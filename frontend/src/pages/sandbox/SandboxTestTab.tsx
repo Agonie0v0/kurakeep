@@ -151,7 +151,7 @@ function SandboxInputCard({
   return (
     <Panel
       title="文件名或路径"
-      className="stitch-sandbox-panel"
+      className="crystal-lens stitch-sandbox-panel"
       actions={
         <button
           type="button"
@@ -171,7 +171,7 @@ function SandboxInputCard({
         onChange={(e) => onRawInputsChange(e.target.value)}
         placeholder="每行输入一个文件名或路径"
         aria-label="文件名或路径"
-        className="kk-textarea mono stitch-sandbox-textarea"
+        className="kk-textarea mono stitch-sandbox-textarea prism-code-panel"
       />
 
       <Cluster gap="2" aria-label="文件名示例">
@@ -192,6 +192,7 @@ function SandboxInputCard({
           <span className="t-label">分类</span>
           <Segmented
             ariaLabel="分类"
+            className="prism-seg-glass"
             value={routeMode}
             options={routeOptions}
             onChange={onRouteModeChange}
@@ -265,7 +266,7 @@ function SandboxResultsCard({
   return (
     <Panel
       title="测试结果"
-      className="stitch-sandbox-panel"
+      className="crystal-lens stitch-sandbox-panel"
       flush
     >
       {running && results.length === 0 ? (

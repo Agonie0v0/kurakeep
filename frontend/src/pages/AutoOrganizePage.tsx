@@ -8,15 +8,21 @@ import {
 import {
   ArrowDown,
   ArrowRight,
+  Check,
+  FolderCheck,
   FolderGit2,
   History,
+  Inbox,
+  Layers,
   Play,
   RefreshCw,
   RotateCcw,
   Save,
+  ScanEye,
+  Sparkles,
   Square,
   Terminal,
-  ScanEye,
+  Tv,
 } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
@@ -28,7 +34,6 @@ import {
   EmptyState,
   PageHeader,
   Panel,
-  ProgressBar,
   SectionTabs,
   Skeleton,
   StatusDot,
@@ -55,6 +60,7 @@ import {
   normalizeLogLevel,
 } from '../lib/logs';
 import '../styles/settings-anchor.css';
+import '../styles/organize-progress.css';
 import '../styles/organize-workbench.css';
 import type {
   CategoryConfig,
@@ -112,6 +118,54 @@ const RUN_STATUS_META: Record<string, [string, string]> = {
   failed: ['异常终止', 'b-danger'],
   error: ['异常终止', 'b-danger'],
 };
+
+const PIPELINE_STAGES = [
+  { id: 'inbox', step: '01', label: '收件箱', sub: '扫描云盘待整理目录', Icon: Inbox },
+  { id: 'clean', step: '02', label: '规则洗词', sub: '番号识别与噪词清洗', Icon: Sparkles },
+  { id: 'fuse', step: '03', label: '多源融合', sub: '多源元数据刮削补全', Icon: Layers },
+  { id: 'archive', step: '04', label: '分类落库', sub: '重命名归档与目录落库', Icon: FolderCheck },
+  { id: 'strm', step: '05', label: 'STRM & Emby', sub: '直链生成与媒体库联动', Icon: Tv },
+] as const;
+
+function resolvePipelineStageIndex(status: SystemStatus | null): number {
+  if (!status?.running) return -1;
+  switch ((status.phase || '').trim().toLowerCase()) {
+    case 'scanning':
+      return 0;
+    case 'cleaning':
+      return 1;
+    case 'scraping':
+    case 'cover':
+      return 2;
+    case 'organizing':
+    case 'rollback':
+    case 'purge':
+    case 'cancelling':
+      return 3;
+    case 'strm':
+    case 'strm_sync':
+    case 'maintenance':
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+function SegmentedRoutePath({ path, className = 'ow-route-path' }: { path: string; className?: string }) {
+  const trimmed = path.replace(/[\\/]+$/, '');
+  const slashIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  if (slashIdx < 0) {
+    return <span className={className} title={path}>{path}</span>;
+  }
+  const parent = trimmed.slice(0, slashIdx + 1);
+  const leaf = trimmed.slice(slashIdx + 1);
+  return (
+    <span className={`${className} prism-path-seg`} title={path}>
+      <span className="prism-path-parent">{parent}</span>
+      <span className="prism-path-leaf">{leaf}</span>
+    </span>
+  );
+}
 
 function errMsg(err: unknown): string | undefined {
   return err instanceof Error ? err.message : undefined;
@@ -405,6 +459,8 @@ export function AutoOrganizePage({
 
   const isRunning = Boolean(status?.running);
   const hasError = Boolean(status?.last_error);
+  const isCancelling = isRunning && (status?.phase || '').trim().toLowerCase() === 'cancelling';
+  const activePipelineIdx = resolvePipelineStageIndex(status);
 
   const stepCurrent = status?.step_current ?? 0;
   const stepTotal = status?.step_total ?? 0;
@@ -734,50 +790,130 @@ export function AutoOrganizePage({
         title="整理中心"
       />
 
-      <SectionTabs<OrganizeTabId>
-        id="organize"
-        label="整理中心"
-        active={currentTab}
-        onChange={onTabChange}
-        tabs={[
-          {
-            id: 'run',
-            label: '自动执行',
-            dot: isRunning || hasError,
-            dotTone: isRunning ? 'ok' : 'danger',
-          },
-          {
-            id: 'inbox',
-            label: '手动整理',
-            badge: counts?.pendingCount,
-            warn: (counts?.pendingCount ?? 0) > 0,
-          },
-          {
-            id: 'routes',
-            label: '分类路由',
-            dot: routesDirty,
-            dotTone: 'warn',
-          },
-          {
-            id: 'schedule',
-            label: '定时计划',
-            dot: scheduleDirty,
-            dotTone: 'warn',
-          },
-          {
-            id: 'article',
-            label: 'Article 联动',
-          },
-          {
-            id: 'runs',
-            label: '运行记录',
-          },
-        ]}
-      />
+      <div className="ow-tabs-wrap">
+        <SectionTabs<OrganizeTabId>
+          id="organize"
+          label="整理中心"
+          className="prism-seg-glass"
+          active={currentTab}
+          onChange={onTabChange}
+          tabs={[
+            {
+              id: 'run',
+              label: '自动执行',
+              dot: isRunning || hasError,
+              dotTone: isRunning ? 'ok' : 'danger',
+            },
+            {
+              id: 'inbox',
+              label: '手动整理',
+              badge: counts?.pendingCount,
+              warn: (counts?.pendingCount ?? 0) > 0,
+            },
+            {
+              id: 'routes',
+              label: '分类路由',
+              dot: routesDirty,
+              dotTone: 'warn',
+            },
+            {
+              id: 'schedule',
+              label: '定时计划',
+              dot: scheduleDirty,
+              dotTone: 'warn',
+            },
+            {
+              id: 'article',
+              label: 'Article 联动',
+            },
+            {
+              id: 'runs',
+              label: '运行记录',
+            },
+          ]}
+        />
+      </div>
 
       {currentTab === 'run' ? (
         <div className="stack" data-testid="auto-organize-run-tab">
-          <Panel flush data-testid="auto-organize-control-panel">
+          <section
+            className="crystal-lens ow-optical-shell"
+            aria-label="五段光学整理管线"
+            data-testid="auto-organize-optical-rail"
+          >
+            <div className="ow-optical-head">
+              <span className="ow-optical-title">
+                <StatusDot
+                  tone={isCancelling ? 'warn' : isRunning ? 'ok' : hasError ? 'danger' : 'neutral'}
+                  live={isRunning}
+                />
+                PRISM 五段光学整理管线
+              </span>
+              <span className="ow-pill mono tnum">
+                {isRunning
+                  ? `${phaseLabel(status?.phase ?? '')}${progressTotal > 0 ? ` · ${progressPct}%` : ''}`
+                  : hasError
+                    ? '上次运行异常'
+                    : status?.last_run_at
+                      ? `就绪 · 上次 ${formatShortTime(status.last_run_at)}`
+                      : '管线待命'}
+              </span>
+            </div>
+
+            <div
+              className={`ow-optical-rail${isRunning ? ' is-running' : ''}`}
+              role="list"
+              aria-label="整理流程阶段"
+            >
+              {PIPELINE_STAGES.map((stage, idx) => {
+                const StageIcon = stage.Icon;
+                const isStageActive = isRunning && activePipelineIdx === idx;
+                const isStageDone = isRunning && activePipelineIdx > idx;
+                return (
+                  <div key={stage.id} style={{ display: 'contents' }}>
+                    <div
+                      role="listitem"
+                      aria-current={isStageActive ? 'step' : undefined}
+                      className={[
+                        'ow-e-node',
+                        isStageActive
+                          ? isCancelling
+                            ? 'is-cancelling'
+                            : 'is-active'
+                          : isStageDone
+                            ? 'is-done'
+                            : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                    >
+                      <div className="ow-e-node-top">
+                        <span className="ow-e-step-idx">
+                          {isStageDone ? <Check size={11} aria-hidden="true" /> : null}
+                          {stage.step}
+                        </span>
+                        <span className="ow-e-icon" aria-hidden="true">
+                          <StageIcon size={13} />
+                        </span>
+                      </div>
+                      <span className="ow-e-label">{stage.label}</span>
+                      <span className="ow-e-sub">
+                        {isStageActive && status?.detail ? status.detail : stage.sub}
+                      </span>
+                    </div>
+                    {idx < PIPELINE_STAGES.length - 1 ? (
+                      <div
+                        className={`ow-e-beam${isRunning && activePipelineIdx > idx ? ' is-passed' : ''}`}
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <Panel flush className="ow-lens-panel" data-testid="auto-organize-control-panel">
             <div className="ow-control-head">
               <div className="ow-control-badges">
                 <StatusDot tone={isRunning ? 'ok' : hasError ? 'danger' : 'neutral'} live={isRunning} />
@@ -890,11 +1026,19 @@ export function AutoOrganizePage({
                   </span>
                 </div>
                 <div className="ow-quota-row">
-                  <ProgressBar
-                    value={opsPct}
-                    tone={opsTone}
-                    ariaLabel="本次云盘操作"
-                  />
+                  <div
+                    className="prism-prog-track"
+                    role="progressbar"
+                    aria-label="本次云盘操作"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={opsPct}
+                  >
+                    <i
+                      className={`prism-prog-fill${opsTone === 'danger' ? ' is-danger' : opsTone === 'warn' ? ' is-warn' : ''}`}
+                      style={{ width: `${opsPct}%` }}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -915,6 +1059,7 @@ export function AutoOrganizePage({
 
           <div className="ow-monitor-grid">
             <Panel
+              className="ow-lens-panel"
               title="整理进度"
               icon={<Terminal size={15} aria-hidden="true" />}
               actions={
@@ -952,12 +1097,19 @@ export function AutoOrganizePage({
                       {status.detail}
                     </div>
                   ) : null}
-                  <ProgressBar
-                    value={progressPct}
-                    tone={isRunning ? 'accent' : hasError ? 'danger' : 'ok'}
-                    minVisible={isRunning}
-                    ariaLabel="自动整理进度"
-                  />
+                  <div
+                    className="prism-prog-track"
+                    role="progressbar"
+                    aria-label="自动整理进度"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={progressPct}
+                  >
+                    <i
+                      className={`prism-prog-fill${hasError && !isRunning ? ' is-danger' : isCancelling ? ' is-warn' : ''}`}
+                      style={{ width: `${Math.max(isRunning ? 4 : 0, progressPct)}%` }}
+                    />
+                  </div>
                 </div>
               )}
 
@@ -1042,6 +1194,7 @@ export function AutoOrganizePage({
             </Panel>
 
             <Panel
+              className="ow-lens-panel"
               title="整理目录"
               icon={<FolderGit2 size={15} aria-hidden="true" />}
               actions={
@@ -1076,7 +1229,7 @@ export function AutoOrganizePage({
                       <div className="ow-route-row">
                         <span className="ow-route-name">Article 联动</span>
                         <div className="ow-route-flow">
-                          <span className="ow-route-path">{savedConfig.article.inbox}</span>
+                          <SegmentedRoutePath path={savedConfig.article.inbox} />
                           <span className="ow-route-arrow" aria-hidden="true">→</span>
                           <span>按板块和分类整理</span>
                         </div>
@@ -1101,26 +1254,24 @@ export function AutoOrganizePage({
                               <span className="ow-route-title">
                                 <span
                                   className="ow-route-dot"
-                                  style={{ backgroundColor: colorMeta.dot }}
+                                  style={{ backgroundColor: colorMeta.dot, color: colorMeta.dot }}
                                   aria-hidden="true"
                                 />
                                 <span className="ow-route-name">{cat.name}</span>
                               </span>
                             </div>
                             <div className="ow-route-flow">
-                              <span className="ow-route-path">{sourceInbox}</span>
+                              <SegmentedRoutePath path={sourceInbox} />
                               <span className="ow-route-arrow" aria-hidden="true">
                                 →
                               </span>
-                              <span
-                                className={
-                                  cat.library_dir
-                                    ? 'ow-route-path'
-                                    : 'ow-route-path is-missing'
-                                }
-                              >
-                                {cat.library_dir || '未选存放目录'}
-                              </span>
+                              {cat.library_dir ? (
+                                <SegmentedRoutePath path={cat.library_dir} />
+                              ) : (
+                                <span className="ow-route-path is-missing">
+                                  未选存放目录
+                                </span>
+                              )}
                             </div>
                           </div>
                         );
@@ -1133,6 +1284,7 @@ export function AutoOrganizePage({
           </div>
 
           <Panel
+            className="ow-lens-panel"
             title="最近整理"
             icon={<History size={15} aria-hidden="true" />}
             actions={
@@ -1286,7 +1438,7 @@ export function AutoOrganizePage({
       {currentTab === 'routes' ? (
         <div className="ow-routes-stack" data-testid="auto-organize-routes-tab">
           {config ? (
-            <Panel>
+            <Panel className="ow-lens-panel">
               {!hasDriveAccess(config) && (
                 <div className="setup-drive">
                   <span>连接云盘后即可浏览目录。</span>
@@ -1318,14 +1470,14 @@ export function AutoOrganizePage({
           {config ? (
             <>
               <div className="settings-grid-2 ow-schedule-grid">
-                <Panel>
+                <Panel className="ow-lens-panel">
                   <EngineCoreSection config={config} onChange={setConfig} />
                 </Panel>
-                <Panel>
+                <Panel className="ow-lens-panel">
                   <EnginePolicySection config={config} onChange={setConfig} />
                 </Panel>
               </div>
-              <Panel>
+              <Panel className="ow-lens-panel">
                 <EngineDeadlinkSection config={config} onChange={setConfig} />
               </Panel>
             </>

@@ -717,3 +717,100 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ============================================================================
+   PRISM OS v2.5 · Subtitles Center Glass & Segmented Polish
+   ============================================================================ */
+.sub-page .kk-tabs {
+  border-bottom: 0;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--prism-lens);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.sub-page .kk-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.sub-page .kk-tab {
+  border-radius: 999px;
+  padding: 0.4375rem 0.9375rem;
+  border-bottom: 0;
+}
+
+.sub-page .kk-tab.is-active {
+  background: var(--prism-lens-strong);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.11);
+}
+
+:root[data-theme="dark"] .sub-page .kk-tab.is-active {
+  background: linear-gradient(
+    125deg,
+    color-mix(in srgb, var(--dyn-b) 32%, #18233a),
+    color-mix(in srgb, var(--dyn-c) 26%, #18233a)
+  );
+  color: #ffffff;
+}
+
+.sub-page .panel.crystal-lens {
+  padding: 0;
+  border-radius: 22px;
+  background: var(--prism-lens);
+  border-color: var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
+}
+
+.sub-page .sub-matched-banner.crystal-lens {
+  border-color: color-mix(in srgb, var(--dyn-b) 36%, var(--prism-hairline));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--dyn-b) 10%, var(--prism-lens)),
+    color-mix(in srgb, var(--dyn-c) 8%, var(--prism-lens))
+  );
+}
+
+.sub-page .sub-media-card,
+.sub-page .sub-sources-kpi-cell,
+.sub-page .sub-bf-scope-card {
+  border-radius: 16px;
+  background: var(--prism-lens-strong);
+  border-color: var(--prism-hairline);
+}
+
+.sub-page .sub-media-card.is-selected,
+.sub-page .sub-bf-scope-card.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--dyn-b) 12%, var(--prism-lens-strong));
+}
+
+.sub-page .sub-provider-card.crystal-lens {
+  padding: 1rem 1.125rem;
+  border-radius: 20px;
+  background: var(--prism-lens-strong);
+}
+
+.sub-page .sub-batch-bar,
+.sub-page .sub-query-meta,
+.sub-page .sub-bg-task-meta,
+.sub-page .sub-bf-options-box {
+  background: var(--prism-lens-soft);
+  border-color: var(--prism-hairline);
+}
+
+.sub-translate-menu {
+  background: var(--prism-lens-strong);
+  backdrop-filter: blur(28px) saturate(200%);
+  -webkit-backdrop-filter: blur(28px) saturate(200%);
+  border-color: var(--prism-border);
+  box-shadow: var(--prism-hi-shadow);
+  border-radius: 16px;
+}

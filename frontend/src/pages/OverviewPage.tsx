@@ -1,26 +1,69 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import {
-  Activity, ArrowRight, ArrowUpRight, ChevronRight,
-  Clapperboard, Cloud, Download, FileCheck2, FlaskConical, FolderOpen, HardDrive,
-  HeartPulse, Inbox, Library, ListChecks, Pencil, Play, Plus, Radar, RefreshCw,
-  ScanEye, ShieldCheck, Sparkles, Square, Tags, Timer, Workflow,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import {
+  Activity,
+  Check,
+  CheckCircle2,
+  Clapperboard,
+  Cloud,
+  Download,
+  FlaskConical,
+  FolderOpen,
+  HardDrive,
+  HeartPulse,
+  Inbox,
+  Pencil,
+  Plus,
+  RefreshCw,
+  ScanEye,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Subtitles,
+  Tags,
+  Timer,
+  Workflow,
+  Zap,
   type LucideIcon,
 } from 'lucide-react';
 import { Button, Callout, Modal, ProgressBar, Skeleton } from '../components/ui';
 import { SECTION_META } from '../components/Navigation';
+import { OpticVeil } from '../components/OpticVeil';
 import { useToast } from '../components/Toast';
-import { api } from '../lib/api';
+import { api, resolveScrapeImageUrl } from '../lib/api';
 import { useDiagnostics } from '../lib/diagnostics';
-import { formatBytes, formatShortTime, phaseLabel } from '../lib/format';
+import {
+  formatBytes,
+  normalizeReviewItem,
+  phaseLabel,
+} from '../lib/format';
 import { isOfflineTaskActive, taskProgressPct } from '../lib/offline';
+import {
+  paletteForKey,
+  spawnSparkles,
+  useRollingNumber,
+} from '../lib/prism-bus';
 import type {
-  BackfillSummary, CanonicalNavPage, NavPage, OfflineTask, PanelResponse, ReviewItem, ScrapeJob, SystemStatus,
+  BackfillSummary,
+  CanonicalNavPage,
+  HistoryItem,
+  NavPage,
+  OfflineTask,
+  PanelResponse,
+  ReviewItem,
+  SystemStatus,
 } from '../types/api';
 import { IngestTrend } from './overview/IngestTrend';
+import { LiquidStorageOrb } from './overview/LiquidStorageOrb';
+import { PrismCoverflow } from './overview/PrismCoverflow';
 import { useLibraryRequest } from './library/useLibraryRequest';
 import '../styles/overview.css';
-
-const MediaCover = lazy(() => import('../components/HistoryDetailDrawer').then(m => ({ default: m.MediaCover })));
 
 export interface OverviewPageProps {
   status: SystemStatus | null;
@@ -38,126 +81,21 @@ export interface OverviewPageProps {
   onOpenSetupWizard?: () => void;
 }
 
-const number = new Intl.NumberFormat('zh-CN');
-function EngineBanner({
-  status,
-  panel,
-  onPreview,
-  onConfirmRun,
-  onCancelRun,
-  onNavigate,
-  onOpenSetupWizard,
-  onRefreshWorkbench,
-  refreshingWorkbench,
-}: OverviewPageProps & {
-  onRefreshWorkbench: () => void;
-  refreshingWorkbench: boolean;
-}) {
-  const [busy, setBusy] = useState(false);
-  const run = async (action: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true);
-    try { await action(); } finally { setBusy(false); }
-  };
-  if (!status || !panel) return null;
+const numberFmt = new Intl.NumberFormat('zh-CN');
 
-  const { running, configured, scheduler_enabled, next_run_at, last_run_at } = status;
-  const showNext = scheduler_enabled && next_run_at;
-  const hasDrive = panel.storage_configured;
-  return (
-    <>
-      <section className="organize-banner" data-testid="overview-engine-bar" aria-label="整理收件箱">
-        <div className="organize-content">
-          <h1>{running ? phaseLabel(status.phase) : '整理收件箱'}</h1>
-          {running ? (
-            <div className="organize-status" role="status">
-              {status.total > 0 && <ProgressBar value={100 * status.processed / status.total} ariaLabel="整理进度" />}
-              {status.processed} / {status.total || '—'}
-            </div>
-          ) : configured && (showNext || last_run_at) ? (
-            <button className="organize-status" onClick={() => onNavigate('organize', showNext ? 'schedule' : 'runs')}>
-              {showNext ? '下次整理 ' + formatShortTime(next_run_at) : '上次整理 ' + formatShortTime(last_run_at)}
-              <ChevronRight />
-            </button>
-          ) : null}
-          <div className="organize-actions">
-            {running ? (
-              <>
-                <Button variant="primary" onClick={() => onNavigate('organize', 'run')}>查看进度<ArrowRight /></Button>
-                <Button variant="danger" data-testid="overview-cancel-run" loading={busy} onClick={() => void run(onCancelRun)}>
-                  <Square />停止
-                </Button>
-              </>
-            ) : configured ? (
-              <>
-                <Button variant="primary" data-testid="overview-dry-run" disabled={busy} loading={busy} onClick={() => void run(onPreview)}>
-                  <ScanEye />预览整理
-                </Button>
-                <Button disabled={busy} data-testid="overview-live-run" onClick={onConfirmRun}>
-                  <Play />开始整理
-                </Button>
-              </>
-            ) : (
-              <>
-                {onOpenSetupWizard && (
-                  <Button
-                    variant="primary"
-                    data-testid="overview-open-setup-wizard"
-                    onClick={onOpenSetupWizard}
-                  >
-                    <Sparkles />首次配置引导
-                  </Button>
-                )}
-                {hasDrive ? (
-                  <Button
-                    variant={onOpenSetupWizard ? undefined : 'primary'}
-                    data-testid="overview-goto-auto-organize"
-                    onClick={() => onNavigate('organize', 'routes')}
-                  >
-                    <FolderOpen />设置整理目录
-                  </Button>
-                ) : (
-                  <Button
-                    variant={onOpenSetupWizard ? undefined : 'primary'}
-                    onClick={() => onNavigate('settings', 'storage')}
-                  >
-                    <Cloud />连接云盘
-                  </Button>
-                )}
-              </>
-            )}
-            <Button data-testid="overview-goto-scraper" onClick={() => onNavigate('scraper', 'sources')}>
-              <Radar />刮削中心
-            </Button>
-            <Button
-              data-testid="overview-refresh-btn"
-              disabled={refreshingWorkbench}
-              loading={refreshingWorkbench}
-              onClick={onRefreshWorkbench}
-              aria-label="刷新工作台"
-              title="刷新工作台"
-            >
-              <RefreshCw />刷新工作台
-            </Button>
-          </div>
-        </div>
-      </section>
-      {status.last_error && (
-        <Callout role="alert" tone="danger" actions={<Button size="sm" onClick={() => onNavigate('ops', 'logs')}>查看日志</Button>}>
-          {status.last_error}
-        </Callout>
-      )}
-    </>
-  );
-}
+type Shortcut = {
+  name: string;
+  icon: LucideIcon;
+  page: NavPage | 'new';
+  tab?: string;
+};
 
-type Shortcut = { name: string; icon: LucideIcon; page: NavPage | 'new'; tab?: string };
 function pageShortcut(page: CanonicalNavPage): Shortcut {
   const { name, icon } = SECTION_META[page];
   return { name, icon, page };
 }
 
-// Browser preferences use array indices (0..12 preserved). Append new entries without reordering.
+// Browser preferences use array indices (0..15 preserved). Append new entries without reordering.
 const shortcuts: Shortcut[] = [
   { name: '手动整理', icon: Inbox, page: 'organize', tab: 'inbox' },
   { name: '新建下载', icon: Download, page: 'new' },
@@ -178,335 +116,1097 @@ const shortcuts: Shortcut[] = [
 ];
 
 const DEFAULT_SHORTCUTS = [13, 0, 14, 15, 1, 2];
-
 const shortcutKey = 'kurakeep.shortcuts.v1';
-function loadShortcuts() {
+
+function loadShortcuts(): number[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(shortcutKey) ?? 'null');
-    if (Array.isArray(saved) && saved.length === 6 && new Set(saved).size === 6 &&
-        saved.every(id => Number.isInteger(id) && shortcuts[id])) return saved as number[];
-  } catch { /* Use the default order if storage is unavailable. */ }
+    if (
+      Array.isArray(saved) &&
+      saved.length === 6 &&
+      new Set(saved).size === 6 &&
+      saved.every((id) => Number.isInteger(id) && Boolean(shortcuts[id as number]))
+    ) {
+      return saved as number[];
+    }
+  } catch {
+    /* Use the default order if storage is unavailable. */
+  }
   return DEFAULT_SHORTCUTS;
 }
 
-function Shortcuts({ onNavigate, onNewOffline }: Pick<OverviewPageProps, 'onNavigate' | 'onNewOffline'>) {
-  const [chosen, setChosen] = useState(loadShortcuts);
-  const [draft, setDraft] = useState<number[] | null>(null);
-  const toast = useToast();
-  const save = () => {
-    if (!draft || draft.length !== 6) return;
-    try { localStorage.setItem(shortcutKey, JSON.stringify(draft)); }
-    catch { toast.warning('浏览器存储不可用，快捷操作仅本次生效'); }
-    setChosen(draft);
-    setDraft(null);
-  };
-  return (
-    <section className="desk-panel desk-tools">
-      <header><h2>快捷操作</h2><button className="desk-link" onClick={() => setDraft(chosen)}><Pencil />编辑</button></header>
-      <div className="tool-grid">
-        {chosen.map(id => {
-          const { name, icon: Icon, page, tab } = shortcuts[id]!;
-          return <button key={id} onClick={() => page === 'new' ? onNewOffline() : onNavigate(page, tab)}
-            data-testid={page === 'organize' && tab === 'inbox' ? 'overview-goto-manual-inbox' : undefined}>
-            <span className={`tool-icon tint-${id % 6}`}><Icon /></span>{name}
-          </button>;
-        })}
-      </div>
-      {draft && (
-        <Modal title={`编辑快捷操作（${draft.length}/6）`} onClose={() => setDraft(null)}
-          footer={<><Button onClick={() => setDraft(null)}>取消</Button>
-            <Button variant="primary" onClick={save} disabled={draft.length !== 6}>保存</Button></>}>
-          <div className="tool-choices">
-            {shortcuts.map(({ name, icon: Icon }, id) => {
-              const picked = draft.includes(id);
-              return <button key={id} aria-pressed={picked} disabled={!picked && draft.length >= 6}
-                onClick={() => setDraft(picked ? draft.filter(value => value !== id) : [...draft, id])}>
-                <Icon />{name}{picked && <span>{draft.indexOf(id) + 1}</span>}
-              </button>;
-            })}
-          </div>
-        </Modal>
-      )}
-    </section>
-  );
-}
-
-function Metric({ icon: Icon, title, value, subtitle, onClick, id }: {
-  icon: LucideIcon; title: string; value: ReactNode; subtitle?: ReactNode; onClick: () => void; id: string;
-}) {
-  return (
-    <button className="desk-panel desk-metric" data-testid={`kpi-${id}`} onClick={onClick}>
-      <span className="metric-title"><Icon />{title}<ArrowUpRight /></span>
-      <strong className="trunc">{value}</strong>
-      {subtitle && (
-        <span className="trunc u-muted" style={{ fontSize: 'var(--fs-meta)', lineHeight: 1.3 }}>
-          {subtitle}
-        </span>
-      )}
-    </button>
-  );
+function handleLensPointerMove(e: ReactPointerEvent<HTMLElement>) {
+  if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+  const el = e.currentTarget;
+  const r = el.getBoundingClientRect();
+  el.style.setProperty('--mx', `${Math.round(e.clientX - r.left)}px`);
+  el.style.setProperty('--my', `${Math.round(e.clientY - r.top)}px`);
 }
 
 function CapacityDialog({ close }: { close: () => void }) {
   const { data, error, reload } = useLibraryRequest(api.getLibrarySummary);
   const totalBytes = data?.total_bytes ?? 0;
-  const buckets = data?.storage_ledger?.filter(bucket => bucket.count > 0) ?? [];
+  const buckets = data?.storage_ledger?.filter((bucket) => bucket.count > 0) ?? [];
+
   return (
-    <Modal title="媒体容量" onClose={close}>
+    <Modal title="媒体容量台账" onClose={close}>
       <div className="capacity-list" data-testid="overview-storage-ledger">
-        {error && <Callout role="alert" tone="danger" actions={<Button onClick={reload}>重试</Button>}>{error}</Callout>}
-        {!error && !data && <Skeleton panel />}
-        {data && <>
-          <p>已入库 {number.format(data.totals.total_ingested)} 部 · {totalBytes ? formatBytes(totalBytes) : '0 B'}</p>
-          {buckets.map(bucket => (
-            <div key={bucket.key}>
-              <span>{bucket.label} · {number.format(bucket.count)} 部</span>
-              <ProgressBar value={totalBytes ? 100 * bucket.total_bytes / totalBytes : 0} ariaLabel={`${bucket.label} 容量占比`} />
-              <span>{formatBytes(bucket.total_bytes)}</span>
-            </div>
-          ))}
-          <p>其中 4K 影片 {number.format(data.quality_counts?.['4K'] ?? 0)} 部 · 已清理冗余文件 {number.format(data.totals.deleted_junk)} 个</p>
-        </>}
+        {error ? (
+          <Callout role="alert" tone="danger" actions={<Button onClick={reload}>重试</Button>}>
+            {error}
+          </Callout>
+        ) : null}
+        {!error && !data ? <Skeleton panel /> : null}
+        {data ? (
+          <>
+            <p>
+              已入库 {numberFmt.format(data.totals.total_ingested)} 部 ·{' '}
+              {totalBytes ? formatBytes(totalBytes) : '0 B'}
+            </p>
+            {buckets.map((bucket) => (
+              <div key={bucket.key}>
+                <span>
+                  {bucket.label} · {numberFmt.format(bucket.count)} 部
+                </span>
+                <ProgressBar
+                  value={totalBytes ? (100 * bucket.total_bytes) / totalBytes : 0}
+                  ariaLabel={`${bucket.label} 容量占比`}
+                />
+                <span>{formatBytes(bucket.total_bytes)}</span>
+              </div>
+            ))}
+            <p>
+              其中 4K 影片 {numberFmt.format(data.quality_counts?.['4K'] ?? 0)} 部 · 已清理冗余文件{' '}
+              {numberFmt.format(data.totals.deleted_junk)} 个
+            </p>
+          </>
+        ) : null}
       </div>
     </Modal>
   );
 }
 
-function Services({ panel, onNavigate }: { panel: PanelResponse; onNavigate: OverviewPageProps['onNavigate'] }) {
-  const { diagnostics, runCheck, loading, error } = useDiagnostics();
-  const [backfill, setBackfill] = useState<BackfillSummary | null>(null);
-  const [jobs, setJobs] = useState<ScrapeJob[]>([]);
+function ShortcutsModal({
+  onClose,
+  onNavigate,
+  onNewOffline,
+}: {
+  onClose: () => void;
+  onNavigate: OverviewPageProps['onNavigate'];
+  onNewOffline: OverviewPageProps['onNewOffline'];
+}) {
+  const [chosen, setChosen] = useState<number[]>(loadShortcuts);
+  const [draft, setDraft] = useState<number[] | null>(null);
+  const toast = useToast();
 
-  useEffect(() => {
-    let active = true;
-    void api.getBackfillSummary().then((sum) => {
-      if (active) setBackfill(sum);
-    }).catch(() => {});
-    void api.listScrapeJobs({ limit: 50 }).then((res) => {
-      if (active) setJobs(Array.isArray(res.items) ? res.items : []);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [panel]);
+  const save = () => {
+    if (!draft || draft.length !== 6) return;
+    try {
+      localStorage.setItem(shortcutKey, JSON.stringify(draft));
+    } catch {
+      toast.warning('浏览器存储不可用，快捷操作仅本次生效');
+    }
+    setChosen(draft);
+    setDraft(null);
+  };
 
-  const state = (ok?: boolean) => ok === undefined ? '未检查' : ok ? '正常' : '连接失败';
-  const storageLabel =
-    panel.backend === '115'
-      ? '115 网盘'
-      : panel.backend === 'local'
-        ? '本地目录'
-        : 'CloudDrive2';
-  const scraperStatus = !panel.scraper_enabled
-    ? '未启用'
-    : diagnostics
-      ? diagnostics.scraper.ok
-        ? `正常（${diagnostics.scraper.providers_count} 源）`
-        : '连接失败'
-      : panel.providers_count > 0
-        ? `已就绪（${panel.providers_count} 源）`
-        : '未检查';
-  const scraperTone = !panel.scraper_enabled
-    ? ''
-    : diagnostics
-      ? (diagnostics.scraper.ok ? 'is-good' : 'is-bad')
-      : '';
-
-  const failedJobs = jobs.filter((j) => j.status === 'failed' || j.status === 'partial_assets').length;
-  const activeJobs = jobs.filter((j) => j.status === 'pending' || j.status === 'running').length;
-  const backfillStatus = backfill
-    ? `缺核心 ${backfill.items_missing_core} · 任务 ${jobs.length}${failedJobs > 0 ? `（${failedJobs} 异常）` : activeJobs > 0 ? `（${activeJobs} 运行中）` : ''}`
-    : '—';
-  const backfillTone = failedJobs > 0 ? 'is-bad' : backfill && backfill.items_missing_core === 0 && jobs.length > 0 ? 'is-good' : '';
-
-  const rows: [LucideIcon, string, string, string, NavPage, string | undefined][] = [
-    [
-      Cloud,
-      storageLabel,
-      panel.storage_configured ? state(diagnostics?.storage.ok) : '未设置',
-      panel.storage_configured
-        ? diagnostics?.storage.ok === true
-          ? 'is-good'
-          : diagnostics?.storage.ok === false
-            ? 'is-bad'
-            : ''
-        : '',
-      'settings',
-      'storage',
-    ],
-    [Clapperboard, '内置多源刮削', scraperStatus, scraperTone, 'scraper', 'sources'],
-    [
-      Activity,
-      'Emby',
-      panel.emby_enabled ? state(diagnostics?.emby?.ok) : '未启用',
-      panel.emby_enabled
-        ? diagnostics?.emby?.ok === true
-          ? 'is-good'
-          : diagnostics?.emby?.ok === false
-            ? 'is-bad'
-            : ''
-        : '',
-      'settings',
-      'notify',
-    ],
-    [FileCheck2, '补齐与刮削任务', backfillStatus, backfillTone, 'maintenance', 'backfill'],
-  ];
+  if (draft) {
+    return (
+      <Modal
+        title={`编辑快捷入口（${draft.length}/6）`}
+        onClose={() => setDraft(null)}
+        footer={
+          <>
+            <Button onClick={() => setDraft(null)}>返回</Button>
+            <Button variant="primary" onClick={save} disabled={draft.length !== 6}>
+              保存配置
+            </Button>
+          </>
+        }
+      >
+        <div className="tool-choices">
+          {shortcuts.map(({ name, icon: Icon }, id) => {
+            const picked = draft.includes(id);
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-pressed={picked}
+                disabled={!picked && draft.length >= 6}
+                onClick={() =>
+                  setDraft(
+                    picked ? draft.filter((v) => v !== id) : [...draft, id],
+                  )
+                }
+              >
+                <Icon size={15} />
+                {name}
+                {picked ? <span>{draft.indexOf(id) + 1}</span> : null}
+              </button>
+            );
+          })}
+        </div>
+      </Modal>
+    );
+  }
 
   return (
-    <section className="desk-panel desk-services" data-testid="overview-connectivity-matrix">
-      <header><h2>服务连接与任务</h2>
-        <button className="desk-link" disabled={loading} data-testid="overview-diagnose-btn" onClick={() => void runCheck(false)}>
-          <HeartPulse />{loading ? '检查中…' : '检查连接'}
-        </button>
-      </header>
-      {error && <p role="alert">{error}</p>}
-      {rows.map(([Icon, name, value, tone, page, tab]) => (
-        <button className="service-row" key={name} onClick={() => onNavigate(page, tab)}>
-          <Icon /><span className="service-name">{name}</span>
-          <span className={`service-state${tone ? ` ${tone}` : ''}`} title={value}>
-            <i /><span className="trunc">{value}</span>
-          </span><ChevronRight />
-        </button>
-      ))}
-      <div className="u-flex u-between u-items-center u-gap-2 u-mt-2">
-        {diagnostics ? (
-          <button className="desk-link" onClick={() => onNavigate('ops', 'health')}>
-            上次检查 {formatShortTime(diagnostics.checked_at)}<ArrowRight />
-          </button>
-        ) : (
-          <button className="desk-link" onClick={() => onNavigate('ops', 'health')}>
-            系统体检<ArrowRight />
-          </button>
-        )}
-        <a
-          className="desk-link"
-          href={api.exportDiagnosticsUrl()}
-          download="kurakeep-diagnostics.json"
-        >
-          导出诊断
-        </a>
+    <Modal
+      title="快捷入口"
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={() => setDraft(chosen)}>
+            <Pencil size={14} />
+            自定义 6 项
+          </Button>
+          <Button variant="primary" onClick={onClose}>
+            完成
+          </Button>
+        </>
+      }
+    >
+      <div className="tool-grid">
+        {chosen.map((id) => {
+          const entry = shortcuts[id];
+          if (!entry) return null;
+          const { name, icon: Icon, page, tab } = entry;
+          return (
+            <button
+              key={id}
+              type="button"
+              data-testid={
+                page === 'organize' && tab === 'inbox'
+                  ? 'overview-goto-manual-inbox'
+                  : undefined
+              }
+              onClick={() => {
+                onClose();
+                if (page === 'new') onNewOffline();
+                else onNavigate(page, tab);
+              }}
+            >
+              <span className={`tool-icon tint-${id % 6}`}>
+                <Icon />
+              </span>
+              {name}
+            </button>
+          );
+        })}
       </div>
-    </section>
+    </Modal>
   );
 }
 
-function Queue({ panel, offlineTasks, onOpenReview, onNavigate }: Pick<OverviewPageProps, 'panel' | 'offlineTasks' | 'onOpenReview' | 'onNavigate'>) {
-  const [items, setItems] = useState<ReviewItem[]>([]);
+function ReviewMiniCover({ item }: { item: ReviewItem }) {
+  const norm = useMemo(() => normalizeReviewItem(item), [item]);
+  const coverUrl = useMemo(() => {
+    const movie = norm.movie;
+    if (!movie) return null;
+    return resolveScrapeImageUrl({
+      provider: movie.provider,
+      movieId: movie.id,
+      imageUrl: movie.poster_url || movie.thumb_url || movie.cover_url,
+      kind: 'primary',
+    });
+  }, [norm.movie]);
+
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    setItems([]);
     setFailed(false);
-    if (!panel?.counts.pending) return;
-    let active = true;
-    void api.listReview('pending', 3).then(res => {
-      if (active) setItems(res.items ?? []);
-    }).catch(() => { if (active) setFailed(true); });
-    return () => { active = false; };
-  }, [panel]);
-  if (!panel) return null;
-  const { pending, duplicates, deadlinks, emby, learn } = panel.counts;
-  const alerts: [string, number, NavPage, string][] = [
-    ['重复文件', duplicates, 'maintenance', 'cleanup'], ['失效文件', deadlinks, 'maintenance', 'cleanup:deadlinks'],
-    ['Emby 待同步', panel.emby_enabled ? emby : 0, 'maintenance', 'emby'], ['学习建议', learn, 'rules', 'learning'],
-  ];
-  const tasks = offlineTasks?.filter(isOfflineTaskActive).slice(0, 3) ?? [];
-  if (!pending && !tasks.length && !alerts.some(([, count]) => count > 0)) return null;
+  }, [coverUrl]);
+
+  const pal = paletteForKey(norm.effectiveNumber || item.id || item.source_name);
+  const bg = `radial-gradient(circle at 25% 20%, ${pal.a}, transparent 60%), linear-gradient(155deg, ${pal.b}, #0f172a)`;
+
   return (
-    <section className="desk-panel desk-queue">
-      <header><h2>任务与提醒</h2>
-        <div className="queue-links">
-          {alerts.map(([name, count, page, tab]) => count > 0 && (
-            <button key={name} onClick={() => onNavigate(page, tab)}>{name} {number.format(count)}<ChevronRight /></button>
-          ))}
-        </div>
-      </header>
-      <div className="queue-body">
-        {!!pending && <div data-testid="overview-review-panel">
-          <button className="desk-link" onClick={() => onNavigate('review')}>待确认 {number.format(pending)}<ArrowRight /></button>
-          {failed && <p>读取失败</p>}
-          {items.map(item => <button key={item.id} className="queue-row" onClick={() => onOpenReview(item.id)}>
-            <FileCheck2 /><span className="trunc">{item.source_name}</span><small className="trunc">{item.reason}</small><ChevronRight />
-          </button>)}
-        </div>}
-        {!!tasks.length && <div data-testid="overview-offline-panel">
-          <button className="desk-link" onClick={() => onNavigate('offline')}>离线任务<ArrowRight /></button>
-          {tasks.map(task => <button key={task.info_hash || task.url} className="queue-row" onClick={() => onNavigate('offline')}>
-            <Download /><span className="trunc">{task.name || task.info_hash || '离线任务'}</span>
-            <ProgressBar value={taskProgressPct(task)} ariaLabel="下载进度" />{taskProgressPct(task)}%
-          </button>)}
-        </div>}
+    <OpticVeil mini className="rev-mini-box">
+      <div className="rev-mini-fill" style={{ background: bg }}>
+        {coverUrl && !failed ? (
+          <img
+            src={coverUrl}
+            alt={norm.movie?.title || item.source_name}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="prism-mini-img"
+            onError={() => setFailed(true)}
+          />
+        ) : (
+          <Clapperboard size={16} className="rev-mini-fallback" aria-hidden="true" />
+        )}
       </div>
-    </section>
+    </OpticVeil>
   );
 }
 
 export function OverviewPage(props: OverviewPageProps) {
-  const { panel, error, onRefresh, onNavigate, offlineTasks, onOpenLibrary } = props;
+  const {
+    status,
+    panel,
+    error,
+    offlineTasks,
+    onRefresh,
+    onNewOffline,
+    onNavigate,
+    onPreview,
+    onConfirmRun,
+    onCancelRun,
+    onOpenLibrary,
+    onOpenReview,
+    onOpenSetupWizard,
+  } = props;
+
+  const toast = useToast();
+  const { diagnostics, runCheck, loading: diagLoading, error: diagError } = useDiagnostics();
+
   const [refreshing, setRefreshing] = useState(false);
+  const [engineBusy, setEngineBusy] = useState(false);
   const [ledgerOpen, setLedgerOpen] = useState(false);
-  const refresh = async () => {
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+
+  const [lens2Tab, setLens2Tab] = useState<'offline' | 'wave'>('offline');
+  const [lens3Tab, setLens3Tab] = useState<'review' | 'maint'>('review');
+
+  const [heroItems, setHeroItems] = useState<HistoryItem[]>([]);
+  const [reviewItems, setReviewItems] = useState<ReviewItem[]>([]);
+  const [reviewFailed, setReviewFailed] = useState(false);
+  const [clearingReviewId, setClearingReviewId] = useState<number | null>(null);
+  const [approvingId, setApprovingId] = useState<number | null>(null);
+  const [backfill, setBackfill] = useState<BackfillSummary | null>(null);
+
+  // 拉取最新 7 条真实入库影片供 3D 光学剧场使用（若无则返回 panel.recent）
+  useEffect(() => {
+    if (!panel) return;
+    let active = true;
+    const controller = new AbortController();
+    void api
+      .queryHistory({ page: 1, page_size: 7, only_live: true }, controller.signal)
+      .then((res) => {
+        if (!active) return;
+        const list = Array.isArray(res.items) ? res.items : [];
+        if (list.length > 0) {
+          setHeroItems(list.slice(0, 7));
+        } else {
+          setHeroItems((panel.recent ?? []).slice(0, 7));
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setHeroItems((panel.recent ?? []).slice(0, 7));
+        }
+      });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [panel]);
+
+  // 拉取待审队列（最多 4 条，驱动物理层叠玻璃卡片）
+  useEffect(() => {
+    if (!panel) return;
+    let active = true;
+    setReviewFailed(false);
+    if (!panel.counts.pending) {
+      setReviewItems([]);
+      return;
+    }
+    void api
+      .listReview('pending', 4)
+      .then((res) => {
+        if (active) setReviewItems(Array.isArray(res.items) ? res.items : []);
+      })
+      .catch(() => {
+        if (active) setReviewFailed(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [panel]);
+
+  // 拉取缺失资产摘要（驱动维护快办计数）
+  useEffect(() => {
+    if (!panel) return;
+    let active = true;
+    void api
+      .getBackfillSummary()
+      .then((sum) => {
+        if (active) setBackfill(sum);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [panel]);
+
+  const handleRefresh = useCallback(async () => {
+    if (refreshing) return;
     setRefreshing(true);
-    try { await onRefresh(); } finally { setRefreshing(false); }
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refreshing, onRefresh]);
+
+  const runEngineAction = async (fn: () => Promise<void>) => {
+    if (engineBusy) return;
+    setEngineBusy(true);
+    try {
+      await fn();
+    } finally {
+      setEngineBusy(false);
+    }
   };
-  const refreshButton = <button className="desk-link" aria-label="刷新工作台" title="刷新工作台" disabled={refreshing} onClick={() => void refresh()}>
-    <RefreshCw className={refreshing ? 'kk-spin' : ''} />
-  </button>;
-  const active = offlineTasks?.filter(isOfflineTaskActive).length;
+
+  const handleQuickApprove = async (
+    item: ReviewItem,
+    e: ReactMouseEvent<HTMLButtonElement>,
+  ) => {
+    if (approvingId !== null) return;
+    if (!item.plan_id || item.plan_id <= 0) {
+      onOpenReview(item.id);
+      return;
+    }
+    const clickX = e.clientX;
+    const clickY = e.clientY;
+    setApprovingId(item.id);
+    try {
+      await api.approveReview(item.id, false, item.plan_id);
+      spawnSparkles(clickX, clickY);
+      setClearingReviewId(item.id);
+      toast.success('已批准入库');
+      window.setTimeout(() => {
+        setClearingReviewId(null);
+        setReviewItems((prev) => prev.filter((r) => r.id !== item.id));
+        void onRefresh();
+      }, 280);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '批准入库失败，请前往审片室处理');
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const effectiveHeroItems = heroItems.length > 0 ? heroItems : (panel?.recent ?? []).slice(0, 7);
   const totalIngested = panel?.totals.total_ingested ?? 0;
   const totalVideos = panel ? (panel.total_videos ?? totalIngested) : 0;
-  const librarySubtitle =
-    totalVideos > totalIngested && totalIngested > 0
-      ? `${number.format(totalIngested)} 个合集/作品`
-      : undefined;
+  const rollingTotal = useRollingNumber(totalVideos);
+  const count4k = panel?.count_4k ?? 0;
+  const pct4k = totalVideos > 0 ? Math.round((count4k / totalVideos) * 100) : 0;
+
+  const activeOffline = useMemo(
+    () => (offlineTasks ?? []).filter(isOfflineTaskActive),
+    [offlineTasks],
+  );
+  const activeOfflineBytes = useMemo(
+    () => activeOffline.reduce((acc, t) => acc + (t.size > 0 ? t.size : 0), 0),
+    [activeOffline],
+  );
+
+  const pendingCount = panel?.counts.pending ?? 0;
+  const topReview = reviewItems[0];
+  const nextReview = reviewItems[1];
+  const topReviewNorm = useMemo(
+    () => (topReview ? normalizeReviewItem(topReview) : null),
+    [topReview],
+  );
+  const nextReviewNorm = useMemo(
+    () => (nextReview ? normalizeReviewItem(nextReview) : null),
+    [nextReview],
+  );
+
+  const missingCore = backfill?.items_missing_core ?? 0;
+  const missingSub = backfill?.missing_by_kind?.['subtitle'] ?? 0;
+  const missingPoster = backfill?.missing_by_kind?.['poster'] ?? 0;
+  const missingNfo = backfill?.missing_by_kind?.['nfo'] ?? 0;
+  const dupCount = panel?.counts.duplicates ?? 0;
+  const deadlinkCount = panel?.counts.deadlinks ?? 0;
+  const maintTotal = missingCore + dupCount + deadlinkCount;
+
+  const storageName =
+    panel?.backend === '115'
+      ? '115'
+      : panel?.backend === 'local'
+        ? '本地'
+        : 'CD2';
+
+  const storageDotClass = !panel?.storage_configured
+    ? 'is-idle'
+    : diagnostics?.storage.ok === true
+      ? 'is-ok'
+      : diagnostics?.storage.ok === false
+        ? 'is-bad'
+        : 'is-idle';
+
+  const embyDotClass = !panel?.emby_enabled
+    ? 'is-idle'
+    : diagnostics?.emby?.ok === true
+      ? 'is-ok'
+      : diagnostics?.emby?.ok === false
+        ? 'is-bad'
+        : 'is-idle';
+
+  const strmDotClass =
+    diagnostics?.strm?.enabled === false
+      ? 'is-idle'
+      : diagnostics?.strm?.ok === true
+        ? 'is-ok'
+        : diagnostics?.strm?.ok === false
+          ? 'is-bad'
+          : 'is-idle';
+
+  const runPct =
+    status?.running && status.total > 0
+      ? Math.min(100, Math.round((100 * status.processed) / status.total))
+      : 0;
+
   return (
-    <div className="desk">
-      <EngineBanner
-        {...props}
-        onRefreshWorkbench={() => void refresh()}
-        refreshingWorkbench={refreshing}
-      />
-      {error && <Callout tone="danger" role="alert" actions={refreshButton}>
-        {panel ? '刷新失败，显示上次数据。' : '概览暂时不可用。'}{error}
-      </Callout>}
-      {!panel && !error && <div role="status" aria-label="正在读取概览"><Skeleton panel /></div>}
-      {panel && <>
-        <div className="desk-metrics" data-testid="overview-kpi-grid">
-          <Metric icon={Library} id="library" title="已入库" value={number.format(totalVideos)}
-            subtitle={librarySubtitle}
-            onClick={() => onNavigate('library')} />
-          <Metric icon={HardDrive} id="storage" title="媒体容量" value={totalIngested ? formatBytes(panel.total_bytes) : '0 B'}
-            onClick={() => setLedgerOpen(true)} />
-          <Metric icon={ListChecks} id="pending" title="待确认" value={number.format(panel.counts.pending)}
-            onClick={() => onNavigate('review')} />
-          <Metric icon={Download} id="offline" title="下载中" value={active === undefined ? '—' : number.format(active)}
-            onClick={() => onNavigate('offline')} />
+    <div className="prism-overview prism-view-glide">
+      {status?.last_error ? (
+        <Callout
+          role="alert"
+          tone="danger"
+          actions={
+            <Button size="sm" onClick={() => onNavigate('ops', 'logs')}>
+              查看日志
+            </Button>
+          }
+        >
+          {status.last_error}
+        </Callout>
+      ) : null}
+
+      {error ? (
+        <Callout
+          tone="danger"
+          role="alert"
+          actions={
+            <Button
+              size="sm"
+              disabled={refreshing}
+              onClick={() => void handleRefresh()}
+            >
+              <RefreshCw size={14} className={refreshing ? 'kk-spin' : ''} />
+              重试
+            </Button>
+          }
+        >
+          {panel ? '刷新失败，显示上次数据。' : '概览暂时不可用。'}
+          {error}
+        </Callout>
+      ) : null}
+
+      {!panel && !error ? (
+        <div role="status" aria-label="正在读取概览">
+          <Skeleton panel />
         </div>
-        <div className="desk-grid">
-          <IngestTrend days={panel.daily_14d} />
-          <Shortcuts onNavigate={onNavigate} onNewOffline={props.onNewOffline} />
-        </div>
-        <Queue {...props} />
-        <div className="desk-grid">
-          <section className="desk-panel desk-recent">
-            <header><div className="recent-heading"><h2>最近入库</h2></div><button className="desk-link" onClick={() => onNavigate('library')}>媒体库<ArrowRight /></button></header>
-            {panel.recent?.length ? (
-              <div className="recent-strip" data-testid="overview-poster-wall">
-                {panel.recent.map(item => (
-                  <button key={item.id} data-testid="overview-poster-card" title={item.jav_title || item.original_name}
-                    onClick={() => onOpenLibrary({ focusId: item.id })}>
-                    <Suspense fallback={<Skeleton panel />}><MediaCover variant="poster" item={item} /></Suspense>
-                    <span className="trunc">{item.jav_title || item.original_name}</span>
+      ) : null}
+
+      {panel ? (
+        <>
+          {/* UPPER HERO: 7-Card 3D Curved Cinema Coverflow + Floating Capsule Hero Ribbon */}
+          <PrismCoverflow
+            items={effectiveHeroItems}
+            status={status}
+            panel={panel}
+            refreshing={refreshing}
+            onRefresh={() => void handleRefresh()}
+            onConfirmRun={onConfirmRun}
+            onCancelRun={onCancelRun}
+            onNavigate={onNavigate}
+            onNewOffline={onNewOffline}
+            onOpenLibrary={onOpenLibrary}
+            onOpenSetupWizard={onOpenSetupWizard}
+          />
+
+          {/* LOWER STAGE: Three Baseline-Aligned Crystal Lenses (No Scraper Sources widget) */}
+          <section className="lens-trio" data-testid="overview-kpi-grid" aria-label="核心工作台透镜">
+            {/* LENS 1: 液态资产与引擎 */}
+            <article
+              className="crystal-lens overview-lens"
+              onPointerMove={handleLensPointerMove}
+            >
+              <div className="lens-body">
+                <div className="lens-head">
+                  <span className="lens-title">
+                    <Sparkles size={15} />
+                    液态资产与引擎
+                  </span>
+                  <span
+                    className={`prism-badge ${
+                      status?.running
+                        ? 'b-prism'
+                        : status?.configured
+                          ? 'b-ok'
+                          : 'b-warn'
+                    }`}
+                  >
+                    {status?.running
+                      ? `运行中 ${status.processed}/${status.total || '—'}`
+                      : status?.configured
+                        ? '引擎就绪'
+                        : '待配置'}
+                  </span>
+                </div>
+
+                <div className="liquid-row">
+                  <LiquidStorageOrb
+                    totalBytes={panel.total_bytes}
+                    onClick={() => setLedgerOpen(true)}
+                  />
+                  <div className="lens-odo-col">
+                    <div className="lens-caption">馆藏总计（实时联动）</div>
+                    <button
+                      type="button"
+                      className="big-odo tnum"
+                      data-testid="kpi-library"
+                      onClick={() => onNavigate('library')}
+                      title="进入全息媒体库"
+                    >
+                      {numberFmt.format(rollingTotal)}
+                    </button>
+                    {totalVideos > totalIngested && totalIngested > 0 ? (
+                      <div className="lens-sub-note trunc">
+                        {numberFmt.format(totalIngested)} 个合集/作品
+                      </div>
+                    ) : null}
+                    <div className="lens-chip-row">
+                      <span className="prism-badge b-accent tnum">
+                        4K {pct4k}% ({numberFmt.format(count4k)})
+                      </span>
+                      <button
+                        type="button"
+                        className="prism-badge lens-chip-btn"
+                        data-testid="kpi-storage"
+                        onClick={() => setLedgerOpen(true)}
+                      >
+                        容量台账 ›
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="health-pills" data-testid="overview-connectivity-matrix">
+                  <button
+                    type="button"
+                    className="prism-badge health-pill"
+                    onClick={() => void runCheck(false)}
+                    title={diagnostics?.storage.message || `点击检测 ${storageName} 连通性`}
+                  >
+                    <span className={`hp-dot ${storageDotClass}`} />
+                    {storageName}
+                    {diagnostics?.storage.latency_ms
+                      ? ` ${diagnostics.storage.latency_ms}ms`
+                      : ''}
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    className="prism-badge health-pill"
+                    onClick={() =>
+                      panel.emby_enabled
+                        ? void runCheck(false)
+                        : onNavigate('settings', 'notify')
+                    }
+                    title={
+                      panel.emby_enabled
+                        ? diagnostics?.emby?.message || '点击检测 Emby 连通性'
+                        : 'Emby 未启用，点击前往配置'
+                    }
+                  >
+                    <span className={`hp-dot ${embyDotClass}`} />
+                    Emby
+                    {!panel.emby_enabled ? ' 未启' : ''}
+                  </button>
+                  <button
+                    type="button"
+                    className="prism-badge health-pill"
+                    onClick={() => onNavigate('strm')}
+                    title={diagnostics?.strm?.message || '前往 STRM 同步中心'}
+                  >
+                    <span className={`hp-dot ${strmDotClass}`} />
+                    STRM
+                  </button>
+                  <button
+                    type="button"
+                    className="prism-badge health-pill health-check-btn"
+                    data-testid="overview-diagnose-btn"
+                    disabled={diagLoading}
+                    onClick={() => void runCheck(false)}
+                    title="检测 115/CD2、Emby 与 STRM 健康状态"
+                    aria-label="检查服务连接"
+                  >
+                    <HeartPulse size={12} className={diagLoading ? 'kk-spin' : ''} />
+                    {diagLoading ? '检测中' : '体检'}
+                  </button>
+                </div>
+
+                {diagError ? (
+                  <p className="lens-inline-error" role="alert">
+                    {diagError}
+                  </p>
+                ) : null}
+
+                {status?.running ? (
+                  <div className="lens-run-progress" role="status">
+                    <div className="lens-run-progress-head">
+                      <strong className="trunc">{phaseLabel(status.phase)}</strong>
+                      <span className="mono tnum">{runPct}%</span>
+                    </div>
+                    <div className="prism-prog-bar">
+                      <i style={{ width: `${runPct}%` }} />
+                    </div>
+                  </div>
+                ) : null}
               </div>
-            ) : <div className="recent-empty">
-              <Clapperboard />
-              <strong>还没有入库记录</strong>
-              <button className="desk-link" onClick={() => onNavigate('organize', 'inbox')}><Plus />手动整理</button>
-            </div>}
+
+              <div className="lens-dual-actions">
+                {status?.running ? (
+                  <>
+                    <button
+                      type="button"
+                      className="p-btn is-sm"
+                      onClick={() => onNavigate('organize', 'run')}
+                    >
+                      流水线监控
+                    </button>
+                    <button
+                      type="button"
+                      className="p-btn is-sm is-danger"
+                      disabled={engineBusy}
+                      onClick={() => void runEngineAction(onCancelRun)}
+                    >
+                      <Square size={13} />
+                      停止
+                    </button>
+                  </>
+                ) : status?.configured ? (
+                  <>
+                    <button
+                      type="button"
+                      className="p-btn is-sm is-prism"
+                      disabled={engineBusy}
+                      onClick={onConfirmRun}
+                    >
+                      <Zap size={14} />
+                      点火整理
+                    </button>
+                    <button
+                      type="button"
+                      className="p-btn is-sm"
+                      data-testid="overview-dry-run"
+                      disabled={engineBusy}
+                      onClick={() => void runEngineAction(onPreview)}
+                    >
+                      <ScanEye size={14} />
+                      干跑预览
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {panel.storage_configured ? (
+                      <button
+                        type="button"
+                        className="p-btn is-sm is-prism"
+                        onClick={() => onNavigate('organize', 'routes')}
+                      >
+                        <FolderOpen size={14} />
+                        设置目录
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="p-btn is-sm is-prism"
+                        onClick={() => onNavigate('settings', 'storage')}
+                      >
+                        <Cloud size={14} />
+                        连接云盘
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="p-btn is-sm"
+                      onClick={() => onNavigate('organize', 'inbox')}
+                    >
+                      <Inbox size={14} />
+                      手动整理
+                    </button>
+                  </>
+                )}
+              </div>
+            </article>
+
+            {/* LENS 2: 离线实时流与光波 */}
+            <article
+              className="crystal-lens overview-lens"
+              data-testid="overview-offline-panel"
+              onPointerMove={handleLensPointerMove}
+            >
+              <div className="lens-body">
+                <div className="lens-head">
+                  <span className="lens-title">
+                    <Download size={15} />
+                    离线实时流与光波
+                  </span>
+                  <div className="lens-seg-mini" role="tablist" aria-label="离线与光波切换">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={lens2Tab === 'offline'}
+                      className={lens2Tab === 'offline' ? 'is-active' : ''}
+                      onClick={() => setLens2Tab('offline')}
+                    >
+                      离线 {activeOffline.length}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={lens2Tab === 'wave'}
+                      className={lens2Tab === 'wave' ? 'is-active' : ''}
+                      onClick={() => setLens2Tab('wave')}
+                    >
+                      光波
+                    </button>
+                  </div>
+                </div>
+
+                {lens2Tab === 'offline' ? (
+                  <>
+                    <div className="offline-summary-bar">
+                      <button
+                        type="button"
+                        className="offline-spark-stat"
+                        data-testid="kpi-offline"
+                        onClick={() => onNavigate('offline')}
+                      >
+                        <svg
+                          className="speed-spark"
+                          viewBox="0 0 46 18"
+                          aria-hidden="true"
+                        >
+                          <path
+                            d="M1 14 Q9 12 15 9 T29 8 T40 3 L45 5"
+                            fill="none"
+                            stroke="var(--dyn-b)"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                        <strong className="mono tnum">
+                          {offlineTasks === undefined || offlineTasks === null
+                            ? '读取中…'
+                            : activeOffline.length > 0
+                              ? `${activeOffline.length} 项进行中${activeOfflineBytes > 0 ? ` · ${formatBytes(activeOfflineBytes)}` : ''}`
+                              : '离线通道空闲'}
+                        </strong>
+                      </button>
+                      <button
+                        type="button"
+                        className="prism-badge b-accent lens-chip-btn"
+                        onClick={onNewOffline}
+                      >
+                        <Plus size={12} />
+                        新建离线
+                      </button>
+                    </div>
+
+                    {activeOffline.length > 0 ? (
+                      <div className="offline-mini-list">
+                        {activeOffline.slice(0, 3).map((task) => {
+                          const pct = taskProgressPct(task);
+                          return (
+                            <button
+                              key={task.info_hash || task.url || task.name}
+                              type="button"
+                              className="off-mini-row"
+                              onClick={() => onNavigate('offline')}
+                            >
+                              <div className="off-mini-head">
+                                <span className="mono trunc">
+                                  {task.name || task.info_hash || '离线任务'}
+                                </span>
+                                <span className="mono tnum off-mini-pct">
+                                  {pct}%
+                                  {task.size > 0 ? ` · ${formatBytes(task.size)}` : ''}
+                                </span>
+                              </div>
+                              <div className="prism-prog-bar is-thin">
+                                <i style={{ width: `${pct}%` }} />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="lens-empty-state">
+                        <span>暂无活跃离线任务</span>
+                        <button
+                          type="button"
+                          className="p-btn is-sm"
+                          onClick={onNewOffline}
+                        >
+                          <Plus size={14} />
+                          提交磁力 / 种子
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <IngestTrend days={panel.daily_14d} compact />
+                )}
+              </div>
+
+              {lens2Tab === 'offline' ? (
+                <div className="lens-foot">
+                  <span className="trunc">
+                    {offlineTasks?.length
+                      ? `队列记录共 ${numberFmt.format(offlineTasks.length)} 项`
+                      : '支持 Magnet / ED2K / Torrent'}
+                  </span>
+                  <button
+                    type="button"
+                    className="prism-badge lens-chip-btn"
+                    onClick={() => onNavigate('offline')}
+                  >
+                    队列管理 ›
+                  </button>
+                </div>
+              ) : null}
+            </article>
+
+            {/* LENS 3: 决策与维护快办 */}
+            <article
+              className="crystal-lens overview-lens"
+              data-testid="overview-review-panel"
+              onPointerMove={handleLensPointerMove}
+            >
+              <div className="lens-body">
+                <div className="lens-head">
+                  <span className="lens-title">
+                    <Activity size={15} />
+                    决策与维护快办
+                  </span>
+                  <div className="lens-seg-mini" role="tablist" aria-label="待审与维护切换">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={lens3Tab === 'review'}
+                      className={lens3Tab === 'review' ? 'is-active' : ''}
+                      onClick={() => setLens3Tab('review')}
+                    >
+                      待审 {pendingCount}
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={lens3Tab === 'maint'}
+                      className={lens3Tab === 'maint' ? 'is-active' : ''}
+                      onClick={() => setLens3Tab('maint')}
+                    >
+                      维护 {maintTotal}
+                    </button>
+                  </div>
+                </div>
+
+                {lens3Tab === 'review' ? (
+                  topReview && topReviewNorm ? (
+                    <div className="stack-wrap">
+                      <div
+                        className={`decision-card${
+                          clearingReviewId === topReview.id ? ' is-cleared' : ''
+                        }`}
+                      >
+                        <div className="decision-top">
+                          <ReviewMiniCover item={topReview} />
+                          <div className="decision-meta">
+                            <div className="decision-badges">
+                              <span className="prism-badge b-warn mono">
+                                {topReviewNorm.effectiveNumber || '待识别'}
+                              </span>
+                              {topReviewNorm.effectiveType ? (
+                                <span className="prism-badge mono">
+                                  {topReviewNorm.effectiveType.toUpperCase()}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div
+                              className="decision-title trunc"
+                              title={
+                                topReviewNorm.movie?.title ||
+                                topReview.manual_title ||
+                                topReview.source_name
+                              }
+                            >
+                              {topReviewNorm.movie?.title ||
+                                topReview.manual_title ||
+                                topReview.source_name}
+                            </div>
+                            <div className="decision-reason trunc" title={topReview.reason}>
+                              {topReview.reason || '等待人工核验确认入库'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="decision-actions">
+                          <button
+                            type="button"
+                            className="p-btn is-sm is-ok"
+                            disabled={approvingId === topReview.id}
+                            onClick={(e) => void handleQuickApprove(topReview, e)}
+                          >
+                            <Check size={14} />
+                            {approvingId === topReview.id
+                              ? '入库中…'
+                              : topReview.plan_id > 0
+                                ? '批准入库'
+                                : '核验入库'}
+                          </button>
+                          <button
+                            type="button"
+                            className="p-btn is-sm"
+                            onClick={() => onOpenReview(topReview.id)}
+                          >
+                            审片室
+                          </button>
+                        </div>
+                      </div>
+                      {reviewItems.length > 1 || pendingCount > 1 ? (
+                        <div className="stack-slip-1" aria-hidden="true" />
+                      ) : null}
+                      {reviewItems.length > 2 || pendingCount > 2 ? (
+                        <div className="stack-slip-2" aria-hidden="true" />
+                      ) : null}
+                    </div>
+                  ) : reviewFailed ? (
+                    <div className="lens-empty-state">
+                      <span>待审队列读取失败</span>
+                      <button
+                        type="button"
+                        className="p-btn is-sm"
+                        onClick={() => onNavigate('review')}
+                      >
+                        前往审片室
+                      </button>
+                    </div>
+                  ) : pendingCount > 0 ? (
+                    <div className="lens-empty-state">
+                      <span>正在读取待审队列…</span>
+                    </div>
+                  ) : (
+                    <div className="lens-empty-state is-ok">
+                      <CheckCircle2 size={22} />
+                      <strong>全部待审已清空</strong>
+                      <button
+                        type="button"
+                        className="p-btn is-sm"
+                        onClick={() => setLens3Tab('maint')}
+                      >
+                        查看维护巡检 ›
+                      </button>
+                    </div>
+                  )
+                ) : (
+                  <>
+                    <div className="maint-grid">
+                      <button
+                        type="button"
+                        className="maint-tile"
+                        onClick={() => onNavigate('maintenance', 'backfill')}
+                      >
+                        <strong className="tnum">{numberFmt.format(missingCore)}</strong>
+                        <span>缺核心</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="maint-tile"
+                        onClick={() => onNavigate('maintenance', 'cleanup')}
+                      >
+                        <strong className="tnum">{numberFmt.format(dupCount)}</strong>
+                        <span>重复</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="maint-tile"
+                        onClick={() => onNavigate('maintenance', 'cleanup:deadlinks')}
+                      >
+                        <strong className={`tnum${deadlinkCount > 0 ? ' is-warn' : ''}`}>
+                          {numberFmt.format(deadlinkCount)}
+                        </strong>
+                        <span>死链</span>
+                      </button>
+                    </div>
+
+                    <div className="maint-quick-row">
+                      <button
+                        type="button"
+                        className="p-btn is-sm"
+                        onClick={() => onNavigate('subtitles')}
+                      >
+                        <Subtitles size={14} />
+                        字幕{missingSub > 0 ? ` (${numberFmt.format(missingSub)})` : '中心'}
+                      </button>
+                      <button
+                        type="button"
+                        className="p-btn is-sm is-prism"
+                        onClick={() => setShortcutsOpen(true)}
+                      >
+                        <Sparkles size={14} />
+                        快捷入口
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <div className="lens-foot">
+                {lens3Tab === 'review' ? (
+                  <>
+                    <span className="trunc">
+                      {nextReview && nextReviewNorm
+                        ? `下一项：${nextReviewNorm.effectiveNumber || nextReview.source_name}`
+                        : pendingCount > 1
+                          ? `还有 ${pendingCount - 1} 项待审`
+                          : '队列已清空'}
+                    </span>
+                    <button
+                      type="button"
+                      className="prism-badge lens-chip-btn mono"
+                      data-testid="kpi-pending"
+                      onClick={() => onNavigate('review')}
+                    >
+                      {numberFmt.format(pendingCount)} 待办 ›
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="trunc">
+                      缺海报 {numberFmt.format(missingPoster)} · 缺 NFO{' '}
+                      {numberFmt.format(missingNfo)}
+                      {panel.counts.learn > 0 ? ` · 学习 ${panel.counts.learn}` : ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="prism-badge b-accent lens-chip-btn"
+                      onClick={() => onNavigate('maintenance', 'backfill')}
+                    >
+                      维护中心 ›
+                    </button>
+                  </>
+                )}
+              </div>
+            </article>
           </section>
-          <Services panel={panel} onNavigate={onNavigate} />
-        </div>
-        {ledgerOpen && <CapacityDialog close={() => setLedgerOpen(false)} />}
-      </>}
+
+          {ledgerOpen ? <CapacityDialog close={() => setLedgerOpen(false)} /> : null}
+          {shortcutsOpen ? (
+            <ShortcutsModal
+              onClose={() => setShortcutsOpen(false)}
+              onNavigate={onNavigate}
+              onNewOffline={onNewOffline}
+            />
+          ) : null}
+        </>
+      ) : null}
     </div>
   );
 }

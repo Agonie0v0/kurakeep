@@ -2192,3 +2192,344 @@
     transform: none;
   }
 }
+
+/* ============================================================================
+   PRISM OS v2.5 · Holographic Vault, 3-Tier Optic Veil & Refractive Drawers
+   ============================================================================ */
+
+/* Panel-level Crystal Lens reset so flush toolbars/tables preserve clean geometry */
+.emby-library-panel.crystal-lens,
+.panel.crystal-lens {
+  padding: 0;
+  border-radius: 22px;
+  background: var(--prism-lens);
+  border-color: var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
+}
+
+.emby-library-panel.crystal-lens .emby-toolbar,
+.emby-library-panel.crystal-lens .library-filters,
+.emby-library-panel.crystal-lens .emby-subbar,
+.emby-library-panel.crystal-lens .emby-breadcrumbs,
+.emby-library-panel.crystal-lens .emby-alpha-bar {
+  background: transparent;
+  border-bottom-color: var(--prism-hairline);
+}
+
+.emby-library-panel.crystal-lens .emby-subbar:not(.is-home) {
+  background: var(--prism-lens-soft);
+}
+
+/* PRISM Toolbar Controls + 3-Tier Privacy Switcher */
+.prism-toolbar-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.prism-privacy-seg {
+  padding: 3px;
+  gap: 2px;
+}
+
+.prism-privacy-seg .prism-seg-btn {
+  padding: 4px 10px;
+  font-size: 0.75rem;
+}
+
+.library-modes.prism-seg-glass {
+  background: var(--prism-lens);
+  border: 1px solid var(--prism-hairline);
+  padding: 3px;
+  border-radius: 999px;
+}
+
+.library-modes.prism-seg-glass button {
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-size: 0.78125rem;
+}
+
+/* Full-bleed OpticVeil wrappers inside covers & circular avatars */
+.prism-cover-veil {
+  position: absolute !important;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.prism-avatar-veil {
+  position: absolute !important;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+}
+
+.prism-cover-veil img,
+.prism-avatar-veil img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* PRISM Holographic Poster & Backdrop Cards */
+.emby-poster-card.poster-card,
+.emby-backdrop-card.poster-card {
+  position: relative;
+  border-radius: 18px;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: var(--prism-lens);
+  border: 1px solid var(--prism-border);
+  box-shadow: var(--prism-shadow);
+  transform-style: preserve-3d;
+  transition:
+    transform 240ms var(--prism-ease, cubic-bezier(0.23, 1, 0.32, 1)),
+    box-shadow 260ms var(--prism-ease, cubic-bezier(0.23, 1, 0.32, 1)),
+    border-color 220ms ease;
+  will-change: transform;
+}
+
+.emby-poster-card.poster-card .emby-poster-frame,
+.emby-backdrop-card.poster-card .emby-backdrop-frame {
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
+  transform: none !important;
+}
+
+.emby-poster-card.poster-card .emby-poster-info,
+.emby-backdrop-card.poster-card .emby-poster-info {
+  padding: 0.625rem 0.75rem 0.75rem;
+  background: var(--prism-lens-strong);
+  border-top: 1px solid var(--prism-hairline);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .emby-poster-card.poster-card:hover,
+  .emby-backdrop-card.poster-card:hover {
+    border-color: color-mix(in srgb, var(--card-glow, var(--dyn-b)) 52%, var(--prism-border));
+    box-shadow:
+      0 22px 46px color-mix(in srgb, var(--card-glow, var(--dyn-b)) 30%, rgba(15, 23, 42, 0.22)),
+      0 0 0 1.5px color-mix(in srgb, var(--card-glow, var(--dyn-b)) 46%, transparent);
+  }
+}
+
+:root[data-theme="dark"] .emby-poster-card.poster-card,
+:root[data-theme="dark"] .emby-backdrop-card.poster-card {
+  border-color: var(--prism-hairline-hi);
+}
+
+.emby-poster-card.poster-card.is-selected,
+.emby-backdrop-card.poster-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px var(--accent-soft), var(--prism-shadow);
+}
+
+/* Specular Glare Overlay (strictly hover-fine pointer only) */
+.prism-card-glare {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    circle at var(--gx, 50%) var(--gy, 50%),
+    rgba(255, 255, 255, 0.42),
+    transparent 58%
+  );
+  transition: opacity 200ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .poster-card:hover .prism-card-glare {
+    opacity: 1;
+  }
+}
+
+/* Badges & Rating strictly at z-index: 7 razor-sharp ABOVE OpticVeil (z-index: 5) */
+.emby-corner-marks,
+.emby-corner-marks-left,
+.prism-card-badges {
+  z-index: 7 !important;
+}
+
+.emby-poster-overlay {
+  z-index: 6;
+}
+
+.emby-playback-bar,
+.emby-resume-progress {
+  z-index: 7;
+}
+
+.emby-poster-rating.prism-card-rating {
+  position: absolute;
+  left: auto;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  z-index: 7;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(10, 14, 24, 0.78);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  color: #fbbf24;
+  font-size: 0.75rem;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.prism-badge-dark {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.4375rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.3;
+  background: rgba(10, 14, 24, 0.78);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.prism-badge-prism {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.4375rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.3;
+  background: linear-gradient(125deg, var(--dyn-b), var(--dyn-c));
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--dyn-b) 35%, transparent);
+}
+
+/* Actor cards unveil circular avatar on card hover in hover privacy mode */
+.emby-actor-card {
+  background: var(--prism-lens);
+  border-color: var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
+  border-radius: 20px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :root[data-privacy-level="hover"] .emby-actor-card:hover .prism-media-box.can-hover-reveal .prism-veil,
+  :root[data-privacy-level="hover"] .media-actor-card:hover .prism-media-box.can-hover-reveal .prism-veil,
+  :root[data-privacy-level="hover"] .emby-cast-btn:hover .prism-media-box.can-hover-reveal .prism-veil {
+    opacity: 0;
+  }
+
+  :root[data-privacy-level="hover"] .emby-actor-card:hover .prism-media-box.can-hover-reveal img,
+  :root[data-privacy-level="hover"] .media-actor-card:hover .prism-media-box.can-hover-reveal img,
+  :root[data-privacy-level="hover"] .emby-cast-btn:hover .prism-media-box.can-hover-reveal img {
+    filter: none;
+    transform: scale(1.04);
+  }
+}
+
+/* Refractive Glass Drawers (HistoryDetailDrawer & MediaDetailDrawer) */
+.drawer.prism-glass-drawer {
+  background: var(--prism-lens-strong);
+  backdrop-filter: blur(36px) saturate(200%);
+  -webkit-backdrop-filter: blur(36px) saturate(200%);
+  border-left: 1px solid var(--prism-border);
+  box-shadow: -24px 0 64px rgba(10, 18, 42, 0.28);
+}
+
+:root[data-theme="dark"] .drawer.prism-glass-drawer {
+  border-left-color: var(--prism-hairline-hi);
+  box-shadow: -28px 0 76px rgba(0, 0, 0, 0.68);
+}
+
+.prism-drawer-halo {
+  position: absolute;
+  inset: -24% -12% auto;
+  height: 150%;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 68% 60% at 24% 28%, color-mix(in srgb, var(--drawer-halo-a, var(--dyn-a)) 40%, transparent), transparent 68%),
+    radial-gradient(ellipse 64% 58% at 78% 22%, color-mix(in srgb, var(--drawer-halo-b, var(--dyn-b)) 42%, transparent), transparent 66%),
+    radial-gradient(ellipse 52% 48% at 52% 76%, color-mix(in srgb, var(--drawer-halo-c, var(--dyn-c)) 32%, transparent), transparent 68%);
+  filter: blur(34px);
+  opacity: 0.72;
+}
+
+.drawer.prism-glass-drawer .emby-hero-backdrop-fade {
+  z-index: 6;
+  background: linear-gradient(
+    180deg,
+    rgba(8, 12, 24, 0.12) 0%,
+    transparent 34%,
+    color-mix(in srgb, var(--prism-lens-strong) 72%, transparent) 72%,
+    var(--prism-lens-strong) 98%
+  );
+}
+
+.drawer.prism-glass-drawer .emby-hero-header {
+  z-index: 7;
+}
+
+.drawer.prism-glass-drawer .emby-hero-poster {
+  border-color: var(--prism-border);
+  box-shadow: 0 18px 42px color-mix(in srgb, var(--drawer-halo-b, var(--dyn-b)) 28%, rgba(8, 12, 24, 0.34));
+}
+
+.drawer.prism-glass-drawer .emby-drawer-close {
+  z-index: 10;
+  background: var(--prism-lens-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border-color: var(--prism-border);
+}
+
+.drawer.prism-glass-drawer .emby-meta-section,
+.drawer.prism-glass-drawer .emby-spec-grid,
+.drawer.prism-glass-drawer .emby-collapse {
+  background: var(--prism-lens-soft);
+  border-color: var(--prism-hairline);
+  border-radius: 16px;
+}
+
+.drawer.prism-glass-drawer .emby-cast-btn {
+  background: var(--prism-lens);
+  border-color: var(--prism-hairline);
+}
+
+@media (max-width: 580px) {
+  .prism-toolbar-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .prism-privacy-seg {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .prism-privacy-seg .prism-seg-btn {
+    flex: 1 1 0;
+    justify-content: center;
+    padding: 4px 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emby-poster-card.poster-card,
+  .emby-backdrop-card.poster-card,
+  .prism-card-glare {
+    transition: none !important;
+    transform: none !important;
+  }
+}

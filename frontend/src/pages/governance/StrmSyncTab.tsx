@@ -259,7 +259,7 @@ export function StrmSyncTab({
   if (!statusData || !statusData.enabled) {
     return (
       <div className="stack" data-testid="gov-strm-page">
-        <Panel>
+        <Panel className="crystal-lens">
           <EmptyState
             icon={<Link2 size={20} />}
             title="原生 STRM 生成与 302 播放尚未启用"
@@ -333,7 +333,7 @@ export function StrmSyncTab({
         </Callout>
       ) : null}
 
-      <Panel flush>
+      <Panel className="crystal-lens" flush>
         <KpiStrip
           items={[
             {
@@ -391,7 +391,7 @@ export function StrmSyncTab({
         />
       </Panel>
 
-      <Panel title="执行 STRM 同步">
+      <Panel title="执行 STRM 同步" className="crystal-lens">
         <Stack gap="3">
           <InlineTaskProgress
             task={mergedBgTask}
@@ -414,6 +414,7 @@ export function StrmSyncTab({
                 >
                   <Segmented<'index' | 'storage'>
                     ariaLabel="STRM 同步数据源"
+                    className="prism-seg-glass"
                     value={source}
                     options={SYNC_SOURCE_OPTIONS}
                     onChange={setSource}
@@ -546,11 +547,13 @@ export function StrmSyncTab({
                   </span>
                 ) : null}
                 {liveProgress && liveProgress.total > 0 ? (
-                  <ProgressBar
-                    value={progressPct}
-                    minVisible
-                    ariaLabel="STRM 同步进度"
-                  />
+                  <div className="prism-progress">
+                    <ProgressBar
+                      value={progressPct}
+                      minVisible
+                      ariaLabel="STRM 同步进度"
+                    />
+                  </div>
                 ) : null}
               </Stack>
             </Callout>
@@ -597,6 +600,7 @@ export function StrmSyncTab({
       {syncResult ? (
         <Panel
           title={syncResult.dry_run ? '试运行预览结果（未修改磁盘）' : '本次同步结果'}
+          className="crystal-lens"
           badge={
             <Badge variant={syncResult.stats.errors > 0 ? 'warn' : 'ok'}>
               {syncResult.dry_run ? '试运行' : '已写入'}

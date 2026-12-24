@@ -43,7 +43,7 @@ import type {
   NavPage,
   SystemStatus,
 } from '../../types/api';
-import { TypeBadge } from './shared';
+import { SegmentedPath, TypeBadge } from './shared';
 
 export interface ManualDirTabProps {
   backend?: string;
@@ -493,7 +493,7 @@ export function ManualDirTab({
       />
 
       {/* 目录选择工具栏 */}
-      <section className="stitch-card stitch-card-pad" aria-label="选择云盘目录" inert={Boolean(busyAction)}>
+      <section className="stitch-card crystal-lens stitch-card-pad" aria-label="选择云盘目录" inert={Boolean(busyAction)}>
         <div className="stitch-card-head">
           <div className="u-flex u-items-center u-gap-2 u-wrap">
             <h2 className="stitch-card-title">
@@ -632,7 +632,7 @@ export function ManualDirTab({
 
       {/* 本次手动整理参数栏 */}
       {listData && items.length > 0 ? (
-      <section className="stitch-card stitch-card-pad" aria-label="整理选项" inert={Boolean(busyAction)}>
+      <section className="stitch-card crystal-lens stitch-card-pad" aria-label="整理选项" inert={Boolean(busyAction)}>
         <div className="u-flex u-items-center u-between u-gap-3 u-wrap">
           <div className="u-flex u-items-center u-gap-3 u-wrap">
             <label className="u-inline-flex u-items-center u-gap-2">
@@ -696,7 +696,7 @@ export function ManualDirTab({
 
       {/* 文件/目录多选列表 + 批量执行栏 */}
       {currentRef || noStorageConfigured ? (
-      <section className="stitch-card" aria-label="目录内容与批量整理">
+      <section className="stitch-card crystal-lens" aria-label="目录内容与批量整理">
         {listData && items.length > 0 ? (
         <div className="stitch-card-head-lined">
           <div className="u-flex u-items-center u-gap-2 u-wrap">
@@ -1030,7 +1030,11 @@ export function ManualDirTab({
                           </span>
                         </div>
                         <div className="t-meta mono trunc" title={item.preview_target_dir}>
-                          {item.preview_target_dir || item.reason || '已加入待确认队列'}
+                          {item.preview_target_dir ? (
+                            <SegmentedPath path={item.preview_target_dir} />
+                          ) : (
+                            item.reason || '已加入待确认队列'
+                          )}
                         </div>
                       </div>
                       {onNavigate ? (
@@ -1065,7 +1069,11 @@ export function ManualDirTab({
                         className="t-meta mono trunc"
                         title={rec.target_dir || rec.message}
                       >
-                        {rec.target_dir || rec.message || '已完成'}
+                        {rec.target_dir ? (
+                          <SegmentedPath path={rec.target_dir} />
+                        ) : (
+                          rec.message || '已完成'
+                        )}
                       </div>
                     </div>
                   </div>

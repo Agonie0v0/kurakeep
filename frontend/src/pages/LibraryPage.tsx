@@ -675,7 +675,7 @@ function embyStatusBadge(status?: string) {
         onChange={handleTabChange}
       />
 
-      <section className="panel emby-library-panel" tabIndex={-1} aria-label="浏览媒体库">
+      <section className="panel emby-library-panel crystal-lens prism-view-glide" tabIndex={-1} aria-label="浏览媒体库">
         {currentTab === 'posters' ? (
           <Suspense fallback={<SkeletonView view="posters" />}>
             <MediaIndexView

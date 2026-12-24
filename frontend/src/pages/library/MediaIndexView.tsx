@@ -32,6 +32,11 @@ import {
 import { ApiError, api } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
 import { formatBytes } from '../../lib/format';
+import {
+  PRIVACY_LEVEL_META,
+  usePrismState,
+  type PrivacyLevel,
+} from '../../lib/prism-bus';
 import type { MediaItem, MediaRoot } from '../../types/api';
 import { LibraryPager } from './LibraryPager';
 import { MediaDetailDrawer, mediaItemCoverSources } from './MediaDetailDrawer';
@@ -77,6 +82,12 @@ const SUBTITLE_OPTIONS = [
   ['true', '含中文字幕'],
   ['false', '无中文字幕'],
 ] as const;
+
+const PRIVACY_LEVEL_OPTIONS: ReadonlyArray<{ value: PrivacyLevel; label: string }> = [
+  { value: 'hover', label: '悬停揭幕' },
+  { value: 'strict', label: '完全隐身' },
+  { value: 'open', label: '全清影院' },
+];
 
 function MediaSearchBox({
   query,
@@ -146,6 +157,7 @@ export function MediaIndexView({
 }: MediaIndexViewProps) {
   const toast = useToast();
   const { categories, getMeta } = useCategories();
+  const { privacyLevel, setPrivacyLevel } = usePrismState();
 
   const [view, setView] = useState<MediaViewMode>('posters');
   const [showFilters, setShowFilters] = useState(false);
@@ -643,6 +655,7 @@ export function MediaIndexView({
           selected={activeItemId === item.id}
           testId={`media-${variant}-card-${item.id}`}
           ariaLabel={`查看《${title}》详情`}
+          glowSeed={item.number || String(item.id)}
           onOpen={() => setActiveItemId(item.id)}
           cover={
             <ArtCoverSources
@@ -655,11 +668,21 @@ export function MediaIndexView({
             />
           }
           cornerMarks={
-            item.link_status === 'missing' || item.has_subtitle ? (
-              <div className="emby-corner-marks">
-                {item.has_subtitle ? (
-                  <span className="badge b-ok" style={{ height: '1.1rem', paddingInline: '0.3rem' }}>
-                    字
+            item.quality_tier ||
+            item.has_subtitle ||
+            item.is_uncensored ||
+            item.link_status === 'missing' ? (
+              <div className="emby-corner-marks prism-card-badges">
+                {item.quality_tier ? (
+                  <span className="prism-badge-dark mono">{item.quality_tier}</span>
+                ) : null}
+                {item.has_subtitle || item.is_uncensored ? (
+                  <span className="prism-badge-prism mono">
+                    {item.is_uncensored && item.has_subtitle
+                      ? '-UC'
+                      : item.has_subtitle
+                        ? '-C'
+                        : '-U'}
                   </span>
                 ) : null}
                 {item.link_status === 'missing' ? (
@@ -721,20 +744,43 @@ export function MediaIndexView({
           }}
         />
 
-        <div className="seg library-modes" role="group" aria-label="视图模式">
-          {VIEW_MODES.map(({ value, label, icon: Icon }) => (
-            <button
-              key={value}
-              type="button"
-              className={view === value ? 'on' : undefined}
-              aria-pressed={view === value}
-              data-testid={`media-view-${value}`}
-              onClick={() => setView(value)}
-            >
-              <Icon aria-hidden="true" />
-              <span>{label}</span>
-            </button>
-          ))}
+        <div className="prism-toolbar-controls">
+          <div
+            className="prism-seg-glass prism-privacy-seg"
+            role="group"
+            aria-label="三档光学隐私模式"
+            data-testid="media-privacy-switcher"
+          >
+            {PRIVACY_LEVEL_OPTIONS.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                className={`prism-seg-btn${privacyLevel === opt.value ? ' is-active' : ''}`}
+                aria-pressed={privacyLevel === opt.value}
+                title={PRIVACY_LEVEL_META[opt.value].tip}
+                data-testid={`media-privacy-${opt.value}`}
+                onClick={() => setPrivacyLevel(opt.value)}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="seg library-modes prism-seg-glass" role="group" aria-label="视图模式">
+            {VIEW_MODES.map(({ value, label, icon: Icon }) => (
+              <button
+                key={value}
+                type="button"
+                className={`prism-seg-btn${view === value ? ' on is-active' : ''}`}
+                aria-pressed={view === value}
+                data-testid={`media-view-${value}`}
+                onClick={() => setView(value)}
+              >
+                <Icon aria-hidden="true" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

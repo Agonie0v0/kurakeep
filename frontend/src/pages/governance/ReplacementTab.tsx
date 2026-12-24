@@ -17,6 +17,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { OpticVeil } from '../../components/OpticVeil';
 import { TagListInput } from '../../components/TagListInput';
 import { useToast } from '../../components/Toast';
 import {
@@ -36,9 +37,10 @@ import {
   TableWrap,
   Toggle,
 } from '../../components/ui';
-import { api } from '../../lib/api';
+import { api, buildMediaArtworkUrl } from '../../lib/api';
 import { notifyConfigUpdated, onConfigUpdated } from '../../lib/configSync';
 import { formatBytes, formatShortTime, formatTimestamp } from '../../lib/format';
+import { spawnSparkles } from '../../lib/prism-bus';
 import type {
   ExplorerEntry,
   ExplorerRootItem,
@@ -901,12 +903,17 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
           '洗版完成，媒体库索引同步失败',
           res.media_sync_error || '媒体库索引未同步，请在媒体库中核对或重新扫描',
         );
-      } else toast.success(
-        '洗版执行完成',
-        res.recycle_dir
-          ? `旧版已安全移入回收目录：${res.recycle_dir}`
-          : `记录 #${res.record_id} 已创建`,
-      );
+      } else {
+        if (typeof window !== 'undefined') {
+          spawnSparkles(window.innerWidth / 2, window.innerHeight / 2);
+        }
+        toast.success(
+          '洗版执行完成',
+          res.recycle_dir
+            ? `旧版已安全移入回收目录：${res.recycle_dir}`
+            : `记录 #${res.record_id} 已创建`,
+        );
+      }
       setPlan(null);
       await loadRecords(recordFilter);
     } catch (err) {
@@ -1056,6 +1063,7 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
       {/* 1. 洗版对比预览与执行 */}
       <Panel
         title="洗版对比预览"
+        className="crystal-lens"
         actions={
           <Cluster gap="2">
             {onNavigate ? (
@@ -1266,6 +1274,7 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
               <strong className="t-section">现有版本（库内旧版）</strong>
               <Segmented<ExistingSourceMode>
                 ariaLabel="现有版本来源"
+                className="prism-seg-glass"
                 value={existingMode}
                 onChange={(m) => {
                   setExistingMode(m);
@@ -1331,30 +1340,57 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                 {loadingDetail ? (
                   <Skeleton size="row-lg" width="full" />
                 ) : selectedMediaDetail ? (
-                  <div className="kv u-gap-2">
-                    <InlineRow justify="between" wrap gap="2">
-                      <Cluster gap="1">
-                        <Badge variant="brand" className="mono">
-                          {selectedMediaDetail.item.number || `#${selectedMediaDetail.item.id}`}
-                        </Badge>
-                        {selectedMediaDetail.item.quality_tier ? (
-                          <Badge variant="ok">{selectedMediaDetail.item.quality_tier}</Badge>
-                        ) : null}
-                        {selectedMediaDetail.item.has_subtitle ? (
-                          <Badge variant="ok">带字幕</Badge>
-                        ) : null}
-                      </Cluster>
-                      <span className="t-meta mono tnum">
-                        {formatBytes(selectedMediaDetail.item.file_size)}
-                      </span>
-                    </InlineRow>
-                    <div className="t-item u-break-word">{selectedMediaDetail.item.title}</div>
-                    <div className="t-meta mono u-break-all">
-                      {selectedMediaDetail.item.target_dir || '—'}
-                    </div>
-                    <div className="t-meta">
-                      已索引文件：{selectedMediaDetail.files.length} 个 · 附属资产：
-                      {selectedMediaDetail.assets.filter((a) => a.status === 'present').length} 个
+                  <div className="kv u-gap-2 prism-wash-old">
+                    <div className="u-flex u-items-start u-gap-3">
+                      {(() => {
+                        const artAsset =
+                          selectedMediaDetail.assets.find(
+                            (a) => a.kind === 'poster' && a.status === 'present',
+                          ) ??
+                          selectedMediaDetail.assets.find(
+                            (a) => a.kind === 'thumb' && a.status === 'present',
+                          );
+                        if (!artAsset) return null;
+                        return (
+                          <OpticVeil mini className="prism-thumb-wrap">
+                            <img
+                              src={buildMediaArtworkUrl(
+                                selectedMediaDetail.item.id,
+                                artAsset.kind,
+                                artAsset.updated_at,
+                              )}
+                              alt={selectedMediaDetail.item.title || selectedMediaDetail.item.number}
+                              loading="lazy"
+                            />
+                          </OpticVeil>
+                        );
+                      })()}
+                      <div className="u-flex-1 u-min-w-0 u-grid u-gap-2">
+                        <InlineRow justify="between" wrap gap="2">
+                          <Cluster gap="1">
+                            <Badge variant="brand" className="mono">
+                              {selectedMediaDetail.item.number || `#${selectedMediaDetail.item.id}`}
+                            </Badge>
+                            {selectedMediaDetail.item.quality_tier ? (
+                              <Badge variant="ok">{selectedMediaDetail.item.quality_tier}</Badge>
+                            ) : null}
+                            {selectedMediaDetail.item.has_subtitle ? (
+                              <Badge variant="ok">带字幕</Badge>
+                            ) : null}
+                          </Cluster>
+                          <span className="t-meta mono tnum">
+                            {formatBytes(selectedMediaDetail.item.file_size)}
+                          </span>
+                        </InlineRow>
+                        <div className="t-item u-break-word">{selectedMediaDetail.item.title}</div>
+                        <div className="t-meta mono u-break-all">
+                          {selectedMediaDetail.item.target_dir || '—'}
+                        </div>
+                        <div className="t-meta">
+                          已索引文件：{selectedMediaDetail.files.length} 个 · 附属资产：
+                          {selectedMediaDetail.assets.filter((a) => a.status === 'present').length} 个
+                        </div>
+                      </div>
                     </div>
                   </div>
                 ) : null}
@@ -1620,9 +1656,9 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                   ) : null}
 
                   <div className="gov-replace-score-grid">
-                    <div className="kv u-gap-2">
+                    <div className="kv u-gap-2 prism-wash-old">
                       <div className="u-flex u-items-center u-between">
-                        <span className="t-label">现有版本评分</span>
+                        <span className="t-label">OLD · 现有版本评分</span>
                         <Badge variant={plan.existing_score.has_subtitle ? 'ok' : 'neutral'}>
                           {plan.existing_score.has_subtitle ? '带字幕' : '无字幕'}
                         </Badge>
@@ -1643,9 +1679,9 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                       </div>
                     </div>
 
-                    <div className="kv u-gap-2">
+                    <div className="kv u-gap-2 prism-wash-new">
                       <div className="u-flex u-items-center u-between">
-                        <span className="t-label">新版本评分</span>
+                        <span className="t-label">NEW · 新版本评分</span>
                         <Badge variant={plan.incoming_score.has_subtitle ? 'ok' : 'neutral'}>
                           {plan.incoming_score.has_subtitle ? '带字幕' : '无字幕'}
                         </Badge>
@@ -1654,7 +1690,7 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                         <Badge variant="brand" className="mono">
                           画质：{plan.incoming_score.quality || '未知'} (Rank {plan.incoming_score.rank})
                         </Badge>
-                        <Badge variant="brand" className="mono tnum">
+                        <Badge variant="ok" className="mono tnum">
                           体积：{formatBytes(plan.incoming_score.size)}（增益 {sizeGain}）
                         </Badge>
                         <Badge variant="neutral" className="mono">
@@ -1728,11 +1764,13 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
       {/* 2. 洗版回收记录与一键恢复 */}
       <Panel
         title="洗版回收记录与一键恢复"
+        className="crystal-lens"
         badge={<span className="badge tnum">{filteredRecords.length} 条</span>}
         actions={
           <Cluster gap="2">
             <Segmented<RecordStatusFilter>
               ariaLabel="按洗版状态筛选"
+              className="prism-seg-glass"
               value={recordFilter}
               onChange={setRecordFilter}
               options={[
@@ -1812,7 +1850,7 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                   </InlineRow>
 
                   <div className="gov-replace-score-grid">
-                    <div className="u-grid u-gap-1">
+                    <div className="u-grid u-gap-1 prism-wash-old">
                       <span className="t-label">被替换旧版</span>
                       <Cluster gap="1">
                         <Badge variant="neutral">{rec.old_quality || '未知画质'}</Badge>
@@ -1823,11 +1861,11 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                       <div className="t-meta mono u-break-all">{rec.old_path || '—'}</div>
                     </div>
 
-                    <div className="u-grid u-gap-1">
+                    <div className="u-grid u-gap-1 prism-wash-new">
                       <span className="t-label">当前新版</span>
                       <Cluster gap="1">
                         <Badge variant="brand">{rec.new_quality || '未知画质'}</Badge>
-                        <Badge variant="brand" className="mono tnum">
+                        <Badge variant="ok" className="mono tnum">
                           {formatBytes(rec.new_size)}
                         </Badge>
                       </Cluster>

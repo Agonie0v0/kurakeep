@@ -78,7 +78,7 @@ export function AliasesTab() {
 
   return (
     <div className="stack" data-testid="rules-aliases-page">
-      <Panel title="添加别名">
+      <Panel title="添加别名" className="crystal-lens">
         <InlineRow gap="2" wrap>
           <input
             type="text"
@@ -112,7 +112,7 @@ export function AliasesTab() {
         </InlineRow>
       </Panel>
 
-      <Panel title="已添加的别名" flush>
+      <Panel title="已添加的别名" className="crystal-lens" flush>
         {loading ? (
           <div className="panel-body">
             <Skeleton size="md" />
@@ -142,8 +142,10 @@ export function AliasesTab() {
               <tbody>
                 {items.map((item) => (
                   <tr key={item.id}>
-                    <td className="mono t-meta">{item.pattern}</td>
-                    <td className="mono t-item">{item.canonical}</td>
+                    <td className="mono t-meta">
+                      <span className="prism-cut-tok">{item.pattern}</span>
+                    </td>
+                    <td className="mono t-item u-accent">{item.canonical}</td>
                     <td className="tnum t-meta">{item.hits}</td>
                     <td className="mono t-meta tnum">{formatShortTime(item.created_at)}</td>
                     <td className="u-right">

@@ -303,7 +303,7 @@ export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
       </div>
       {error && <Callout role="alert" tone="danger">{error}</Callout>}
       {diagnostics && (
-        <Panel aria-busy={loading}>
+        <Panel className="crystal-lens" aria-busy={loading}>
           <div className="health-grid" data-testid="health-panel">
             {buildProbes(diagnostics).map((p) => (
               <div className="kv u-gap-1" key={p.key}>
@@ -325,7 +325,7 @@ export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
         </Panel>
       )}
       {diagnostics?.scraper_providers && diagnostics.scraper_providers.length > 0 && (
-        <Panel title="内置刮削源连通性明细">
+        <Panel title="内置刮削源连通性明细" className="crystal-lens">
           <div className="health-grid" data-testid="scraper-providers-health">
             {diagnostics.scraper_providers.map((sp) => (
               <div className="kv u-gap-1" key={sp.provider}>
@@ -346,6 +346,7 @@ export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
       {backfill && (
         <Panel
           title="媒体补齐与刮削任务统计"
+          className="crystal-lens"
           actions={
             onNavigate ? (
               <button type="button" className="text-button" onClick={() => onNavigate('library')}>

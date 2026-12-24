@@ -183,3 +183,407 @@
     padding-right: 0.875rem;
   }
 }
+
+/* ============================================================================
+   PRISM OS v2.5 · ScraperCenter Orbital Constellation, Watermark Preview & Lab
+   ============================================================================ */
+
+.scraper-center-page .kk-tabs {
+  border-bottom: 0;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--prism-lens);
+  backdrop-filter: blur(24px) saturate(190%);
+  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  border: 1px solid var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.scraper-center-page .kk-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.scraper-center-page .kk-tab {
+  border-radius: 999px;
+  padding: 0.4375rem 0.9375rem;
+  border-bottom: 0;
+}
+
+.scraper-center-page .kk-tab.is-active {
+  background: var(--prism-lens-strong);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.11);
+}
+
+:root[data-theme="dark"] .scraper-center-page .kk-tab.is-active {
+  background: linear-gradient(
+    125deg,
+    color-mix(in srgb, var(--dyn-b) 32%, #18233a),
+    color-mix(in srgb, var(--dyn-c) 26%, #18233a)
+  );
+  color: #ffffff;
+}
+
+.scraper-center-page .panel.crystal-lens,
+.stitch-lab-panel.crystal-lens {
+  padding: 0;
+  border-radius: 22px;
+  background: var(--prism-lens);
+  border-color: var(--prism-hairline);
+  box-shadow: var(--prism-shadow);
+}
+
+/* ---- Interactive Orbital Multi-Source Constellation SVG Panel ---- */
+.prism-constellation-card {
+  display: grid;
+  gap: 0.875rem;
+  padding: 1rem 1.25rem;
+}
+
+.prism-constellation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.prism-constellation-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.9375rem;
+}
+
+.prism-constellation-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 1.15fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: stretch;
+}
+
+.prism-constellation-card.is-compact .prism-orbit-box {
+  min-height: 176px;
+}
+
+.prism-orbit-box {
+  position: relative;
+  min-height: 210px;
+  border-radius: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0.375rem;
+  background: radial-gradient(
+    circle at 50% 50%,
+    color-mix(in srgb, var(--dyn-b) 16%, transparent),
+    color-mix(in srgb, var(--dyn-c) 6%, transparent) 55%,
+    transparent 76%
+  );
+  border: 1px solid var(--prism-hairline);
+  overflow: hidden;
+}
+
+.prism-orbit-box.is-sweeping {
+  box-shadow: inset 0 0 32px color-mix(in srgb, var(--dyn-b) 24%, transparent);
+}
+
+.prism-orbit-svg {
+  width: 100%;
+  max-width: 390px;
+  height: auto;
+  display: block;
+}
+
+.prism-orbit-ring-anim {
+  transform-origin: 180px 108px;
+  animation: prism-orbit-spin 22s linear infinite;
+}
+
+@keyframes prism-orbit-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.prism-sat-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.prism-sat-node:focus-visible circle {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+.prism-sat-node .prism-sat-halo {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: prism-sat-pulse 2.4s ease-out infinite;
+}
+
+@keyframes prism-sat-pulse {
+  0% { transform: scale(0.8); opacity: 0.85; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+
+.prism-constellation-telemetry {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.prism-telemetry-box {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.875rem 1rem;
+  border-radius: 16px;
+  background: var(--prism-lens-strong);
+  border: 1px solid var(--prism-hairline);
+  min-width: 0;
+}
+
+.prism-telemetry-result {
+  display: grid;
+  gap: 0.375rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--prism-hairline);
+}
+
+.prism-constellation-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.prism-sat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3125rem 0.625rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  background: var(--prism-lens-strong);
+  border: 1px solid var(--prism-hairline);
+  color: var(--ink);
+  transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
+}
+
+.prism-sat-pill:hover {
+  border-color: var(--prism-hairline-hi);
+  transform: translateY(-1px);
+}
+
+.prism-sat-pill.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--dyn-b) 14%, var(--prism-lens-strong));
+  font-weight: 650;
+}
+
+.prism-sat-pill.is-off {
+  opacity: 0.58;
+}
+
+.prism-sat-dot {
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.prism-sat-dot.is-live {
+  background: var(--dyn-b);
+}
+
+.prism-sat-dot.is-ok {
+  background: var(--ok);
+}
+
+.prism-sat-dot.is-err {
+  background: var(--danger);
+}
+
+.prism-sat-dot.is-off {
+  background: var(--muted);
+}
+
+/* ---- PRISM Live Watermark Preview ---- */
+.prism-wm-preview-card {
+  padding: 1rem 1.125rem;
+}
+
+.prism-wm-stage {
+  display: grid;
+  place-items: center;
+  padding: 0.75rem 0 0.25rem;
+}
+
+.prism-wm-poster {
+  position: relative;
+  width: 176px;
+  aspect-ratio: 2 / 3;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid var(--prism-border);
+  box-shadow: var(--prism-hi-shadow);
+  background: #0d1220;
+}
+
+.prism-wm-poster-bg {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 22% 24%, color-mix(in srgb, var(--dyn-a) 72%, transparent), transparent 58%),
+    radial-gradient(circle at 78% 36%, color-mix(in srgb, var(--dyn-b) 78%, transparent), transparent 60%),
+    radial-gradient(circle at 46% 84%, color-mix(in srgb, var(--dyn-c) 72%, transparent), transparent 62%),
+    linear-gradient(155deg, #16203a, #0b1020);
+}
+
+.prism-wm-poster-caption {
+  position: absolute;
+  left: 0.75rem;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  z-index: 2;
+  color: rgba(255, 255, 255, 0.92);
+  display: grid;
+  gap: 0.125rem;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+.prism-wm-poster-caption span {
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+
+.prism-wm-poster-caption small {
+  font-size: 0.7rem;
+  opacity: 0.78;
+}
+
+.prism-wm-overlay {
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: calc(100% - 1rem);
+}
+
+.prism-wm-overlay.is-tl { top: 0.625rem; left: 0.625rem; align-items: flex-start; }
+.prism-wm-overlay.is-tr { top: 0.625rem; right: 0.625rem; align-items: flex-end; }
+.prism-wm-overlay.is-bl { bottom: 2.85rem; left: 0.625rem; align-items: flex-start; }
+.prism-wm-overlay.is-br { bottom: 2.85rem; right: 0.625rem; align-items: flex-end; }
+
+.prism-wm-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.4375rem;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1.3;
+  background: rgba(10, 14, 24, 0.78);
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(8px);
+}
+
+.prism-wm-chip.is-badge-4k,
+.prism-wm-chip.is-badge-8k {
+  background: linear-gradient(125deg, var(--dyn-b), var(--dyn-c));
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.prism-wm-chip.is-badge-sub {
+  background: var(--ok);
+  border-color: transparent;
+}
+
+.prism-wm-chip.is-badge-uc {
+  background: var(--danger);
+  border-color: transparent;
+}
+
+.prism-wm-overlay.is-style-ribbon .prism-wm-chip {
+  border-radius: 4px;
+  transform: skewX(-10deg);
+}
+
+.prism-wm-overlay.is-style-minimal .prism-wm-chip {
+  background: rgba(10, 14, 24, 0.45);
+  border-color: rgba(255, 255, 255, 0.32);
+  border-radius: 6px;
+}
+
+/* ---- ScraperLabPage OpticVeil Covers & Candidate Rows ---- */
+.prism-scraper-cover {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+}
+
+.prism-scraper-cover.thumb {
+  width: 6.5rem;
+  aspect-ratio: 16 / 10;
+  flex-shrink: 0;
+}
+
+.prism-scraper-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.lab-poster-frame .prism-scraper-cover {
+  aspect-ratio: 2 / 3;
+  border-radius: 14px;
+}
+
+.prism-cand-row {
+  border-radius: 14px;
+  background: var(--prism-lens-soft);
+  border: 1px solid var(--prism-hairline);
+  transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
+}
+
+.prism-cand-row:hover {
+  background: var(--prism-lens-strong);
+  border-color: var(--prism-hairline-hi);
+}
+
+.prism-cand-row.is-picked {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--dyn-b) 12%, var(--prism-lens-strong));
+}
+
+@media (max-width: 900px) {
+  .prism-constellation-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 540px) {
+  .prism-constellation-card {
+    padding: 0.875rem;
+  }
+
+  .prism-orbit-box {
+    min-height: 170px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prism-orbit-ring-anim,
+  .prism-sat-node .prism-sat-halo {
+    animation: none !important;
+  }
+}

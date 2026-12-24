@@ -102,7 +102,7 @@ export function InboxBrowseList(props: InboxBrowseListProps) {
   }
 
   return (
-    <div className="list">
+    <div className="list prism-browse-list">
       <div className="row u-py-2">
         <label className="row-lead u-gap-2 u-pointer">
           <input

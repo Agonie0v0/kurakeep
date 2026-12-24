@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { FolderOpen, HardDrive, Inbox, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { InlineTaskProgress, useBgTask } from '../components/InlineTaskProgress';
 import { OrganizeProgressCard } from '../components/OrganizeProgressCard';
@@ -22,6 +22,9 @@ import { api } from '../lib/api';
 import { getCategoryMeta, useCategories } from '../lib/categories';
 import { notifyConfigUpdated } from '../lib/configSync';
 import { formatShortTime, normalizeReviewItem, toInboxTargetItem } from '../lib/format';
+import { spawnSparkles } from '../lib/prism-bus';
+import '../styles/organize-progress.css';
+import '../styles/organize-workbench.css';
 import '../styles/stitch-ingest.css';
 import type {
   CategoryConfig,
@@ -173,8 +176,43 @@ export function InboxPage({
   const reviewSyncSeq = useRef(0);
   const syncInboxRef = useRef<(byKey: Map<string, ReviewItem>) => void>(() => {});
   const inspectorRef = useRef<HTMLElement>(null);
+  const lastApprovePointRef = useRef<{ x: number; y: number } | null>(null);
   const engineRunning = Boolean(status?.running);
   const unconfigured = Boolean(status && !status.configured);
+
+  const captureApprovePoint = useCallback((event?: MouseEvent<HTMLElement>) => {
+    if (event) {
+      if (event.clientX > 0 || event.clientY > 0) {
+        lastApprovePointRef.current = { x: event.clientX, y: event.clientY };
+        return;
+      }
+      const rect = event.currentTarget.getBoundingClientRect();
+      lastApprovePointRef.current = {
+        x: Math.round(rect.left + rect.width / 2),
+        y: Math.round(rect.top + rect.height / 2),
+      };
+    }
+  }, []);
+
+  const triggerApprovalSparkles = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const pt = lastApprovePointRef.current ?? {
+      x: Math.round(window.innerWidth / 2),
+      y: Math.round(window.innerHeight * 0.44),
+    };
+    spawnSparkles(pt.x, pt.y);
+  }, []);
+
+  useEffect(() => {
+    if (!confirmState) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.clientX > 0 || e.clientY > 0) {
+        lastApprovePointRef.current = { x: e.clientX, y: e.clientY };
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
+  }, [confirmState]);
 
   useEffect(() => {
     if (focusReviewId !== undefined) {
@@ -265,6 +303,9 @@ export function InboxPage({
       const rawApproved = snap.meta?.approved_source_ids;
       if (!snap.meta?.dry_run && Array.isArray(rawApproved) && rawApproved.length > 0) {
         browse.removeOrganized(new Set(rawApproved.map(String).filter(Boolean)));
+      }
+      if (!snap.meta?.dry_run && snap.succeeded > 0) {
+        triggerApprovalSparkles();
       }
       void queue.applyBatchApproveFinished(snap);
     },
@@ -570,6 +611,7 @@ export function InboxPage({
           res.record?.target_dir || targetItem.preview_target_dir || targetItem.source_name,
         );
         if (!dryRun) {
+          triggerApprovalSparkles();
           if (browseKey) {
             browse.removeOrganized(new Set([targetItem.source_id]));
           }
@@ -825,37 +867,43 @@ export function InboxPage({
   const learnCount = counts?.learnCount ?? localLearnCount;
 
   const sectionTabsEl = (
-    <SectionTabs<InboxTabId>
-      id="inbox"
-      label="整理工作区标签"
-      active={resolvedTab}
-      onChange={handleTabChange}
-      tabs={[
-        { id: 'browse', label: '收件箱清单' },
-        { id: 'manual', label: '手动指定目录' },
-        {
-          id: 'queue',
-          label: '待确认',
-          badge: effectivePendingCount,
-          warn: effectivePendingCount > 0,
-        },
-        { id: 'learn', label: '学习建议', badge: learnCount },
-        { id: 'blacklist', label: '来源黑名单' },
-      ]}
-    />
+    <div className="ow-tabs-wrap">
+      <SectionTabs<InboxTabId>
+        id="inbox"
+        label="整理工作区标签"
+        className="prism-seg-glass"
+        active={resolvedTab}
+        onChange={handleTabChange}
+        tabs={[
+          { id: 'browse', label: '收件箱清单' },
+          { id: 'manual', label: '手动指定目录' },
+          {
+            id: 'queue',
+            label: '待确认',
+            badge: effectivePendingCount,
+            warn: effectivePendingCount > 0,
+          },
+          { id: 'learn', label: '学习建议', badge: learnCount },
+          { id: 'blacklist', label: '来源黑名单' },
+        ]}
+      />
+    </div>
   );
 
   const manualWorkspaceTabsEl = (
-    <SectionTabs<InboxTabId>
-      id="inbox"
-      label="手动整理页签"
-      active={resolvedTab === 'manual' ? 'manual' : 'browse'}
-      onChange={handleTabChange}
-      tabs={[
-        { id: 'browse', label: '收件箱清单' },
-        { id: 'manual', label: '手动指定目录' },
-      ]}
-    />
+    <div className="ow-tabs-wrap">
+      <SectionTabs<InboxTabId>
+        id="inbox"
+        label="手动整理页签"
+        className="prism-seg-glass"
+        active={resolvedTab === 'manual' ? 'manual' : 'browse'}
+        onChange={handleTabChange}
+        tabs={[
+          { id: 'browse', label: '收件箱清单' },
+          { id: 'manual', label: '手动指定目录' },
+        ]}
+      />
+    </div>
   );
 
   if (resolvedTab === 'learn') {
@@ -883,7 +931,7 @@ export function InboxPage({
     return (
       <>
         {!embedded ? <PageHeader title={activeTab === 'queue' ? '待确认' : '手动整理'} /> : null}
-        <section className="panel" data-testid="inbox-onboarding">
+        <section className="panel prism-glass-panel" data-testid="inbox-onboarding">
           <div className="panel-body u-grid u-justify-items-center u-center-text u-p-5">
             <HardDrive size={28} aria-hidden="true" className="u-accent" />
             <h2 className="t-section">尚未配置存储</h2>
@@ -951,7 +999,8 @@ export function InboxPage({
     </>
   );
 
-  const handleBulkApprove = () => {
+  const handleBulkApprove = (event?: MouseEvent<HTMLButtonElement>) => {
+    captureApprovePoint(event);
     if (bulkCount === 0) return;
     if (activeTab === 'browse') {
       const entries = bulkHasSelection ? browseSelected : browseReady;
@@ -1184,7 +1233,8 @@ export function InboxPage({
                 onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
                 onRescrape={(override) => void handleRescrapeReview(item, override)}
                 onDryRun={() => void handleApproveReviewWithDraft(item, true)}
-                onLiveOrganize={() =>
+                onLiveOrganize={(event) => {
+                  captureApprovePoint(event);
                   openConfirm({
                     kind: 'review-approve-one',
                     item,
@@ -1193,8 +1243,8 @@ export function InboxPage({
                       getDraftForReview(drafts, item, categories),
                       categories,
                     ),
-                  })
-                }
+                  });
+                }}
                 onDismiss={() => openConfirm({ kind: 'review-dismiss-one', item })}
                 onBlockSource={() => {
                   setBlockSourceInput('');
@@ -1227,14 +1277,15 @@ export function InboxPage({
               reviewApproveTask.adopt,
             )
           }
-          onLiveQueue={() =>
+          onLiveQueue={(event) => {
+            captureApprovePoint(event);
             openConfirm({
               kind: 'review-approve-batch',
               planIds: queue.planVersions(),
               ids: queueSelectedIds,
               isAllVisible: false,
-            })
-          }
+            });
+          }}
         />
 
         <ConfirmDialog
@@ -1350,7 +1401,7 @@ export function InboxPage({
         ) : null}
         {embedded ? embeddedModeBar : manualWorkspaceTabsEl}
         {progressCardEl}
-        <section className="panel" data-testid="inbox-page" aria-busy={rescanBusy}>
+        <section className="panel prism-glass-panel" data-testid="inbox-page" aria-busy={rescanBusy}>
           <EmptyState
             icon={<Inbox size={22} />}
             title={browse.browseError ? '读取收件箱失败' : '选择要整理的文件'}
@@ -1402,7 +1453,10 @@ export function InboxPage({
         onDryRun={() =>
           void handleApproveReviewWithDraft(entry.review!, true, entry.source_key)
         }
-        onLiveOrganize={() => requestLiveOrganizeBrowseEntry(entry)}
+        onLiveOrganize={(event) => {
+          captureApprovePoint(event);
+          requestLiveOrganizeBrowseEntry(entry);
+        }}
         onDismiss={() =>
           openConfirm({
             kind: 'inbox-dismiss',
@@ -1439,7 +1493,10 @@ export function InboxPage({
             );
           }
         }}
-        onLiveOrganize={() => requestLiveOrganizeBrowseEntry(entry)}
+        onLiveOrganize={(event) => {
+          captureApprovePoint(event);
+          requestLiveOrganizeBrowseEntry(entry);
+        }}
         onDismiss={() =>
           openConfirm({
             kind: 'inbox-dismiss',
@@ -1487,7 +1544,7 @@ export function InboxPage({
 
       {progressCardEl}
 
-      <section className="stitch-card stitch-card-pad" aria-label="本次执行选项">
+      <section className="stitch-card crystal-lens stitch-card-pad" aria-label="本次执行选项">
         <div className="u-flex u-items-center u-between u-gap-3 u-wrap">
           <Toggle
             checked={browseScrapeEnabled}
@@ -1507,91 +1564,94 @@ export function InboxPage({
         </div>
       </section>
 
-      <div className="split" data-testid="inbox-page">
-        <div className="stack">
-          <section className="panel">
-            <InboxToolbar
-              activeTab="browse"
-              routeFilter={browse.routeFilter}
-              routeCounts={browse.routeSummary.counts}
-              onRouteFilterChange={browse.setRouteFilter}
-              onClearRouteFilter={() => browse.setRouteFilter('all')}
-              typeFilter={typeFilter}
-              onTypeFilterChange={setTypeFilter}
-              showDismissed={browse.showDismissed}
-              onShowDismissedChange={browse.setShowDismissed}
-              dismissedCount={browse.dismissedBrowseCount}
-              queueStatus={queue.queueStatus}
-              onQueueStatusChange={queue.setQueueStatus}
-              queueScanning={queue.queueScanning}
-              onScanAll={() => void queue.handleScanAllReview()}
-              engineRunning={engineRunning}
-              query={browse.browseQuery}
-              onQueryChange={browse.setBrowseQuery}
-            />
-
-            <div id="inbox-workspace-panel-browse" role="tabpanel">
-              <InboxBrowseList
-                loading={browse.browseLoading}
-                refreshing={browse.inboxRefreshing}
-                hasData={Boolean(browse.inboxData)}
-                items={browse.filteredBrowseItems}
-                totalCount={browse.allInboxItems.length}
-                dismissedCount={browse.dismissedBrowseCount}
-                showDismissed={browse.showDismissed}
-                routeFilter={browse.routeFilter}
-                typeFiltered={typeFilter !== 'all'}
-                query={browse.browseQuery}
-                activeKey={activeBrowseEntry?.source_key ?? null}
-                selectedKeys={browse.selectedKeys}
-                allSelected={browse.allBrowseSelected}
-                selectAllRef={browse.browseSelectAllRef}
-                expandedDirs={browse.expandedDirs}
-                childrenCache={browse.childrenCache}
-                entryBusyMap={browse.entryBusyMap}
-                batchBusy={bulkBusy || rescanBusy}
-                engineRunning={engineRunning}
-                onSelectRow={handleSelectBrowse}
-                onClearFilters={() => {
-                  browse.setBrowseQuery('');
-                  browse.setRouteFilter('all');
-                  setTypeFilter('all');
-                }}
-                onShowDismissed={() => browse.setShowDismissed(true)}
-                onRefresh={() => void browse.fetchInbox(true)}
-                onToggleSelectAll={browse.toggleBrowseSelectAll}
-                onToggleSelect={browse.toggleBrowseSelect}
-                onClearSelection={() => browse.setSelectedKeys(new Set())}
-                onToggleDir={browse.toggleDirExpand}
-                onRetryChildren={(dirId) => void browse.loadFolderChildren(dirId, true)}
-                onPrepareOne={(entry) => void handlePrepareBrowseEntry(entry)}
-                onLiveOrganizeOne={(entry) => requestLiveOrganizeBrowseEntry(entry)}
-                onDismissOne={(entry) =>
-                  openConfirm({
-                    kind: 'inbox-dismiss',
-                    entries: [entry],
-                    isBatch: false,
-                    label: entry.source_name,
-                  })
-                }
-                onRestoreOne={(entry) => void browse.handleRestoreFromBrowse(entry)}
-              />
-            </div>
-          </section>
-
-          {browse.inboxData?.configured ? (
+      <div
+        className={`prism-inbox-grid${browse.inboxData?.configured ? '' : ' is-two-col'}`}
+        data-testid="inbox-page"
+      >
+        {browse.inboxData?.configured ? (
+          <div className="prism-inbox-source-col">
             <InboxSourceBoard
               inboxes={browse.inboxData.inboxes}
               routeFilter={browse.routeFilter}
               onSelectRoute={(route) => browse.setRouteFilter(route)}
               onOpenExplorer={goExplorer}
             />
-          ) : null}
-        </div>
+          </div>
+        ) : null}
+
+        <section className="panel prism-glass-panel">
+          <InboxToolbar
+            activeTab="browse"
+            routeFilter={browse.routeFilter}
+            routeCounts={browse.routeSummary.counts}
+            onRouteFilterChange={browse.setRouteFilter}
+            onClearRouteFilter={() => browse.setRouteFilter('all')}
+            typeFilter={typeFilter}
+            onTypeFilterChange={setTypeFilter}
+            showDismissed={browse.showDismissed}
+            onShowDismissedChange={browse.setShowDismissed}
+            dismissedCount={browse.dismissedBrowseCount}
+            queueStatus={queue.queueStatus}
+            onQueueStatusChange={queue.setQueueStatus}
+            queueScanning={queue.queueScanning}
+            onScanAll={() => void queue.handleScanAllReview()}
+            engineRunning={engineRunning}
+            query={browse.browseQuery}
+            onQueryChange={browse.setBrowseQuery}
+          />
+
+          <div id="inbox-workspace-panel-browse" role="tabpanel">
+            <InboxBrowseList
+              loading={browse.browseLoading}
+              refreshing={browse.inboxRefreshing}
+              hasData={Boolean(browse.inboxData)}
+              items={browse.filteredBrowseItems}
+              totalCount={browse.allInboxItems.length}
+              dismissedCount={browse.dismissedBrowseCount}
+              showDismissed={browse.showDismissed}
+              routeFilter={browse.routeFilter}
+              typeFiltered={typeFilter !== 'all'}
+              query={browse.browseQuery}
+              activeKey={activeBrowseEntry?.source_key ?? null}
+              selectedKeys={browse.selectedKeys}
+              allSelected={browse.allBrowseSelected}
+              selectAllRef={browse.browseSelectAllRef}
+              expandedDirs={browse.expandedDirs}
+              childrenCache={browse.childrenCache}
+              entryBusyMap={browse.entryBusyMap}
+              batchBusy={bulkBusy || rescanBusy}
+              engineRunning={engineRunning}
+              onSelectRow={handleSelectBrowse}
+              onClearFilters={() => {
+                browse.setBrowseQuery('');
+                browse.setRouteFilter('all');
+                setTypeFilter('all');
+              }}
+              onShowDismissed={() => browse.setShowDismissed(true)}
+              onRefresh={() => void browse.fetchInbox(true)}
+              onToggleSelectAll={browse.toggleBrowseSelectAll}
+              onToggleSelect={browse.toggleBrowseSelect}
+              onClearSelection={() => browse.setSelectedKeys(new Set())}
+              onToggleDir={browse.toggleDirExpand}
+              onRetryChildren={(dirId) => void browse.loadFolderChildren(dirId, true)}
+              onPrepareOne={(entry) => void handlePrepareBrowseEntry(entry)}
+              onLiveOrganizeOne={(entry) => requestLiveOrganizeBrowseEntry(entry)}
+              onDismissOne={(entry) =>
+                openConfirm({
+                  kind: 'inbox-dismiss',
+                  entries: [entry],
+                  isBatch: false,
+                  label: entry.source_name,
+                })
+              }
+              onRestoreOne={(entry) => void browse.handleRestoreFromBrowse(entry)}
+            />
+          </div>
+        </section>
 
         <section
           ref={inspectorRef}
-          className={`panel sticky${isWide ? ' is-scroll-pane' : ''}`}
+          className={`panel prism-glass-panel sticky${isWide ? ' is-scroll-pane' : ''}`}
           data-testid="inbox-inspector"
           aria-label="详情面板"
         >
