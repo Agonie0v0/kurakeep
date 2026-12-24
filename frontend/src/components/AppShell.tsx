@@ -7,28 +7,32 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import {
-  ChevronRight,
   Clapperboard,
+  Download,
   Eye,
   EyeOff,
+  FlaskConical,
+  FolderOpen,
   HeartPulse,
+  Inbox,
   LayoutDashboard,
+  Link2,
+  ListChecks,
   LogOut,
-  Menu,
   Moon,
-  MoreHorizontal,
   Palette,
-  PanelLeftClose,
-  PanelLeftOpen,
   Plus,
   Search,
   Settings,
   ShieldCheck,
+  Subtitles,
   Sun,
-  X,
+  Terminal,
+  Users,
+  Wrench,
   Zap,
+  type LucideIcon,
 } from 'lucide-react';
 import { formatDisplayVersion } from '../lib/format';
 import {
@@ -49,7 +53,6 @@ import { BrandMark } from './BrandMark';
 import { CommandPalette, type CommandItem } from './CommandPalette';
 import {
   NAV_SECTIONS,
-  SIDEBAR_GROUPS,
   getSectionGroupLabel,
 } from './Navigation';
 import { PrismBackdrop } from './PrismBackdrop';
@@ -84,24 +87,229 @@ export interface AppShellProps {
   children: ReactNode;
 }
 
-const SIDEBAR_COLLAPSE_KEY = 'kurakeep.sidebar.collapsed.v1';
+type DockSpaceId = 'overview' | 'ingest' | 'media' | 'lookup' | 'maintain' | 'system';
+
+interface SpaceSubItem {
+  key: string;
+  page: CanonicalNavPage;
+  tab?: NavSubTab;
+  label: string;
+  icon: LucideIcon;
+  testId: string;
+  isActive: (page: CanonicalNavPage, subTab?: NavSubTab) => boolean;
+}
+
+interface DockSpaceDef {
+  id: DockSpaceId;
+  label: string;
+  tip: string;
+  icon: LucideIcon;
+  defaultPage: CanonicalNavPage;
+  defaultTab?: NavSubTab;
+  pages: readonly SpaceSubItem[];
+}
+
+const DOCK_SPACES: readonly DockSpaceDef[] = [
+  {
+    id: 'overview',
+    label: '概览',
+    tip: '工作台概览',
+    icon: LayoutDashboard,
+    defaultPage: 'overview',
+    pages: [
+      {
+        key: 'overview',
+        page: 'overview',
+        label: '概览',
+        icon: LayoutDashboard,
+        testId: 'nav-overview',
+        isActive: (p) => p === 'overview',
+      },
+    ],
+  },
+  {
+    id: 'ingest',
+    label: '整理',
+    tip: '入库与下载',
+    icon: Zap,
+    defaultPage: 'organize',
+    defaultTab: 'run',
+    pages: [
+      {
+        key: 'organize-run',
+        page: 'organize',
+        tab: 'run',
+        label: '自动整理',
+        icon: Zap,
+        testId: 'nav-organize',
+        isActive: (p, t) => p === 'organize' && t !== 'inbox',
+      },
+      {
+        key: 'organize-inbox',
+        page: 'organize',
+        tab: 'inbox',
+        label: '手动整理',
+        icon: Inbox,
+        testId: 'nav-manual-inbox',
+        isActive: (p, t) => p === 'organize' && t === 'inbox',
+      },
+      {
+        key: 'review',
+        page: 'review',
+        label: '待确认',
+        icon: ListChecks,
+        testId: 'nav-review',
+        isActive: (p) => p === 'review',
+      },
+      {
+        key: 'offline',
+        page: 'offline',
+        label: '离线下载',
+        icon: Download,
+        testId: 'nav-offline',
+        isActive: (p) => p === 'offline',
+      },
+    ],
+  },
+  {
+    id: 'media',
+    label: '媒体库',
+    tip: '媒体资产管理',
+    icon: Clapperboard,
+    defaultPage: 'library',
+    pages: [
+      {
+        key: 'library',
+        page: 'library',
+        label: '媒体库',
+        icon: Clapperboard,
+        testId: 'nav-library',
+        isActive: (p) => p === 'library',
+      },
+      {
+        key: 'actors',
+        page: 'actors',
+        label: '演员管理',
+        icon: Users,
+        testId: 'nav-actors',
+        isActive: (p) => p === 'actors',
+      },
+      {
+        key: 'subtitles',
+        page: 'subtitles',
+        label: '字幕中心',
+        icon: Subtitles,
+        testId: 'nav-subtitles',
+        isActive: (p) => p === 'subtitles',
+      },
+      {
+        key: 'explorer',
+        page: 'explorer',
+        label: '云盘浏览',
+        icon: FolderOpen,
+        testId: 'nav-explorer',
+        isActive: (p) => p === 'explorer',
+      },
+    ],
+  },
+  {
+    id: 'lookup',
+    label: '查番号',
+    tip: '番号与 URL 刮削查询',
+    icon: Search,
+    defaultPage: 'scraper',
+    defaultTab: 'search',
+    pages: [
+      {
+        key: 'scraper',
+        page: 'scraper',
+        tab: 'search',
+        label: '番号查询',
+        icon: Search,
+        testId: 'nav-scraper',
+        isActive: (p) => p === 'scraper',
+      },
+    ],
+  },
+  {
+    id: 'maintain',
+    label: '维护',
+    tip: '洗版、STRM 与规则',
+    icon: Wrench,
+    defaultPage: 'maintenance',
+    pages: [
+      {
+        key: 'maintenance',
+        page: 'maintenance',
+        label: '补齐与洗版',
+        icon: ShieldCheck,
+        testId: 'nav-maintenance',
+        isActive: (p) => p === 'maintenance',
+      },
+      {
+        key: 'strm',
+        page: 'strm',
+        tab: 'sync',
+        label: 'STRM 同步',
+        icon: Link2,
+        testId: 'nav-strm',
+        isActive: (p) => p === 'strm',
+      },
+      {
+        key: 'rules',
+        page: 'rules',
+        label: '规则与测试',
+        icon: FlaskConical,
+        testId: 'nav-rules',
+        isActive: (p) => p === 'rules',
+      },
+    ],
+  },
+  {
+    id: 'system',
+    label: '设置',
+    tip: '系统设置与运维日志',
+    icon: Settings,
+    defaultPage: 'settings',
+    defaultTab: 'storage',
+    pages: [
+      {
+        key: 'settings',
+        page: 'settings',
+        tab: 'storage',
+        label: '系统设置',
+        icon: Settings,
+        testId: 'nav-settings',
+        isActive: (p) => p === 'settings',
+      },
+      {
+        key: 'ops',
+        page: 'ops',
+        label: '运维与日志',
+        icon: Terminal,
+        testId: 'nav-ops',
+        isActive: (p) => p === 'ops',
+      },
+    ],
+  },
+];
+
+function resolveSpaceForPage(
+  page: CanonicalNavPage,
+  subTab?: NavSubTab,
+): DockSpaceDef {
+  return (
+    DOCK_SPACES.find((sp) =>
+      sp.pages.some((p) => p.isActive(page, subTab)),
+    ) ??
+    DOCK_SPACES.find((sp) => sp.pages.some((p) => p.page === page)) ??
+    DOCK_SPACES[0]!
+  );
+}
 
 const isMac =
   typeof navigator !== 'undefined' &&
   /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
-
-function readCollapsedState(): boolean {
-  try {
-    return globalThis.localStorage?.getItem(SIDEBAR_COLLAPSE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function formatBadgeCount(n: number, exact = false): string {
-  if (exact) return n.toLocaleString('en-US');
-  return n > 99 ? '99+' : String(n);
-}
 
 export function AppShell({
   currentPage,
@@ -135,12 +343,12 @@ export function AppShell({
   const prism = usePrismState();
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readCollapsedState);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const userMenuWrapRef = useRef<HTMLDivElement>(null);
   const userMenuTriggerRef = useRef<HTMLButtonElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
 
   const dark = appearance.resolvedScheme === 'dark';
+  const activeSpace = resolveSpaceForPage(currentPage, currentSubTab);
   const privMeta = PRIVACY_LEVEL_META[prism.privacyLevel];
   const PrivIcon =
     prism.privacyLevel === 'strict'
@@ -154,37 +362,9 @@ export function AppShell({
   const hasUpdate = Boolean(updateCheck?.update_available);
   const hasCredentialAlert = Boolean(defaultPassword || defaultCredentials);
   const govAlertCount = dupCount + deadlinkCount + embyPendingCount;
-  const showSettingsDot = hasUpdate || hasCredentialAlert;
   const versionText = formatDisplayVersion(versionInfo?.current?.version);
   const displayUsername = username?.trim() || 'admin';
   const userInitial = displayUsername.slice(0, 1).toUpperCase() || 'A';
-
-  const currentNavMeta = useMemo(() => {
-    for (const group of SIDEBAR_GROUPS) {
-      for (const item of group.items) {
-        if (item.isActive(currentPage, currentSubTab)) {
-          return { groupLabel: group.label, itemLabel: item.label };
-        }
-      }
-    }
-    return {
-      groupLabel: getSectionGroupLabel(currentPage),
-      itemLabel:
-        NAV_SECTIONS.find((s) => s.id === currentPage)?.name ?? '概览',
-    };
-  }, [currentPage, currentSubTab]);
-
-  const toggleSidebarCollapsed = useCallback(() => {
-    setSidebarCollapsed((prev) => {
-      const next = !prev;
-      try {
-        globalThis.localStorage?.setItem(SIDEBAR_COLLAPSE_KEY, next ? '1' : '0');
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  }, []);
 
   // Shift+P 快速隐私遮罩快捷键
   useEffect(() => {
@@ -220,7 +400,7 @@ export function AppShell({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [appearance, prism, toast]);
 
-  // 卡片指针追踪微高光（仅精细指针设备）
+  // 卡片指针追踪微高光（精细指针设备）
   useEffect(() => {
     if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
     const onMove = (e: PointerEvent) => {
@@ -236,7 +416,42 @@ export function AppShell({
     return () => document.removeEventListener('pointermove', onMove);
   }, []);
 
-  // 关闭账号菜单与移动抽屉
+  // 磁吸 Dock 平滑抬升动效（精细指针设备 + 尊重减少动画）
+  useEffect(() => {
+    const dock = dockRef.current;
+    if (
+      !dock ||
+      !window.matchMedia('(hover: hover) and (pointer: fine)').matches ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+    const onMove = (e: PointerEvent) => {
+      const items = dock.querySelectorAll<HTMLElement>('.prism-dock-item');
+      const range = 148;
+      items.forEach((btn) => {
+        const r = btn.getBoundingClientRect();
+        const dist = Math.abs(e.clientX - (r.left + r.width / 2));
+        const k = dist < range ? Math.cos((dist / range) * (Math.PI / 2)) : 0;
+        const sc = 1 + k * (btn.classList.contains('is-active') ? 0.08 : 0.14);
+        const lift = -k * 7;
+        btn.style.transform = `translateY(${lift.toFixed(1)}px) scale(${sc.toFixed(3)})`;
+      });
+    };
+    const onLeave = () => {
+      dock.querySelectorAll<HTMLElement>('.prism-dock-item').forEach((b) => {
+        b.style.transform = '';
+      });
+    };
+    dock.addEventListener('pointermove', onMove);
+    dock.addEventListener('pointerleave', onLeave);
+    return () => {
+      dock.removeEventListener('pointermove', onMove);
+      dock.removeEventListener('pointerleave', onLeave);
+    };
+  }, []);
+
+  // 关闭账号菜单
   useEffect(() => {
     if (!userMenuOpen) return;
     const onPointerDown = (event: MouseEvent) => {
@@ -257,15 +472,6 @@ export function AppShell({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [userMenuOpen]);
-
-  useEffect(() => {
-    if (!mobileNavOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileNavOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [mobileNavOpen]);
 
   const openPalette = useCallback(() => {
     setPaletteOpen(true);
@@ -351,140 +557,45 @@ export function AppShell({
     privMeta.label,
   ]);
 
-  const itemBadge = (
+  const badgeForSubItem = (
     key: string,
-  ): { count: number; warn?: boolean; info?: boolean; exact?: boolean } => {
+  ): { count: number; warn?: boolean; live?: boolean; exact?: boolean } => {
     switch (key) {
-      case 'offline':
-        return { count: offlineActiveCount, info: true };
+      case 'organize-run':
+        return { count: 0, live: isRunning };
       case 'review':
         return { count: pendingCount, warn: pendingCount > 0 };
+      case 'offline':
+        return { count: offlineActiveCount };
       case 'library':
         return { count: libraryTotalCount, exact: true };
       case 'maintenance':
         return { count: govAlertCount, warn: govAlertCount > 0 };
       case 'rules':
         return { count: learnCount };
+      case 'ops':
+        return { count: 0, warn: hasOpsError, live: !hasOpsError && isRunning };
+      case 'settings':
+        return { count: 0, warn: hasUpdate || hasCredentialAlert };
       default:
         return { count: 0 };
     }
   };
 
-  const renderNavGroups = (collapsed: boolean, inMobileDrawer: boolean) => (
-    <nav className="prism-side-nav" aria-label={inMobileDrawer ? '全部功能目录' : '主导航'}>
-      {SIDEBAR_GROUPS.map((group) => (
-        <div key={group.id} className="prism-side-group" role="group" aria-label={group.label}>
-          {!collapsed ? (
-            <div className="prism-side-group-label">{group.label}</div>
-          ) : (
-            <div className="prism-side-group-sep" aria-hidden="true" />
-          )}
-          {group.items.map((item) => {
-            const Icon = item.icon;
-            const isActive = item.isActive(currentPage, currentSubTab);
-            const badge = itemBadge(item.key);
-            const showRunDot = item.key === 'organize-run' && isRunning;
-            const showOpsDot = item.key === 'ops' && (hasOpsError || isRunning);
-            const showSetDot = item.key === 'settings' && showSettingsDot;
-
-            return (
-              <button
-                key={item.key}
-                type="button"
-                data-testid={inMobileDrawer ? undefined : item.testId}
-                title={item.label}
-                aria-label={item.label}
-                aria-current={isActive ? 'page' : undefined}
-                className={`prism-side-item${isActive ? ' is-active' : ''}`}
-                onClick={() => {
-                  onNavigate(item.page, item.tab);
-                  if (inMobileDrawer) setMobileNavOpen(false);
-                }}
-              >
-                <span className="prism-side-item-main">
-                  <Icon size={16} aria-hidden="true" />
-                  {!collapsed ? <span className="prism-side-item-label">{item.label}</span> : null}
-                </span>
-
-                {!collapsed ? (
-                  <span className="prism-side-item-tail">
-                    {badge.count > 0 ? (
-                      <span
-                        className={`prism-side-badge${
-                          badge.warn ? ' is-warn' : badge.info ? ' is-info' : ''
-                        }`}
-                        data-testid={inMobileDrawer ? undefined : `nav-badge-${item.page}`}
-                      >
-                        {formatBadgeCount(badge.count, badge.exact)}
-                      </span>
-                    ) : null}
-                    {showRunDot ? (
-                      <span className="prism-side-dot is-live" aria-label="整理运行中" />
-                    ) : null}
-                    {showOpsDot ? (
-                      <span
-                        className={`prism-side-dot${hasOpsError ? ' is-danger' : ' is-live'}`}
-                        aria-label={hasOpsError ? '运行异常' : '任务运行中'}
-                      />
-                    ) : null}
-                    {showSetDot ? (
-                      <span className="prism-side-dot is-warn" aria-label="有设置提醒或可用更新" />
-                    ) : null}
-                  </span>
-                ) : badge.count > 0 || showRunDot || showOpsDot || showSetDot ? (
-                  <span
-                    className={`prism-side-mini-dot${
-                      showOpsDot && hasOpsError
-                        ? ' is-danger'
-                        : badge.warn || showSetDot
-                          ? ' is-warn'
-                          : ' is-live'
-                    }`}
-                    aria-hidden="true"
-                  />
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
-      ))}
-    </nav>
-  );
-
-  const mobileDockItems = [
-    {
-      key: 'overview' as const,
-      tab: undefined,
-      label: '概览',
-      icon: LayoutDashboard,
-      isActive: currentPage === 'overview' && !mobileNavOpen,
-    },
-    {
-      key: 'organize' as const,
-      tab: 'run',
-      label: '整理',
-      icon: Zap,
-      isActive: currentPage === 'organize' && !mobileNavOpen,
-      badge: pendingCount,
-      live: isRunning,
-    },
-    {
-      key: 'library' as const,
-      tab: undefined,
-      label: '媒体库',
-      icon: Clapperboard,
-      isActive: currentPage === 'library' && !mobileNavOpen,
-    },
-    {
-      key: 'scraper' as const,
-      tab: 'search',
-      label: '查番号',
-      icon: Search,
-      isActive: currentPage === 'scraper' && !mobileNavOpen,
-    },
-  ];
-
-  const inMobileDock = mobileDockItems.some((m) => m.key === currentPage);
+  const dockBadge = (spaceId: DockSpaceId): { text: string; live?: boolean; warn?: boolean } | null => {
+    if (spaceId === 'ingest') {
+      if (isRunning) return { text: '•', live: true };
+      const sum = pendingCount + offlineActiveCount;
+      if (sum > 0) return { text: sum > 99 ? '99+' : String(sum), warn: pendingCount > 0 };
+    }
+    if (spaceId === 'maintain' && govAlertCount > 0) {
+      return { text: govAlertCount > 99 ? '99+' : String(govAlertCount), warn: true };
+    }
+    if (spaceId === 'system' && (hasOpsError || hasUpdate || hasCredentialAlert)) {
+      return { text: '!', warn: true };
+    }
+    return null;
+  };
 
   return (
     <>
@@ -494,369 +605,307 @@ export function AppShell({
         customAccent={appearance.appearance.customAccent}
       />
 
-      <div className={`prism-app prism-shell${sidebarCollapsed ? ' is-collapsed' : ''}`}>
-        {/* 桌面端可收起悬浮玻璃侧栏 */}
-        <aside
-          className={`prism-sidebar${sidebarCollapsed ? ' is-collapsed' : ''}`}
-          aria-label="主侧边栏"
-        >
-          <div className="prism-side-head">
-            <button
-              type="button"
-              className="prism-brand-btn"
-              onClick={() => onNavigate('overview')}
-              aria-label="返回概览"
-              title={`KuraKeep ${versionText}`}
-            >
-              <span className="prism-gem-icon" aria-hidden="true">
-                <BrandMark size={17} />
-              </span>
-              {!sidebarCollapsed ? (
-                <span className="prism-brand-copy">
-                  <strong>KuraKeep</strong>
-                  <span className="prism-brand-ver">{versionText}</span>
-                </span>
-              ) : null}
-            </button>
-
-            <button
-              type="button"
-              className="prism-collapse-btn"
-              onClick={toggleSidebarCollapsed}
-              title={sidebarCollapsed ? '展开导航栏' : '收起导航栏'}
-              aria-label={sidebarCollapsed ? '展开导航栏' : '收起导航栏'}
-            >
-              {sidebarCollapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-            </button>
-          </div>
-
-          {renderNavGroups(sidebarCollapsed, false)}
-
-          <div className="prism-side-foot">
-            {onOpenAddOffline ? (
-              <button
-                type="button"
-                className="prism-side-action"
-                data-testid="global-add-offline"
-                onClick={onOpenAddOffline}
-                title="新建离线下载任务"
-                aria-label="新建离线下载任务"
-              >
-                <Plus size={15} aria-hidden="true" />
-                {!sidebarCollapsed ? <span>新建离线任务</span> : null}
-              </button>
-            ) : null}
-
-            <div
-              className="prism-side-status"
+      <div className="prism-app">
+        <header className="prism-omni-bar">
+          <button
+            type="button"
+            className="prism-brand-gem"
+            onClick={() => onNavigate('overview')}
+            aria-label="KuraKeep 概览"
+            title={`KuraKeep ${versionText} · ${sseConnected ? '实时推送在线' : '定时轮询中'}`}
+          >
+            <span className="prism-gem-icon" aria-hidden="true">
+              <BrandMark size={17} />
+            </span>
+            <strong className="prism-brand-title">KuraKeep</strong>
+            <span className="prism-brand-ver">{versionText}</span>
+            <span
+              className={`prism-live-pulse${sseConnected ? '' : ' is-warn'}`}
               data-testid="rail-telemetry"
-              title={sseConnected ? '实时状态推送已连接' : '实时推送重连中，当前定时刷新'}
-            >
-              <span
-                className={`prism-live-pulse${sseConnected ? '' : ' is-warn'}`}
-                aria-hidden="true"
-              />
-              {!sidebarCollapsed ? (
-                <span>{sseConnected ? '实时连接正常' : '定时轮询中'}</span>
-              ) : null}
-            </div>
-          </div>
-        </aside>
+              aria-hidden="true"
+            />
+          </button>
 
-        {/* 右侧宽屏主工作区 */}
-        <div className="prism-main-col">
-          <header className="prism-topbar">
-            <div className="prism-topbar-left">
-              <button
-                type="button"
-                className="prism-mobile-menu-btn"
-                onClick={() => setMobileNavOpen(true)}
-                aria-label="打开功能菜单"
-              >
-                <Menu size={17} />
-              </button>
+          <button
+            type="button"
+            className="prism-omni-pill"
+            data-testid="cmd-trigger"
+            onClick={openPalette}
+            aria-label="打开全局搜索与快捷命令"
+          >
+            <span className="prism-omni-pill-main">
+              <Search size={15} aria-hidden="true" />
+              <span className="trunc">搜索番号、影片、页面或设置项…</span>
+            </span>
+            <span className="prism-kbd-chip">{isMac ? '⌘K' : 'Ctrl K'}</span>
+          </button>
 
-              <div className="prism-crumb" aria-label="当前位置">
-                <span className="prism-crumb-group">{currentNavMeta.groupLabel}</span>
-                <ChevronRight size={13} className="prism-crumb-sep" aria-hidden="true" />
-                <span className="prism-crumb-cur">{currentNavMeta.itemLabel}</span>
-              </div>
-            </div>
-
+          <div className="prism-omni-tools">
             <button
               type="button"
-              className="prism-omni-pill"
-              data-testid="cmd-trigger"
-              onClick={openPalette}
-              aria-label="打开全局搜索与快捷命令"
+              className={`prism-stat-capsule${pendingCount > 0 ? ' is-warn-pill' : ''}`}
+              onClick={() => onNavigate('review')}
+              data-testid="nav-review-quick"
+              title="查看待确认队列"
             >
-              <span className="prism-omni-pill-main">
-                <Search size={14} aria-hidden="true" />
-                <span className="trunc">搜索番号、影片、页面或设置项…</span>
-              </span>
-              <span className="prism-kbd-chip">{isMac ? '⌘K' : 'Ctrl K'}</span>
+              <span className="prism-stat-dot" style={{ background: 'var(--warn)' }} />
+              <span>待确认 {pendingCount}</span>
             </button>
-
-            <div className="prism-omni-tools">
-              <button
-                type="button"
-                className={`prism-stat-capsule${pendingCount > 0 ? ' is-warn-pill' : ''}`}
-                onClick={() => onNavigate('review')}
-                title="查看待确认队列"
-              >
-                <span className="prism-stat-dot" style={{ background: 'var(--warn)' }} />
-                <span>待确认 {pendingCount}</span>
-              </button>
-
+            <button
+              type="button"
+              className="prism-stat-capsule"
+              onClick={() => onNavigate('offline')}
+              data-testid="nav-offline-quick"
+              title="查看离线下载任务"
+            >
+              <span className="prism-stat-dot" style={{ background: 'var(--accent)' }} />
+              <span>离线 {offlineActiveCount}</span>
+            </button>
+            {topbarActions}
+            {hasUpdate && onOpenUpdate ? (
               <button
                 type="button"
                 className="prism-stat-capsule"
-                onClick={() => onNavigate('offline')}
-                title="查看离线下载任务"
+                onClick={onOpenUpdate}
+                title="有新版本可用"
               >
-                <span className="prism-stat-dot" style={{ background: 'var(--accent)' }} />
-                <span>离线 {offlineActiveCount}</span>
+                <span className="prism-stat-dot" style={{ background: 'var(--ok)' }} />
+                <span>有更新</span>
               </button>
+            ) : null}
+            <button
+              type="button"
+              className={`prism-stat-capsule is-priv${
+                prism.privacyLevel === 'strict' ? ' is-strict' : ''
+              }`}
+              data-testid="topbar-privacy-toggle"
+              aria-pressed={prism.privacyLevel !== 'open'}
+              title={privMeta.tip}
+              aria-label={privMeta.tip}
+              onClick={handleCyclePrivacy}
+            >
+              <PrivIcon size={14} aria-hidden="true" />
+              <span>{privMeta.label}</span>
+            </button>
+            <button
+              type="button"
+              className="prism-glass-orb"
+              aria-label={dark ? '切换到浅色模式' : '切换到深色模式'}
+              title={dark ? '切换到浅色模式' : '切换到深色模式'}
+              onClick={handleToggleTheme}
+            >
+              {dark ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
 
-              {topbarActions}
-
-              {hasUpdate && onOpenUpdate ? (
-                <button
-                  type="button"
-                  className="prism-stat-capsule"
-                  onClick={onOpenUpdate}
-                  title="发现新版本，点击查看"
-                >
-                  <span className="prism-stat-dot" style={{ background: 'var(--ok)' }} />
-                  <span>有更新</span>
-                </button>
-              ) : null}
-
+            <div className="topbar-user-wrap" ref={userMenuWrapRef}>
               <button
-                type="button"
-                className={`prism-stat-capsule is-priv${
-                  prism.privacyLevel === 'strict' ? ' is-strict' : ''
-                }`}
-                data-testid="topbar-privacy-toggle"
-                aria-pressed={prism.privacyLevel !== 'open'}
-                title={privMeta.tip}
-                aria-label={privMeta.tip}
-                onClick={handleCyclePrivacy}
-              >
-                <PrivIcon size={14} aria-hidden="true" />
-                <span>{privMeta.label}</span>
-              </button>
-
-              <button
+                ref={userMenuTriggerRef}
                 type="button"
                 className="prism-glass-orb"
-                aria-label={dark ? '切换到浅色模式' : '切换到深色模式'}
-                title={dark ? '切换到浅色模式' : '切换到深色模式'}
-                onClick={handleToggleTheme}
+                onClick={() => setUserMenuOpen((prev) => !prev)}
+                aria-haspopup="menu"
+                aria-expanded={userMenuOpen}
+                aria-label={`当前账号 ${displayUsername}，打开账号菜单`}
+                title={`当前账号：${displayUsername}`}
+                data-testid="topbar-user-pill"
+                style={{ position: 'relative', fontWeight: 700, fontSize: '12.5px' }}
               >
-                {dark ? <Sun size={15} /> : <Moon size={15} />}
+                <span>{userInitial}</span>
+                {hasCredentialAlert ? (
+                  <span
+                    className="topbar-user-dot"
+                    style={{ position: 'absolute', top: '4px', right: '4px' }}
+                    aria-hidden="true"
+                  />
+                ) : null}
               </button>
 
-              <div className="topbar-user-wrap" ref={userMenuWrapRef}>
-                <button
-                  ref={userMenuTriggerRef}
-                  type="button"
-                  className="prism-glass-orb"
-                  onClick={() => setUserMenuOpen((prev) => !prev)}
-                  aria-haspopup="menu"
-                  aria-expanded={userMenuOpen}
-                  aria-label={`当前账号 ${displayUsername}，打开账号菜单`}
-                  title={`当前账号：${displayUsername}`}
-                  data-testid="topbar-user-pill"
-                  style={{ position: 'relative', fontWeight: 700, fontSize: '12.5px' }}
-                >
-                  <span>{userInitial}</span>
-                  {hasCredentialAlert ? (
-                    <span
-                      className="topbar-user-dot"
-                      style={{ position: 'absolute', top: '4px', right: '4px' }}
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                </button>
-
-                {userMenuOpen ? (
-                  <div className="pop topbar-user-menu" role="menu" aria-label="账号菜单">
-                    <div className="topbar-user-menu-head">
-                      <span className="topbar-user-menu-name">
-                        {displayUsername} · {versionText}
+              {userMenuOpen ? (
+                <div className="pop topbar-user-menu" role="menu" aria-label="账号菜单">
+                  <div className="topbar-user-menu-head">
+                    <span className="topbar-user-menu-name">
+                      {displayUsername} · {versionText}
+                    </span>
+                    {hasCredentialAlert ? (
+                      <span className="topbar-user-menu-warn">
+                        默认密码，建议尽快修改
                       </span>
-                      {hasCredentialAlert ? (
-                        <span className="topbar-user-menu-warn">
-                          默认密码，建议尽快修改
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="topbar-user-menu-sep" role="separator" />
-                    <button
-                      type="button"
-                      className="topbar-user-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        onNavigate('settings', 'appearance');
-                      }}
-                    >
-                      <Palette size={15} aria-hidden="true" />
-                      <span>外观与主题</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="topbar-user-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        onNavigate('settings', 'security');
-                      }}
-                    >
-                      <ShieldCheck size={15} aria-hidden="true" />
-                      <span>账号与对外 API</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="topbar-user-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        onNavigate('settings', 'storage');
-                      }}
-                    >
-                      <Settings size={15} aria-hidden="true" />
-                      <span>系统设置</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="topbar-user-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        onNavigate('ops', 'health');
-                      }}
-                    >
-                      <HeartPulse size={15} aria-hidden="true" />
-                      <span>系统体检与备份</span>
-                    </button>
-                    <div className="topbar-user-menu-sep" role="separator" />
-                    <button
-                      type="button"
-                      className="topbar-user-menu-item is-danger"
-                      role="menuitem"
-                      onClick={() => {
-                        setUserMenuOpen(false);
-                        void onLogout();
-                      }}
-                    >
-                      <LogOut size={15} aria-hidden="true" />
-                      <span>退出登录</span>
-                    </button>
+                    ) : null}
                   </div>
-                ) : null}
-              </div>
-            </div>
-          </header>
-
-          <main className="prism-workspace workspace">{children}</main>
-        </div>
-      </div>
-
-      {/* 移动端紧凑底栏（仅 < 1024px 显示） */}
-      <nav className="prism-mobile-dock" aria-label="移动端主导航">
-        {mobileDockItems.map(({ key, tab, label, icon: Icon, isActive, badge, live }) => (
-          <button
-            key={key}
-            type="button"
-            data-testid={`dock-${key}`}
-            className={`prism-mobile-dock-btn${isActive ? ' is-active' : ''}`}
-            aria-current={isActive ? 'page' : undefined}
-            onClick={() => {
-              setMobileNavOpen(false);
-              onNavigate(key, tab);
-            }}
-          >
-            <Icon size={18} aria-hidden="true" />
-            <span>{label}</span>
-            {badge && badge > 0 ? (
-              <span className="prism-mobile-badge">{badge > 99 ? '99+' : badge}</span>
-            ) : live ? (
-              <span className="prism-mobile-dot" aria-hidden="true" />
-            ) : null}
-          </button>
-        ))}
-        <button
-          type="button"
-          data-testid="dock-more"
-          className={`prism-mobile-dock-btn${!inMobileDock || mobileNavOpen ? ' is-active' : ''}`}
-          aria-expanded={mobileNavOpen}
-          onClick={() => setMobileNavOpen((v) => !v)}
-        >
-          <MoreHorizontal size={18} aria-hidden="true" />
-          <span>全部</span>
-          {govAlertCount > 0 || showSettingsDot || hasOpsError ? (
-            <span className="prism-mobile-dot" aria-hidden="true" />
-          ) : null}
-        </button>
-      </nav>
-
-      {/* 移动端全功能抽屉 */}
-      {mobileNavOpen
-        ? createPortal(
-            <div
-              className="prism-mobile-drawer-mask"
-              role="dialog"
-              aria-modal="true"
-              aria-label="全部功能导航"
-              onClick={(e) => {
-                if (e.target === e.currentTarget) setMobileNavOpen(false);
-              }}
-            >
-              <div className="prism-mobile-drawer">
-                <div className="prism-mobile-drawer-head">
-                  <div className="prism-brand-btn" style={{ pointerEvents: 'none' }}>
-                    <span className="prism-gem-icon" aria-hidden="true">
-                      <BrandMark size={16} />
-                    </span>
-                    <span className="prism-brand-copy">
-                      <strong>KuraKeep</strong>
-                      <span className="prism-brand-ver">{versionText}</span>
-                    </span>
-                  </div>
+                  <div className="topbar-user-menu-sep" role="separator" />
                   <button
                     type="button"
-                    className="prism-collapse-btn"
-                    onClick={() => setMobileNavOpen(false)}
-                    aria-label="关闭菜单"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('settings', 'appearance');
+                    }}
                   >
-                    <X size={16} />
+                    <Palette size={15} aria-hidden="true" />
+                    <span>外观与主题</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('settings', 'security');
+                    }}
+                  >
+                    <ShieldCheck size={15} aria-hidden="true" />
+                    <span>账号与对外 API</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('settings', 'storage');
+                    }}
+                  >
+                    <Settings size={15} aria-hidden="true" />
+                    <span>系统设置</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      onNavigate('ops', 'health');
+                    }}
+                  >
+                    <HeartPulse size={15} aria-hidden="true" />
+                    <span>系统体检与备份</span>
+                  </button>
+                  <div className="topbar-user-menu-sep" role="separator" />
+                  <button
+                    type="button"
+                    className="topbar-user-menu-item is-danger"
+                    role="menuitem"
+                    onClick={() => {
+                      setUserMenuOpen(false);
+                      void onLogout();
+                    }}
+                  >
+                    <LogOut size={15} aria-hidden="true" />
+                    <span>退出登录</span>
                   </button>
                 </div>
-                <div className="prism-mobile-drawer-body">
-                  {renderNavGroups(false, true)}
-                </div>
-                {onOpenAddOffline ? (
-                  <div className="prism-mobile-drawer-foot">
-                    <button
-                      type="button"
-                      className="prism-side-action"
-                      onClick={() => {
-                        setMobileNavOpen(false);
-                        onOpenAddOffline();
-                      }}
-                    >
-                      <Plus size={15} aria-hidden="true" />
-                      <span>新建离线任务</span>
-                    </button>
-                  </div>
+              ) : null}
+            </div>
+          </div>
+        </header>
+
+        {activeSpace.pages.length > 1 ? (
+          <nav className="prism-subnav-bar" aria-label={`${activeSpace.label}子功能导航`}>
+            <div className="prism-seg-glass">
+              {activeSpace.pages.map((item) => {
+                const Icon = item.icon;
+                const isActive = item.isActive(currentPage, currentSubTab);
+                const b = badgeForSubItem(item.key);
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-testid={item.testId}
+                    className={`prism-seg-btn${isActive ? ' is-active' : ''}`}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => onNavigate(item.page, item.tab)}
+                  >
+                    <Icon size={14} aria-hidden="true" />
+                    <span>{item.label}</span>
+                    {b.count > 0 ? (
+                      <span
+                        className={`prism-seg-badge${b.warn ? ' is-warn' : ''}`}
+                        data-testid={`nav-badge-${item.page}`}
+                      >
+                        {b.exact
+                          ? b.count.toLocaleString('en-US')
+                          : b.count > 99
+                            ? '99+'
+                            : b.count}
+                      </span>
+                    ) : b.live ? (
+                      <span className="prism-seg-dot is-live" aria-hidden="true" />
+                    ) : b.warn ? (
+                      <span className="prism-seg-dot is-warn" aria-hidden="true" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        ) : null}
+
+        <main className="prism-workspace workspace">{children}</main>
+      </div>
+
+      {/* 底部全幅悬浮磁吸 Dock（所有主空间带文字直达，无传统左侧栏） */}
+      <div className="prism-dock-anchor">
+        <nav
+          ref={dockRef}
+          className="prism-magic-dock"
+          aria-label="主功能导航栏"
+        >
+          {DOCK_SPACES.map((sp) => {
+            const Icon = sp.icon;
+            const isActive = activeSpace.id === sp.id;
+            const badge = dockBadge(sp.id);
+            return (
+              <button
+                key={sp.id}
+                type="button"
+                data-testid={`dock-${sp.defaultPage}`}
+                className={`prism-dock-item${isActive ? ' is-active' : ''}`}
+                aria-current={isActive ? 'page' : undefined}
+                aria-label={sp.tip}
+                title={sp.tip}
+                onClick={() => onNavigate(sp.defaultPage, sp.defaultTab)}
+              >
+                <Icon aria-hidden="true" />
+                <span className="prism-dock-lbl">{sp.label}</span>
+                {badge ? (
+                  <span
+                    className={`prism-dock-badge${
+                      badge.live ? ' is-live' : badge.warn ? ' is-warn' : ''
+                    }`}
+                  >
+                    {badge.text}
+                  </span>
                 ) : null}
-              </div>
-            </div>,
-            document.body,
-          )
-        : null}
+              </button>
+            );
+          })}
+          <span className="prism-dock-sep" aria-hidden="true" />
+          {onOpenAddOffline ? (
+            <button
+              type="button"
+              className="prism-dock-item is-icon-only prism-dock-extra-add"
+              data-testid="global-add-offline"
+              aria-label="新建离线下载"
+              title="新建离线下载"
+              onClick={onOpenAddOffline}
+            >
+              <Plus aria-hidden="true" />
+              <span className="prism-dock-tip">新建离线</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="prism-dock-item is-icon-only"
+            aria-label="全局搜索"
+            title={`全局搜索 (${isMac ? '⌘K' : 'Ctrl K'})`}
+            onClick={openPalette}
+          >
+            <Search aria-hidden="true" />
+            <span className="prism-dock-tip">搜索 {isMac ? '⌘K' : 'Ctrl K'}</span>
+          </button>
+        </nav>
+      </div>
 
       <CommandPalette
         open={paletteOpen}

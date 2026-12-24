@@ -20,7 +20,6 @@ import {
   HardDrive,
   HeartPulse,
   Inbox,
-  LayoutGrid,
   Pencil,
   Plus,
   RefreshCw,
@@ -375,25 +374,25 @@ export function OverviewPage(props: OverviewPageProps) {
   const [backfill, setBackfill] = useState<BackfillSummary | null>(null);
   const [librarySummary, setLibrarySummary] = useState<LibrarySummary | null>(null);
 
-  // 拉取最新 7 条真实入库影片供封面轮播和最近入库记录使用
+  // 拉取最新 9 条真实入库影片供全幅 3D 封面轮播和最近入库记录使用
   useEffect(() => {
     if (!panel) return;
     let active = true;
     const controller = new AbortController();
     void api
-      .queryHistory({ page: 1, page_size: 7, only_live: true }, controller.signal)
+      .queryHistory({ page: 1, page_size: 9, only_live: true }, controller.signal)
       .then((res) => {
         if (!active) return;
         const list = Array.isArray(res.items) ? res.items : [];
         if (list.length > 0) {
-          setHeroItems(list.slice(0, 7));
+          setHeroItems(list.slice(0, 9));
         } else {
-          setHeroItems((panel.recent ?? []).slice(0, 7));
+          setHeroItems((panel.recent ?? []).slice(0, 9));
         }
       })
       .catch(() => {
         if (active) {
-          setHeroItems((panel.recent ?? []).slice(0, 7));
+          setHeroItems((panel.recent ?? []).slice(0, 9));
         }
       });
     return () => {
@@ -509,7 +508,7 @@ export function OverviewPage(props: OverviewPageProps) {
     () => (heroItems.length > 0 ? heroItems : (panel?.recent ?? []).slice(0, 7)),
     [heroItems, panel],
   );
-  const recentRows = useMemo(() => effectiveHeroItems.slice(0, 6), [effectiveHeroItems]);
+  const recentRows = useMemo(() => effectiveHeroItems.slice(0, 5), [effectiveHeroItems]);
 
   const totalIngested = panel?.totals.total_ingested ?? 0;
   const totalVideos = panel ? (panel.total_videos ?? totalIngested) : 0;
@@ -533,8 +532,6 @@ export function OverviewPage(props: OverviewPageProps) {
   const dupCount = panel?.counts.duplicates ?? 0;
   const deadlinkCount = panel?.counts.deadlinks ?? 0;
   const embyPendingCount = panel?.emby_enabled ? (panel.counts.emby ?? 0) : 0;
-  const attentionTotal =
-    activeOffline.length + pendingCount + missingCore + dupCount + deadlinkCount + embyPendingCount;
 
   // 分类分布条：优先使用 librarySummary.storage_ledger，加载中时平滑回退到 panel.categories
   const categoryBreakdown = useMemo<CategoryBreakdownRow[]>(() => {
@@ -682,27 +679,27 @@ export function OverviewPage(props: OverviewPageProps) {
       ) : null}
 
       {panel ? (
-        <div className="overview-board">
-          {/* ==================== ROW 1 ==================== */}
-          <div className="overview-row">
-            {/* Row 1 Left: 最近入库封面轮播 */}
-            <PrismCoverflow
-              items={effectiveHeroItems}
-              status={status}
-              panel={panel}
-              refreshing={refreshing}
-              onRefresh={() => void handleRefresh()}
-              onConfirmRun={onConfirmRun}
-              onCancelRun={onCancelRun}
-              onNavigate={onNavigate}
-              onNewOffline={onNewOffline}
-              onOpenLibrary={onOpenLibrary}
-              onOpenSetupWizard={onOpenSetupWizard}
-            />
+        <div className="spatial-overview-shell">
+          {/* UPPER HERO: Full-Width Dramatic Floating 3D Coverflow + Glass Ribbon */}
+          <PrismCoverflow
+            items={effectiveHeroItems}
+            status={status}
+            panel={panel}
+            refreshing={refreshing}
+            onRefresh={() => void handleRefresh()}
+            onConfirmRun={onConfirmRun}
+            onCancelRun={onCancelRun}
+            onNavigate={onNavigate}
+            onNewOffline={onNewOffline}
+            onOpenLibrary={onOpenLibrary}
+            onOpenSetupWizard={onOpenSetupWizard}
+          />
 
-            {/* Row 1 Right: 媒体库与整理 */}
+          {/* LOWER DECK: Full-Width 4-Column Asymmetric Glass Bento Deck */}
+          <section className="bento-deck" aria-label="核心概览与快捷操作">
+            {/* BENTO 1: 媒体库与整理 */}
             <article
-              className="crystal-lens overview-card overview-engine-card"
+              className="crystal-lens bento-card bento-engine-card"
               data-testid="overview-kpi-grid"
               onPointerMove={handleLensPointerMove}
             >
@@ -764,6 +761,43 @@ export function OverviewPage(props: OverviewPageProps) {
                   </div>
                 </div>
 
+                {categoryBreakdown.length > 0 ? (
+                  <div className="cat-breakdown is-compact" aria-label="媒体库分类分布">
+                    {categoryBreakdown.slice(0, 3).map((row) => (
+                      <button
+                        key={row.key}
+                        type="button"
+                        className="cat-bar-row"
+                        onClick={() => onNavigate('library')}
+                        title={`前往媒体库查看 ${row.label}`}
+                      >
+                        <div className="cat-bar-top">
+                          <span className="cat-bar-label trunc">
+                            <i
+                              className="cat-dot"
+                              style={{ background: row.dotColor }}
+                              aria-hidden="true"
+                            />
+                            {row.label}
+                          </span>
+                          <span className="cat-bar-nums mono tnum">
+                            {numberFmt.format(row.count)} 部
+                            {row.bytes > 0 ? ` · ${formatBytes(row.bytes)}` : ''}
+                          </span>
+                        </div>
+                        <div className="cat-bar-track">
+                          <i
+                            style={{
+                              width: `${row.pct}%`,
+                              background: row.dotColor,
+                            }}
+                          />
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
                 <div className="health-pills" data-testid="overview-connectivity-matrix">
                   <button
                     type="button"
@@ -783,7 +817,7 @@ export function OverviewPage(props: OverviewPageProps) {
                     onClick={() =>
                       panel.emby_enabled
                         ? void runCheck(false)
-                        : onNavigate('settings', 'notify')
+                        : onNavigate('settings', 'streaming&sub=emby')
                     }
                     title={
                       panel.emby_enabled
@@ -898,7 +932,7 @@ export function OverviewPage(props: OverviewPageProps) {
                         onClick={onOpenSetupWizard}
                       >
                         <Sparkles size={14} />
-                        首次配置引导
+                        配置引导
                       </button>
                     ) : null}
                     {panel.storage_configured ? (
@@ -906,7 +940,7 @@ export function OverviewPage(props: OverviewPageProps) {
                         type="button"
                         className={`p-btn is-sm${onOpenSetupWizard ? '' : ' is-prism'}`}
                         data-testid="overview-goto-auto-organize"
-                        onClick={() => onNavigate('organize', 'routes')}
+                        onClick={() => onNavigate('settings', 'storage')}
                       >
                         <FolderOpen size={14} />
                         设置目录
@@ -933,133 +967,28 @@ export function OverviewPage(props: OverviewPageProps) {
                 )}
               </div>
             </article>
-          </div>
 
-          {/* ==================== ROW 2 ==================== */}
-          <div className="overview-row">
-            {/* Row 2 Left: 入库趋势（默认直接展示） */}
+            {/* BENTO 2: 近 14 天入库趋势（加宽主视觉图表，默认常驻展开） */}
             <article
-              className="crystal-lens overview-card"
+              className="crystal-lens bento-card bento-trend-card"
               onPointerMove={handleLensPointerMove}
             >
               <IngestTrend days={panel.daily_14d} />
             </article>
 
-            {/* Row 2 Right: 分类分布与常用入口 */}
+            {/* BENTO 3: 最近入库动态 */}
             <article
-              className="crystal-lens overview-card overview-cat-card"
-              onPointerMove={handleLensPointerMove}
-            >
-              <div className="lens-head">
-                <span className="lens-title">
-                  <LayoutGrid size={15} />
-                  分类分布与常用入口
-                </span>
-                <button
-                  type="button"
-                  className="overview-subtle-btn"
-                  onClick={() => setShortcutsOpen(true)}
-                  title="自定义常用入口"
-                >
-                  <Pencil size={12} />
-                  自定义
-                </button>
-              </div>
-
-              <div className="cat-breakdown" aria-label="媒体库分类分布">
-                {categoryBreakdown.length > 0 ? (
-                  categoryBreakdown.map((row) => (
-                    <button
-                      key={row.key}
-                      type="button"
-                      className="cat-bar-row"
-                      onClick={() => onNavigate('library')}
-                      title={`前往媒体库查看 ${row.label}`}
-                    >
-                      <div className="cat-bar-top">
-                        <span className="cat-bar-label trunc">
-                          <i
-                            className="cat-dot"
-                            style={{ background: row.dotColor }}
-                            aria-hidden="true"
-                          />
-                          {row.label}
-                        </span>
-                        <span className="cat-bar-nums mono tnum">
-                          {numberFmt.format(row.count)} 部
-                          {row.bytes > 0 ? ` · ${formatBytes(row.bytes)}` : ''}
-                        </span>
-                      </div>
-                      <div className="cat-bar-track">
-                        <i
-                          style={{
-                            width: `${row.pct}%`,
-                            background: row.dotColor,
-                          }}
-                        />
-                      </div>
-                    </button>
-                  ))
-                ) : (
-                  <div className="cat-empty-inline">
-                    <span>暂无分类统计数据</span>
-                    <button
-                      type="button"
-                      className="overview-link-btn"
-                      onClick={() => setLedgerOpen(true)}
-                    >
-                      查看容量台账 ›
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div className="shortcut-grid-inline" aria-label="常用功能快捷入口">
-                {shortcutIds.map((id) => {
-                  const entry = shortcuts[id];
-                  if (!entry) return null;
-                  const { name, icon: Icon, page, tab } = entry;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      className="shortcut-tile"
-                      data-testid={
-                        page === 'organize' && tab === 'inbox'
-                          ? 'overview-goto-manual-inbox'
-                          : undefined
-                      }
-                      onClick={() => {
-                        if (page === 'new') onNewOffline();
-                        else onNavigate(page, tab);
-                      }}
-                    >
-                      <span className={`shortcut-tile-icon tint-${id % 6}`}>
-                        <Icon size={15} />
-                      </span>
-                      <span className="shortcut-tile-label trunc">{name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </article>
-          </div>
-
-          {/* ==================== ROW 3 ==================== */}
-          <div className="overview-row">
-            {/* Row 3 Left: 最近入库记录 */}
-            <article
-              className="crystal-lens overview-card"
+              className="crystal-lens bento-card bento-recent-card"
               onPointerMove={handleLensPointerMove}
             >
               <div className="lens-head">
                 <div className="card-head-left">
                   <span className="lens-title">
                     <Clock size={15} />
-                    最近入库记录
+                    最近入库
                   </span>
                   {recentRows.length > 0 ? (
-                    <span className="prism-badge tnum">近 {recentRows.length} 条</span>
+                    <span className="prism-badge tnum">{recentRows.length}</span>
                   ) : null}
                 </div>
                 <button
@@ -1074,7 +1003,6 @@ export function OverviewPage(props: OverviewPageProps) {
               {recentRows.length > 0 ? (
                 <div className="recent-list" role="list">
                   {recentRows.map((item) => {
-                    const cat = getMeta(item.media_type);
                     const code = (item.jav_number || item.media_type || `#${item.id}`)
                       .trim()
                       .toUpperCase();
@@ -1094,33 +1022,24 @@ export function OverviewPage(props: OverviewPageProps) {
                         title={title}
                       >
                         <RecentMiniCover item={item} />
-                        <span className="recent-code mono trunc">{code}</span>
-                        <span className="recent-title trunc">{title}</span>
-                        <span
-                          className="prism-badge cat-pill recent-cat"
-                          style={{
-                            background: cat.colorMeta.bg,
-                            color: cat.colorMeta.text,
-                            borderColor: cat.colorMeta.border,
-                          }}
-                        >
-                          {cat.name}
-                        </span>
-                        <span className="recent-size mono tnum">
-                          {item.file_size && item.file_size > 0
-                            ? formatBytes(item.file_size)
-                            : '—'}
-                        </span>
-                        <span className="recent-time mono tnum">
-                          {formatShortTime(item.ts)}
-                        </span>
+                        <div className="recent-row-copy">
+                          <div className="recent-row-top">
+                            <span className="recent-code mono trunc">{code}</span>
+                            <span className="recent-size mono tnum">
+                              {item.file_size && item.file_size > 0
+                                ? formatBytes(item.file_size)
+                                : formatShortTime(item.ts)}
+                            </span>
+                          </div>
+                          <span className="recent-title trunc">{title}</span>
+                        </div>
                       </button>
                     );
                   })}
                 </div>
               ) : (
                 <div className="recent-empty-inline">
-                  <span>暂无入库记录，开始整理或手动整理后将显示在这里。</span>
+                  <span>暂无入库记录，开始整理后将显示在这里。</span>
                   <button
                     type="button"
                     className="p-btn is-xs"
@@ -1133,282 +1052,263 @@ export function OverviewPage(props: OverviewPageProps) {
               )}
             </article>
 
-            {/* Row 3 Right: 任务与维护状态 */}
+            {/* BENTO 4: 任务、维护与快捷入口 */}
             <article
-              className="crystal-lens overview-card overview-status-card"
+              className="crystal-lens bento-card bento-ops-card"
               data-testid="overview-offline-panel"
               onPointerMove={handleLensPointerMove}
             >
               <div className="lens-head">
                 <span className="lens-title">
                   <Activity size={15} />
-                  任务与维护状态
+                  任务与快捷入口
                 </span>
-                <span className={`prism-badge tnum ${attentionTotal > 0 ? 'b-warn' : 'b-ok'}`}>
-                  {attentionTotal > 0 ? `待关注 ${numberFmt.format(attentionTotal)}` : '运行正常'}
-                </span>
+                <button
+                  type="button"
+                  className="overview-subtle-btn"
+                  onClick={() => setShortcutsOpen(true)}
+                  title="自定义快捷入口"
+                >
+                  <Pencil size={12} />
+                  自定义
+                </button>
               </div>
 
               <div className="status-stack">
-                {/* 1. 离线下载区 */}
-                <section className="status-section" aria-label="离线下载">
-                  <div className="status-sec-head">
-                    <div className="status-sec-title">
-                      <Download size={13} />
-                      <span>离线下载</span>
+                {/* 离线下载 & 待确认紧凑状态 */}
+                <div className="ops-dual-strip">
+                  <div className="ops-strip-cell">
+                    <div className="ops-strip-head">
                       <button
                         type="button"
-                        className={`prism-badge tnum lens-chip-btn ${
-                          activeOffline.length > 0 ? 'b-accent' : ''
-                        }`}
+                        className="ops-strip-link"
                         data-testid="kpi-offline"
                         onClick={() => onNavigate('offline')}
                       >
-                        {offlineTasks === undefined || offlineTasks === null
-                          ? '读取中'
-                          : activeOffline.length > 0
-                            ? `${activeOffline.length} 进行中`
-                            : '0 进行中'}
+                        <Download size={13} />
+                        <span>离线</span>
+                        <strong className={`mono tnum${activeOffline.length > 0 ? ' is-accent' : ''}`}>
+                          {offlineTasks === undefined || offlineTasks === null
+                            ? '…'
+                            : activeOffline.length}
+                        </strong>
                       </button>
-                    </div>
-                    <div className="status-sec-actions">
                       <button
                         type="button"
                         className="prism-badge b-accent lens-chip-btn"
                         onClick={onNewOffline}
                       >
                         <Plus size={11} />
-                        新建离线
-                      </button>
-                      <button
-                        type="button"
-                        className="overview-link-btn"
-                        onClick={() => onNavigate('offline')}
-                      >
-                        队列 ›
+                        新建
                       </button>
                     </div>
                   </div>
 
-                  {activeOffline.length > 0 ? (
-                    <div className="offline-mini-list">
-                      {activeOffline.slice(0, 3).map((task) => {
-                        const pct = taskProgressPct(task);
-                        return (
-                          <button
-                            key={task.info_hash || task.url || task.name}
-                            type="button"
-                            className="off-mini-row"
-                            onClick={() => onNavigate('offline')}
-                          >
-                            <div className="off-mini-head">
-                              <span className="mono trunc">
-                                {task.name || task.info_hash || '离线任务'}
-                              </span>
-                              <span className="mono tnum off-mini-pct">
-                                {pct}%
-                                {task.size > 0 ? ` · ${formatBytes(task.size)}` : ''}
-                              </span>
-                            </div>
-                            <div className="prism-prog-bar is-thin">
-                              <i style={{ width: `${pct}%` }} />
-                            </div>
-                          </button>
-                        );
-                      })}
-                      {activeOfflineBytes > 0 ? (
-                        <div className="status-sub-meta mono tnum">
-                          活跃任务总计 {formatBytes(activeOfflineBytes)}
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <div className="status-inline-pill">
-                      <span className="trunc">
-                        {offlineTasks === undefined
-                          ? '正在读取离线下载队列…'
-                          : `暂无进行中的下载任务 · 历史记录 ${numberFmt.format(offlineTasks?.length ?? 0)} 条`}
-                      </span>
-                    </div>
-                  )}
-                </section>
-
-                {/* 2. 待确认区 */}
-                <section
-                  className="status-section"
-                  data-testid="overview-review-panel"
-                  aria-label="待确认"
-                >
-                  <div className="status-sec-head">
-                    <div className="status-sec-title">
-                      <CheckCircle2 size={13} />
-                      <span>待确认</span>
+                  <div className="ops-strip-cell" data-testid="overview-review-panel">
+                    <div className="ops-strip-head">
                       <button
                         type="button"
-                        className={`prism-badge tnum lens-chip-btn ${
-                          pendingCount > 0 ? 'b-warn' : ''
-                        }`}
+                        className="ops-strip-link"
                         data-testid="kpi-pending"
                         onClick={() => onNavigate('review')}
                       >
-                        {numberFmt.format(pendingCount)}
+                        <CheckCircle2 size={13} />
+                        <span>待确认</span>
+                        <strong className={`mono tnum${pendingCount > 0 ? ' is-warn' : ''}`}>
+                          {numberFmt.format(pendingCount)}
+                        </strong>
+                      </button>
+                      <button
+                        type="button"
+                        className="overview-link-btn"
+                        onClick={() => onNavigate('review')}
+                      >
+                        审核 ›
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                {/* 有活跃离线任务时展开实时进度 */}
+                {activeOffline.length > 0 ? (
+                  <div className="offline-mini-list">
+                    {activeOffline.slice(0, 2).map((task) => {
+                      const pct = taskProgressPct(task);
+                      return (
+                        <button
+                          key={task.info_hash || task.url || task.name}
+                          type="button"
+                          className="off-mini-row"
+                          onClick={() => onNavigate('offline')}
+                        >
+                          <div className="off-mini-head">
+                            <span className="mono trunc">
+                              {task.name || task.info_hash || '离线任务'}
+                            </span>
+                            <span className="mono tnum off-mini-pct">{pct}%</span>
+                          </div>
+                          <div className="prism-prog-bar is-thin">
+                            <i style={{ width: `${pct}%` }} />
+                          </div>
+                        </button>
+                      );
+                    })}
+                    {activeOfflineBytes > 0 ? (
+                      <div className="status-sub-meta mono tnum">
+                        活跃总计 {formatBytes(activeOfflineBytes)}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {/* 有待确认条目时展开快捷批准 */}
+                {reviewItems.length > 0 ? (
+                  <div className="review-mini-list">
+                    {reviewItems.slice(0, 1).map((item) => {
+                      const norm = normalizeReviewItem(item);
+                      const title =
+                        norm.movie?.title || item.manual_title || item.source_name;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`review-mini-row${
+                            clearingReviewId === item.id ? ' is-cleared' : ''
+                          }`}
+                        >
+                          <ReviewMiniCover item={item} />
+                          <div className="review-mini-meta">
+                            <div className="review-mini-top">
+                              <span className="prism-badge b-warn mono">
+                                {norm.effectiveNumber || '待识别'}
+                              </span>
+                              <strong className="trunc" title={title}>
+                                {title}
+                              </strong>
+                            </div>
+                          </div>
+                          <div className="review-mini-actions">
+                            <button
+                              type="button"
+                              className="p-btn is-xs is-ok"
+                              disabled={approvingId === item.id}
+                              onClick={(e) => void handleQuickApprove(item, e)}
+                            >
+                              <Check size={12} />
+                              批准
+                            </button>
+                            <button
+                              type="button"
+                              className="p-btn is-xs"
+                              onClick={() => onOpenReview(item.id)}
+                            >
+                              查看
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : reviewFailed ? (
+                  <div className="status-inline-pill is-warn">
+                    <span>待确认队列读取失败</span>
                     <button
                       type="button"
                       className="overview-link-btn"
                       onClick={() => onNavigate('review')}
                     >
-                      进入审核 ›
+                      前往处理 ›
                     </button>
                   </div>
+                ) : null}
 
-                  {reviewItems.length > 0 ? (
-                    <div className="review-mini-list">
-                      {reviewItems.slice(0, 2).map((item) => {
-                        const norm = normalizeReviewItem(item);
-                        const title =
-                          norm.movie?.title || item.manual_title || item.source_name;
-                        return (
-                          <div
-                            key={item.id}
-                            className={`review-mini-row${
-                              clearingReviewId === item.id ? ' is-cleared' : ''
-                            }`}
-                          >
-                            <ReviewMiniCover item={item} />
-                            <div className="review-mini-meta">
-                              <div className="review-mini-top">
-                                <span className="prism-badge b-warn mono">
-                                  {norm.effectiveNumber || '待识别'}
-                                </span>
-                                <strong className="trunc" title={title}>
-                                  {title}
-                                </strong>
-                              </div>
-                              <div className="review-mini-reason trunc" title={item.reason}>
-                                {item.reason || '等待人工核验确认入库'}
-                              </div>
-                            </div>
-                            <div className="review-mini-actions">
-                              <button
-                                type="button"
-                                className="p-btn is-xs is-ok"
-                                disabled={approvingId === item.id}
-                                onClick={(e) => void handleQuickApprove(item, e)}
-                              >
-                                <Check size={12} />
-                                {approvingId === item.id ? '处理中' : '批准'}
-                              </button>
-                              <button
-                                type="button"
-                                className="p-btn is-xs"
-                                onClick={() => onOpenReview(item.id)}
-                              >
-                                查看
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : reviewFailed ? (
-                    <div className="status-inline-pill is-warn">
-                      <span>待确认队列读取失败</span>
+                {/* 资产维护速览 2x2 */}
+                <div className="maint-grid-2x2" aria-label="资产维护速览">
+                  <button
+                    type="button"
+                    className="maint-cell"
+                    onClick={() => onNavigate('maintenance', 'backfill')}
+                    title={`缺海报 ${numberFmt.format(missingPoster)} · 缺 NFO ${numberFmt.format(missingNfo)}`}
+                  >
+                    <span className="maint-cell-label">缺元数据</span>
+                    <strong className={`tnum${missingCore > 0 ? ' is-warn' : ''}`}>
+                      {numberFmt.format(missingCore)}
+                    </strong>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="maint-cell"
+                    onClick={() => onNavigate('maintenance', 'cleanup')}
+                  >
+                    <span className="maint-cell-label">重复文件</span>
+                    <strong className={`tnum${dupCount > 0 ? ' is-warn' : ''}`}>
+                      {numberFmt.format(dupCount)}
+                    </strong>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="maint-cell"
+                    onClick={() => onNavigate('maintenance', 'cleanup:deadlinks')}
+                  >
+                    <span className="maint-cell-label">失效链接</span>
+                    <strong className={`tnum${deadlinkCount > 0 ? ' is-warn' : ''}`}>
+                      {numberFmt.format(deadlinkCount)}
+                    </strong>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="maint-cell"
+                    onClick={() =>
+                      panel.emby_enabled
+                        ? onNavigate('maintenance', 'emby')
+                        : onNavigate('settings', 'streaming&sub=emby')
+                    }
+                  >
+                    <span className="maint-cell-label">Emby 待同步</span>
+                    {panel.emby_enabled ? (
+                      <strong className={`tnum${embyPendingCount > 0 ? ' is-accent' : ''}`}>
+                        {numberFmt.format(embyPendingCount)}
+                      </strong>
+                    ) : (
+                      <span className="maint-cell-muted">未启用</span>
+                    )}
+                  </button>
+                </div>
+
+                {/* 6 项自定义快捷入口（3x2） */}
+                <div className="shortcut-grid-inline" aria-label="常用功能快捷入口">
+                  {shortcutIds.map((id) => {
+                    const entry = shortcuts[id];
+                    if (!entry) return null;
+                    const { name, icon: Icon, page, tab } = entry;
+                    return (
                       <button
+                        key={id}
                         type="button"
-                        className="overview-link-btn"
-                        onClick={() => onNavigate('review')}
+                        className="shortcut-tile"
+                        data-testid={
+                          page === 'organize' && tab === 'inbox'
+                            ? 'overview-goto-manual-inbox'
+                            : undefined
+                        }
+                        onClick={() => {
+                          if (page === 'new') onNewOffline();
+                          else onNavigate(page, tab);
+                        }}
                       >
-                        前往处理 ›
+                        <span className={`shortcut-tile-icon tint-${id % 6}`}>
+                          <Icon size={14} />
+                        </span>
+                        <span className="shortcut-tile-label trunc">{name}</span>
                       </button>
-                    </div>
-                  ) : pendingCount > 0 ? (
-                    <div className="status-inline-pill">
-                      <span>正在读取待确认队列…</span>
-                    </div>
-                  ) : (
-                    <div className="status-inline-pill is-ok">
-                      <CheckCircle2 size={14} />
-                      <span>全部已处理，暂无待确认项</span>
-                    </div>
-                  )}
-                </section>
-
-                {/* 3. 资产维护速览 */}
-                <section className="status-section" aria-label="资产维护速览">
-                  <div className="status-sec-head">
-                    <div className="status-sec-title">
-                      <ShieldCheck size={13} />
-                      <span>资产维护速览</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="overview-link-btn"
-                      onClick={() => onNavigate('maintenance', 'backfill')}
-                    >
-                      前往维护 ›
-                    </button>
-                  </div>
-
-                  <div className="maint-grid-2x2">
-                    <button
-                      type="button"
-                      className="maint-cell"
-                      onClick={() => onNavigate('maintenance', 'backfill')}
-                      title={`缺海报 ${numberFmt.format(missingPoster)} · 缺 NFO ${numberFmt.format(missingNfo)}`}
-                    >
-                      <span className="maint-cell-label">缺封面/元数据</span>
-                      <strong className={`tnum${missingCore > 0 ? ' is-warn' : ''}`}>
-                        {numberFmt.format(missingCore)}
-                      </strong>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="maint-cell"
-                      onClick={() => onNavigate('maintenance', 'cleanup')}
-                    >
-                      <span className="maint-cell-label">重复文件</span>
-                      <strong className={`tnum${dupCount > 0 ? ' is-warn' : ''}`}>
-                        {numberFmt.format(dupCount)}
-                      </strong>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="maint-cell"
-                      onClick={() => onNavigate('maintenance', 'cleanup:deadlinks')}
-                    >
-                      <span className="maint-cell-label">失效链接</span>
-                      <strong className={`tnum${deadlinkCount > 0 ? ' is-warn' : ''}`}>
-                        {numberFmt.format(deadlinkCount)}
-                      </strong>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="maint-cell"
-                      onClick={() =>
-                        panel.emby_enabled
-                          ? onNavigate('maintenance', 'emby')
-                          : onNavigate('settings', 'notify')
-                      }
-                    >
-                      <span className="maint-cell-label">待同步 Emby</span>
-                      {panel.emby_enabled ? (
-                        <strong className={`tnum${embyPendingCount > 0 ? ' is-accent' : ''}`}>
-                          {numberFmt.format(embyPendingCount)}
-                        </strong>
-                      ) : (
-                        <span className="maint-cell-muted">未启用</span>
-                      )}
-                    </button>
-                  </div>
-                </section>
+                    );
+                  })}
+                </div>
               </div>
             </article>
-          </div>
+          </section>
 
           {ledgerOpen ? <CapacityDialog close={() => setLedgerOpen(false)} /> : null}
           {shortcutsOpen ? (

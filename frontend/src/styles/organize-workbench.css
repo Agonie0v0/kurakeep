@@ -835,7 +835,7 @@
 
 /* 悬浮未保存提示栏（桌面端贴底 18px，移动端位于底栏上方 72px） */
 .ow-page .kk-dirty-bar {
-  bottom: 18px;
+  bottom: 80px;
   border-radius: 999px;
   background: var(--prism-dock-bg);
   backdrop-filter: blur(28px) saturate(200%);
@@ -889,7 +889,7 @@
 
 @media (max-width: 1023px) {
   .ow-page .kk-dirty-bar {
-    bottom: 72px;
+    bottom: 76px;
   }
 }
 

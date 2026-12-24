@@ -105,7 +105,7 @@ function ArcPosterImage({
       ) : null}
       {!loaded ? (
         <span className="arc-placeholder-icon" aria-hidden="true">
-          <Clapperboard size={28} />
+          <Clapperboard size={30} />
         </span>
       ) : null}
     </div>
@@ -123,12 +123,14 @@ export function PrismCoverflow({
   onOpenLibrary,
   onOpenSetupWizard,
 }: PrismCoverflowProps) {
-  const arcItems = useMemo(() => items.slice(0, 7), [items]);
+  const arcItems = useMemo(() => items.slice(0, 9), [items]);
   const count = arcItems.length;
   const { privacyLevel } = usePrismState();
   const { getMeta } = useCategories();
 
-  const [arcIdx, setArcIdx] = useState<number>(() => (count >= 3 ? 2 : 0));
+  const [arcIdx, setArcIdx] = useState<number>(() =>
+    count >= 5 ? Math.min(4, Math.floor(count / 2)) : count >= 3 ? 1 : 0,
+  );
   const [peekFront, setPeekFront] = useState(false);
 
   const arenaRef = useRef<HTMLDivElement | null>(null);
@@ -137,7 +139,6 @@ export function PrismCoverflow({
   const wheelLockRef = useRef(0);
   const initializedRef = useRef(false);
 
-  // 首次有数据时居中定位到第 3 张（7 卡对称中心）；后续数量变化时安全夹紧
   useEffect(() => {
     if (count === 0) {
       setArcIdx(0);
@@ -145,7 +146,7 @@ export function PrismCoverflow({
     }
     if (!initializedRef.current) {
       initializedRef.current = true;
-      setArcIdx(count >= 3 ? 2 : 0);
+      setArcIdx(count >= 5 ? Math.min(4, Math.floor(count / 2)) : count >= 3 ? 1 : 0);
       return;
     }
     setArcIdx((prev) => (prev >= count ? Math.max(0, count - 1) : prev));
@@ -155,12 +156,10 @@ export function PrismCoverflow({
   const focusedItem = count > 0 ? arcItems[safeIdx] : undefined;
   const focusedCategory = focusedItem ? getMeta(focusedItem.media_type) : null;
 
-  // 切换隐私模式时重置单卡查看状态
   useEffect(() => {
     setPeekFront(false);
   }, [privacyLevel]);
 
-  // 将当前焦点的配色同步到全局背景调色板，卸载时复原
   const activePalette = useMemo(
     () =>
       focusedItem
@@ -188,7 +187,6 @@ export function PrismCoverflow({
     [count],
   );
 
-  // 键盘左右方向键切换焦点卡片（输入框或弹窗打开时自动避让）
   useEffect(() => {
     if (count <= 1) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -212,7 +210,6 @@ export function PrismCoverflow({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [count, stepArc]);
 
-  // 非被动滚轮监听：横向/纵向滚轮切换轮播卡片
   useEffect(() => {
     const el = arenaRef.current;
     if (!el || count <= 1) return;
@@ -220,7 +217,7 @@ export function PrismCoverflow({
       const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
       if (Math.abs(delta) < 12) return;
       const now = Date.now();
-      if (now - wheelLockRef.current < 220) {
+      if (now - wheelLockRef.current < 210) {
         e.preventDefault();
         return;
       }
@@ -231,14 +228,6 @@ export function PrismCoverflow({
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
   }, [count, stepArc]);
-
-  const handleCardPointerMove = (e: ReactPointerEvent<HTMLElement>) => {
-    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
-    const el = e.currentTarget;
-    const r = el.getBoundingClientRect();
-    el.style.setProperty('--mx', `${Math.round(e.clientX - r.left)}px`);
-    el.style.setProperty('--my', `${Math.round(e.clientY - r.top)}px`);
-  };
 
   const handleArenaPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const el = arenaRef.current;
@@ -284,44 +273,10 @@ export function PrismCoverflow({
   const privacyMeta = PRIVACY_LEVEL_META[privacyLevel];
 
   return (
-    <section
-      className="crystal-lens coverflow-card"
-      aria-label="最近入库封面轮播"
-      onPointerMove={handleCardPointerMove}
-    >
+    <section className="coverflow-stage" aria-label="最近入库封面轮播">
       <div className="coverflow-halo" aria-hidden="true" />
+      <div className="coverflow-floor" aria-hidden="true" />
 
-      {/* Header Micro-Row */}
-      <div className="coverflow-head">
-        <div className="coverflow-head-left">
-          <span className="lens-title">
-            <Clapperboard size={15} />
-            最近入库
-          </span>
-          <span className="prism-badge tnum">
-            {count > 0 ? `最新 ${count} 部` : '0 部'}
-          </span>
-        </div>
-
-        <div className="coverflow-head-right">
-          <span className="coverflow-privacy-note trunc" title={privacyMeta.tip}>
-            隐私遮罩：{privacyMeta.label}
-          </span>
-          <button
-            type="button"
-            className="prism-glass-orb coverflow-icon-btn"
-            data-testid="overview-refresh-btn"
-            disabled={refreshing}
-            onClick={onRefresh}
-            aria-label="刷新概览"
-            title="刷新概览"
-          >
-            <RefreshCw size={13} className={refreshing ? 'kk-spin' : ''} />
-          </button>
-        </div>
-      </div>
-
-      {/* Main 3D Carousel or Clean Empty Onboarding */}
       {count > 0 ? (
         <div
           ref={arenaRef}
@@ -336,7 +291,7 @@ export function PrismCoverflow({
             let off = (idx - safeIdx + count) % count;
             if (off > count / 2) off -= count;
             const d = Math.abs(off);
-            const hide = d > 3;
+            const hide = d > 4;
             const isFront = off === 0;
             const pal = paletteForKey(item.jav_number || item.id || item.original_name);
             const actorsText =
@@ -347,7 +302,7 @@ export function PrismCoverflow({
             const cardStyle = {
               '--i': off,
               '--d': d,
-              zIndex: 10 - d,
+              zIndex: 12 - d,
               opacity: hide ? 0 : 1,
               pointerEvents: hide ? 'none' : 'auto',
             } as CSSProperties;
@@ -356,7 +311,9 @@ export function PrismCoverflow({
               <button
                 key={item.id}
                 type="button"
-                className={`arc-card${isFront && peekFront ? ' is-peek' : ''}`}
+                className={`arc-card${isFront && peekFront ? ' is-peek' : ''}${
+                  d === 4 ? ' is-outer-4' : d === 3 ? ' is-outer-3' : ''
+                }`}
                 data-testid="overview-poster-card"
                 data-front={isFront ? 'true' : 'false'}
                 style={cardStyle}
@@ -405,9 +362,9 @@ export function PrismCoverflow({
           })}
         </div>
       ) : (
-        <div className="coverflow-empty" data-testid="overview-poster-wall">
+        <div className="crystal-lens coverflow-empty" data-testid="overview-poster-wall">
           <div className="coverflow-empty-emblem" aria-hidden="true">
-            <Clapperboard size={24} />
+            <Clapperboard size={26} />
           </div>
           <div className="coverflow-empty-copy">
             <h2>欢迎使用 KuraKeep</h2>
@@ -429,7 +386,7 @@ export function PrismCoverflow({
               <button
                 type="button"
                 className="p-btn is-sm is-prism"
-                onClick={() => onNavigate('organize', 'routes')}
+                onClick={() => onNavigate('settings', 'storage')}
               >
                 <FolderOpen size={14} />
                 设置整理目录
@@ -460,9 +417,9 @@ export function PrismCoverflow({
         </div>
       )}
 
-      {/* Integrated Sleek Bottom Strip */}
-      <div className="coverflow-strip" aria-label="轮播控制条">
-        <div className="coverflow-strip-left">
+      {/* Floating Frosted Glass Hero Control Ribbon */}
+      <div className="hero-ribbon" aria-label="轮播控制条">
+        <div className="hero-ribbon-left">
           <div className="coverflow-step-group">
             <button
               type="button"
@@ -530,20 +487,20 @@ export function PrismCoverflow({
             </div>
           ) : (
             <div className="coverflow-strip-meta">
-              <span className="coverflow-strip-empty-note trunc">
+              <span className="coverflow-strip-empty-note trunc" title={privacyMeta.tip}>
                 {running
                   ? `${phaseLabel(status?.phase ?? '')} (${status?.processed ?? 0}/${status?.total || '—'})`
                   : configured && (showNext || status?.last_run_at)
                     ? showNext
                       ? `下次自动整理：${formatShortTime(status?.next_run_at)}`
                       : `上次整理：${formatShortTime(status?.last_run_at)}`
-                    : '完成配置并整理影片后将在此轮播最新封面'}
+                    : `隐私遮罩：${privacyMeta.label} · 整理入库后展示最新封面`}
               </span>
             </div>
           )}
         </div>
 
-        <div className="coverflow-strip-actions">
+        <div className="hero-ribbon-actions">
           {focusedItem && privacyLevel === 'hover' ? (
             <button
               type="button"
@@ -572,6 +529,18 @@ export function PrismCoverflow({
             onClick={() => onNavigate('library')}
           >
             进入媒体库 ›
+          </button>
+
+          <button
+            type="button"
+            className="prism-glass-orb coverflow-icon-btn"
+            data-testid="overview-refresh-btn"
+            disabled={refreshing}
+            onClick={onRefresh}
+            aria-label="刷新概览"
+            title="刷新概览"
+          >
+            <RefreshCw size={13} className={refreshing ? 'kk-spin' : ''} />
           </button>
         </div>
       </div>

@@ -255,7 +255,7 @@
 
 /* 悬浮批量操作栏（桌面端贴底 18px，移动端位于底栏上方 72px） */
 .selection-bar.prism-selection-bar {
-  bottom: 18px;
+  bottom: 80px;
   border-radius: 999px;
   padding: 0.5rem 0.625rem 0.5rem 1.125rem;
   background: var(--prism-dock-bg);
@@ -1148,7 +1148,7 @@
 
 @media (max-width: 1023px) {
   .selection-bar.prism-selection-bar {
-    bottom: 72px;
+    bottom: 76px;
   }
 }
 
