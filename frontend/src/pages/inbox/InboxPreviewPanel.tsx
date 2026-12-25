@@ -44,8 +44,11 @@ import {
   hasPendingReviewEdits,
   isNumberScrapeCategory,
   LOCKABLE_FIELD_OPTIONS,
+  matchesRawSourceName,
   parseReviewScrapedExtras,
+  reviewNeedsPlanBuild,
   splitSuffixParts,
+  stripSourceExt,
   type ChildCacheEntry,
   type DraftEdit,
   type RescrapeOverride,
@@ -128,14 +131,14 @@ function computePreviewTargetPath(
 
   if (!baseDir) {
     if (isUnclassified) {
-      const folder = draft.title.trim() || review.source_name.replace(/\.[^.]+$/, '');
+      const folder = draft.title.trim() || stripSourceExt(review.source_name) || review.source_name;
       return { targetPath: `/待分类/${folder}/${baseFile}`, dirty };
     }
     if (isNumberScrape) {
       const codeWithSuf = `${draftNum || savedNumber || '未识别'}${draftSuffix}`;
       return { targetPath: `/${catMeta.name}/${codeWithSuf}/${codeWithSuf}.mp4`, dirty };
     }
-    const folder = draft.title.trim() || review.source_name.replace(/\.[^.]+$/, '');
+    const folder = draft.title.trim() || stripSourceExt(review.source_name) || review.source_name;
     return { targetPath: `/${catMeta.name}/${folder}/${baseFile}`, dirty };
   }
 
@@ -285,25 +288,36 @@ export function InboxPreviewPanel({
   const oldPath = review.source_dir
     ? `${review.source_dir.replace(/\/+$/, '')}/${review.source_name}`
     : review.source_name;
+  const previewPrimaryFile = hasOrganizePlan
+    ? norm.previewFiles[0] || review.source_name
+    : filesMeta.videos[0] || filesMeta.subtitles[0] || review.source_name;
   const { targetPath, dirty } = computePreviewTargetPath(
     review,
     draft,
     norm.effectiveNumber,
     savedFullSuffix,
     Boolean(movie),
-    targetFiles[0] || review.source_name,
+    previewPrimaryFile,
     categories,
   );
+  const needsPlanBuild = reviewNeedsPlanBuild(review, draft, categories);
   const blockOrganizeWithoutNumber = !dirty && savedUnidentifiedScrape;
+  const blockOrganizeUnclassified = !dirty && isUnclassified;
+  const blockAction = blockOrganizeWithoutNumber || blockOrganizeUnclassified;
 
   const displayCode = isNumberScrape
     ? `${draft.number.trim() || norm.effectiveNumber || '待识别'}${activeFullSuffix}`
     : isTpdb
       ? (movie?.number || studio || '').trim()
       : '';
+  const previewDirTitle = (review.preview_target_dir || '')
+    .replace(/[\\/]+$/, '')
+    .split(/[\\/]/)
+    .filter(Boolean)
+    .pop();
   const displayTitle = isScrape
     ? movie?.title || draft.title.trim() || (isTpdb ? '未匹配 TPDB 场景' : '未匹配多源刮削片名')
-    : draft.title.trim() || movie?.title || review.manual_title || review.source_name;
+    : draft.title.trim() || movie?.title || previewDirTitle || review.manual_title || review.source_name;
   const candidateLabel =
     isTpdb || movie?.provider?.toUpperCase() === 'TPDB'
       ? 'TPDB 候选源（点击切换）'
@@ -643,11 +657,17 @@ export function InboxPreviewPanel({
               onChange={(e) => {
                 const nextType = e.target.value;
                 const nextMeta = getMeta(nextType);
-                const autoFallbackTitle = review.source_name.replace(/\.[^.]+$/, '').trim();
+                const nextIsNumberScrape =
+                  Boolean(nextType.trim()) && isNumberScrapeCategory(nextMeta);
+                const nextIsCleanOrArchive =
+                  Boolean(nextType.trim()) && nextMeta.pipeline !== 'scrape';
+                const hasCustomManualTitle =
+                  Boolean(review.manual_title?.trim()) &&
+                  !matchesRawSourceName(review.manual_title, review.source_name);
                 const shouldClearAutoTitle =
-                  isNumberScrapeCategory(nextMeta) &&
-                  !review.manual_title?.trim() &&
-                  draft.title.trim() === autoFallbackTitle;
+                  (nextIsNumberScrape || nextIsCleanOrArchive) &&
+                  !hasCustomManualTitle &&
+                  matchesRawSourceName(draft.title, review.source_name);
                 onDraftChange(
                   shouldClearAutoTitle ? { type: nextType, title: '' } : { type: nextType },
                   draft,
@@ -736,7 +756,7 @@ export function InboxPreviewPanel({
                   isTpdb
                     ? '输入 TPDB 场景标题或关键词…'
                     : catMeta.pipeline === 'clean'
-                      ? `输入${catMeta.name}整理标题（留空应用可自动清洗与翻译）…`
+                      ? '留空自动清洗广告域名与片名，或输入自定义标题…'
                       : isCleanOrArchive
                         ? `输入${catMeta.name}整理标题…`
                         : '先选择目标类型，或输入标题关键词…'
@@ -770,7 +790,11 @@ export function InboxPreviewPanel({
       <div className="stitch-diff-box" data-testid="review-path-diff">
         <div className="u-flex u-items-center u-between u-gap-2">
           <span className="t-label">整理路径预览</span>
-          {dirty ? <span className="stitch-pill is-warn">修改待重刮更新</span> : null}
+          {dirty ? (
+            <span className="stitch-pill is-warn">修改待重刮更新</span>
+          ) : needsPlanBuild ? (
+            <span className="stitch-pill is-warn">待生成计划（预估路径）</span>
+          ) : null}
         </div>
         <div className="stitch-diff-row">
           <span className="stitch-diff-tag is-old">原路径</span>
@@ -1188,11 +1212,15 @@ export function InboxPreviewPanel({
             <Button
               size="sm"
               loading={busyAction === 'dry'}
-              disabled={isBusy || engineRunning || blockOrganizeWithoutNumber}
+              disabled={isBusy || engineRunning || blockAction}
               title={
                 blockOrganizeWithoutNumber
                   ? '未识别出日区番号，请先补充番号/详情页链接，或切换至清洗分类'
-                  : undefined
+                  : blockOrganizeUnclassified
+                    ? '请先选择目标类型后再执行试运行'
+                    : needsPlanBuild || dirty
+                      ? '将先按当前表单生成整理计划并执行单条试运行（无需勾选左侧列表）'
+                      : '仅对当前条目执行单条试运行，不会移动或删除文件'
               }
               onClick={onDryRun}
             >
@@ -1211,18 +1239,22 @@ export function InboxPreviewPanel({
               size="sm"
               variant="primary"
               loading={busyAction === 'live'}
-              disabled={isBusy || engineRunning || blockOrganizeWithoutNumber}
+              disabled={isBusy || engineRunning || blockAction}
               data-testid="review-confirm-btn"
               title={
                 blockOrganizeWithoutNumber
                   ? '未识别出日区番号，请先补充番号/详情页链接，或切换至清洗分类'
-                  : dirty
-                    ? '检测到未应用的修改，点击将先更新预览'
-                    : undefined
+                  : blockOrganizeUnclassified
+                    ? '请先选择目标类型后再执行整理'
+                    : dirty
+                      ? '检测到未应用的修改，点击将先更新预览'
+                      : needsPlanBuild
+                        ? '当前条目尚未生成可执行整理计划，点击将先生成并刷新预览'
+                        : undefined
               }
               onClick={(e) => onLiveOrganize(e)}
             >
-              {dirty ? '应用修改并预览' : '开始整理'}
+              {dirty ? '应用修改并预览' : needsPlanBuild ? '生成计划并预览' : '开始整理'}
             </Button>
           </>
         ) : review.status === 'dismissed' && onRestore ? (
@@ -1354,14 +1386,17 @@ export function InboxUnscrapedInspector({
             onChange={(e) => {
               const nextType = e.target.value;
               const nextMeta = getMeta(nextType);
+              const nextIsUnclassified = !nextType.trim();
               const nextIsNumberScrape =
-                Boolean(nextType.trim()) && isNumberScrapeCategory(nextMeta);
-              const autoTitle = (
-                entry.guess_clean_title || entry.source_name.replace(/\.[^.]+$/, '')
-              ).trim();
-              if (nextIsNumberScrape && draft.title.trim() === autoTitle) {
+                !nextIsUnclassified && isNumberScrapeCategory(nextMeta);
+              const nextIsClean = !nextIsUnclassified && nextMeta.pipeline === 'clean';
+              const autoTitle = (entry.guess_clean_title || '').trim();
+              const isRawTitle = matchesRawSourceName(draft.title, entry.source_name);
+              if (nextIsNumberScrape && (draft.title.trim() === autoTitle || isRawTitle)) {
                 onDraftChange({ type: nextType, title: '' }, draft);
-              } else if (!nextIsNumberScrape && !draft.title.trim()) {
+              } else if (nextIsClean && isRawTitle) {
+                onDraftChange({ type: nextType, title: autoTitle }, draft);
+              } else if (!nextIsUnclassified && !nextIsNumberScrape && !draft.title.trim() && autoTitle) {
                 onDraftChange({ type: nextType, title: autoTitle }, draft);
               } else {
                 onDraftChange({ type: nextType }, draft);
@@ -1409,7 +1444,9 @@ export function InboxUnscrapedInspector({
                   ? '输入 TPDB 场景关键词'
                   : isUnclassified
                     ? '先选择目标分类或输入标题…'
-                    : `输入${catMeta.name}标题`
+                    : catMeta.pipeline === 'clean'
+                      ? '留空自动清洗广告域名与片名，或输入自定义标题…'
+                      : `输入${catMeta.name}标题`
               }
               aria-label="手动标题"
               onChange={(e) => onDraftChange({ title: e.target.value }, draft)}

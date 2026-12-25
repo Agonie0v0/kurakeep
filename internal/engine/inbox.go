@@ -1581,7 +1581,7 @@ func (e *Engine) planTargetReview(
 	}
 
 	aliases := e.loadTitleAliases(ctx)
-	plan, err := buildResourcePlan(ctx, entry, files, routeHint, cfg, scraperEng, advisor, planOptions{
+	planOpts := planOptions{
 		Article:        article,
 		LiveScrape:     liveScrape,
 		AllowAI:        true,
@@ -1595,7 +1595,28 @@ func (e *Engine) planTargetReview(
 		SourceParentID: sourceParentID,
 		SourceDirPath:  resolveSourceOSDir(client, entry, sourceParentID),
 		FileRelDirs:    fileRelDirs,
-	})
+	}
+	var existingRev *db.ReviewItem
+	var preservedManualNum, preservedManualTitle, preservedManualType, manualConflictReason string
+	if !target.ForceRoute && e.db != nil {
+		sourceKey := fmt.Sprintf("%s:%s:%s", backend, routeHint, sourceID)
+		if revFound, findErr := e.db.FindPendingReviewBySource(ctx, backend, sourceKey, sourceID); findErr == nil && revFound != nil {
+			existingRev = revFound
+			hasManualOverride := strings.TrimSpace(existingRev.ManualType) != "" ||
+				strings.TrimSpace(existingRev.ManualNumber) != "" ||
+				strings.TrimSpace(existingRev.ManualTitle) != ""
+			if article == nil {
+				preservedManualNum, preservedManualTitle, preservedManualType, manualConflictReason = applyPreservedManualReviewOptions(cfg, existingRev, &planOpts)
+			} else if hasManualOverride {
+				// Article download/settling checks already passed above; honor the user's explicit
+				// manual classification/edits instead of clobbering back into an ambiguous Article draft.
+				article = nil
+				planOpts.Article = nil
+				preservedManualNum, preservedManualTitle, preservedManualType, manualConflictReason = applyPreservedManualReviewOptions(cfg, existingRev, &planOpts)
+			}
+		}
+	}
+	plan, err := buildResourcePlan(ctx, entry, files, routeHint, cfg, scraperEng, advisor, planOpts)
 	if err != nil {
 		return nil, nil, entry, err
 	}
@@ -1608,14 +1629,32 @@ func (e *Engine) planTargetReview(
 	if len(fileRelDirs) > 0 {
 		plan.FileRelDirs = fileRelDirs
 	}
+	if manualConflictReason != "" {
+		plan.Conflict = true
+		plan.NeedsReview = true
+		plan.Reason = manualConflictReason
+	} else if preservedManualNum != "" && plan.Movie != nil && !metadata.SameNumber(plan.Movie.Number, preservedManualNum) {
+		plan.Conflict = true
+		plan.NeedsReview = true
+		plan.Reason = fmt.Sprintf("手动指定番号 %s 与刮削详情番号 %s 不一致，请重新核对", preservedManualNum, plan.Movie.Number)
+	}
 	if plan.NoVideo {
 		return nil, plan, entry, errors.New("未找到大于最小体积的视频文件")
 	}
 	if articleOrigin && article == nil && len(plan.Junk) > 0 {
 		minBytes := int64(max(0, cfg.Engine.MinVideoMB)) * 1024 * 1024
+		cleanBelowMinSize := minBytes > 0 && strings.EqualFold(cfg.CategoryPipeline(plan.MediaType), config.PipelineClean)
 		filtered := plan.Junk[:0]
 		for _, jf := range plan.Junk {
-			if jf.IsDir || (!plan.isSupersededSub(jf.ID) && isAlwaysProtectedFile(jf.Name)) || (cleaner.IsVideo(jf.Name) && jf.Size >= minBytes) {
+			if jf.IsDir || (cleaner.IsVideo(jf.Name) && jf.Size >= minBytes) {
+				plan.ProtectedFiles = append(plan.ProtectedFiles, jf)
+				continue
+			}
+			if cleanBelowMinSize && jf.Size < minBytes && filepathExtLower(jf.Name) != ".strm" {
+				filtered = append(filtered, jf)
+				continue
+			}
+			if !plan.isSupersededSub(jf.ID) && isAlwaysProtectedFile(jf.Name) {
 				plan.ProtectedFiles = append(plan.ProtectedFiles, jf)
 				continue
 			}
@@ -1649,6 +1688,17 @@ func (e *Engine) planTargetReview(
 		reason = "低置信度番号，请人工复核"
 	}
 	rev := buildReviewItemFromPlan(backend, sourceDir, entry, routeHint, files, plan, reason)
+	if existingRev != nil {
+		if rev.ManualNumber == "" {
+			rev.ManualNumber = preservedManualNum
+		}
+		if rev.ManualType == "" {
+			rev.ManualType = preservedManualType
+		}
+		if rev.ManualTitle == "" {
+			rev.ManualTitle = preservedManualTitle
+		}
+	}
 	if target.ForceRoute && routeHint != "mixed" {
 		rev.ManualType = routeHint
 	}

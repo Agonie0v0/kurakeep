@@ -897,3 +897,195 @@ func TestEmbySyncSkipsFetchWithoutPrimaryImageDownloadsRemoteAndForceOverwrites(
 		t.Fatalf("OnlyMissing=false must force-overwrite Emby Primary image, got %v", fake.uploadedImages["ep-overwrite"])
 	}
 }
+
+func TestEmbyBackfillStalePersonID500FallbackAndSelfHeal(t *testing.T) {
+	const apiKey = "emby-500-fallback-key"
+	localJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0xFF, 0xD9}
+
+	newRealEmbyService := func(t *testing.T, handler http.HandlerFunc) (*Service, *db.DB) {
+		t.Helper()
+		srv := httptest.NewServer(handler)
+		t.Cleanup(srv.Close)
+
+		dir := t.TempDir()
+		database, err := db.Open(dir)
+		if err != nil {
+			t.Fatalf("db.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = database.Close() })
+
+		client := emby.NewClient(emby.Options{
+			Enabled: true,
+			BaseURL: srv.URL,
+			APIKey:  apiKey,
+		})
+		svc := New(
+			database,
+			func(context.Context) (config.AppConfig, error) { return config.AppConfig{}, nil },
+			func(config.AppConfig) EmbyClient { return client },
+			dir,
+		)
+		return svc, database
+	}
+
+	t.Run("stale EmbyPersonID 500 + FindPersonByName not found clears ID and marks not_found", func(t *testing.T) {
+		ctx := context.Background()
+		svc, database := newRealEmbyService(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			switch r.URL.Path {
+			case "/Users":
+				_, _ = w.Write([]byte(`[{"Id":"u-1","Name":"admin"}]`))
+			case "/Users/u-1/Items/stale-kaede", "/Items/stale-kaede":
+				w.WriteHeader(http.StatusInternalServerError)
+			case "/Items":
+				if r.URL.Query().Get("Ids") == "stale-kaede" {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				// Fallback SearchTerm query returns empty list (orphaned 0-movie actor removed from Emby).
+				_, _ = w.Write([]byte(`{"TotalRecordCount":0,"Items":[]}`))
+			case "/Persons/松島かえで":
+				w.WriteHeader(http.StatusInternalServerError)
+			case "/Persons":
+				_, _ = w.Write([]byte(`{"TotalRecordCount":0,"Items":[]}`))
+			default:
+				http.NotFound(w, r)
+			}
+		})
+
+		created, err := svc.UpsertActor(ctx, ActorInput{Name: "松島かえで"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.writeActorAvatar(created.ID, localJPEG); err != nil {
+			t.Fatal(err)
+		}
+		adb, _ := database.GetActor(ctx, created.ID)
+		adb.AvatarCache = svc.actorAvatarRelPath(created.ID)
+		adb.EmbyPersonID = "stale-kaede"
+		adb.EmbySyncStatus = "synced"
+		if err := database.UpsertActor(ctx, adb); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := svc.StartEmbyBackfill(ctx, EmbyBackfillOptions{PushToEmby: true}); err != nil {
+			t.Fatalf("StartEmbyBackfill: %v", err)
+		}
+		if err := svc.WaitEmbyBackfill(ctx); err != nil {
+			t.Fatal(err)
+		}
+		st := svc.GetEmbySyncStatus()
+		if st.NotFound != 1 || st.Failed != 0 || st.Synced != 0 {
+			t.Fatalf("expected NotFound=1 Failed=0 Synced=0, got %+v", st)
+		}
+		got, err := svc.GetActor(ctx, created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.EmbySyncStatus != "not_found" || got.EmbyPersonID != "" {
+			t.Fatalf("expected emby_sync_status=not_found and empty emby_person_id, got status=%q id=%q",
+				got.EmbySyncStatus, got.EmbyPersonID)
+		}
+	})
+
+	t.Run("stale EmbyPersonID 500 + FindPersonByName returns new ID self-heals and uploads avatar", func(t *testing.T) {
+		ctx := context.Background()
+		var uploadedToNewID atomic.Bool
+
+		svc, database := newRealEmbyService(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			switch {
+			case r.URL.Path == "/Users":
+				_, _ = w.Write([]byte(`[{"Id":"u-1","Name":"admin"}]`))
+			case r.URL.Path == "/Users/u-1/Items/old-pid-500" || r.URL.Path == "/Items/old-pid-500":
+				w.WriteHeader(http.StatusInternalServerError)
+			case r.URL.Path == "/Items" && r.URL.Query().Get("Ids") == "old-pid-500":
+				w.WriteHeader(http.StatusInternalServerError)
+			case r.URL.Path == "/Persons/松島かえで":
+				w.WriteHeader(http.StatusInternalServerError)
+			case r.URL.Path == "/Persons" && r.URL.Query().Get("SearchTerm") == "松島かえで":
+				_, _ = w.Write([]byte(`{"TotalRecordCount":1,"Items":[{"Id":"new-pid-200","Name":"松島かえで"}]}`))
+			case r.Method == http.MethodPost && r.URL.Path == "/Items/new-pid-200/Images/Primary":
+				uploadedToNewID.Store(true)
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		})
+
+		created, err := svc.UpsertActor(ctx, ActorInput{Name: "松島かえで"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.writeActorAvatar(created.ID, localJPEG); err != nil {
+			t.Fatal(err)
+		}
+		adb, _ := database.GetActor(ctx, created.ID)
+		adb.AvatarCache = svc.actorAvatarRelPath(created.ID)
+		adb.EmbyPersonID = "old-pid-500"
+		adb.EmbySyncStatus = "failed"
+		if err := database.UpsertActor(ctx, adb); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := svc.StartEmbyBackfill(ctx, EmbyBackfillOptions{PushToEmby: true}); err != nil {
+			t.Fatalf("StartEmbyBackfill: %v", err)
+		}
+		if err := svc.WaitEmbyBackfill(ctx); err != nil {
+			t.Fatal(err)
+		}
+		st := svc.GetEmbySyncStatus()
+		if st.Synced != 1 || st.Failed != 0 || st.NotFound != 0 {
+			t.Fatalf("expected Synced=1 Failed=0 NotFound=0, got %+v", st)
+		}
+		if !uploadedToNewID.Load() {
+			t.Fatal("expected local avatar to be uploaded to healed EmbyPersonID new-pid-200")
+		}
+		got, err := svc.GetActor(ctx, created.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.EmbyPersonID != "new-pid-200" || got.EmbySyncStatus != "synced" {
+			t.Fatalf("expected healed EmbyPersonID=new-pid-200 synced, got id=%q status=%q",
+				got.EmbyPersonID, got.EmbySyncStatus)
+		}
+	})
+
+	t.Run("all Emby endpoints 500 still reports Failed=1", func(t *testing.T) {
+		ctx := context.Background()
+		svc, database := newRealEmbyService(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		})
+
+		created, err := svc.UpsertActor(ctx, ActorInput{Name: "松島かえで"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		adb, _ := database.GetActor(ctx, created.ID)
+		adb.EmbyPersonID = "down-pid"
+		if err := database.UpsertActor(ctx, adb); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := svc.StartEmbyBackfill(ctx, EmbyBackfillOptions{PushToEmby: true}); err != nil {
+			t.Fatalf("StartEmbyBackfill: %v", err)
+		}
+		if err := svc.WaitEmbyBackfill(ctx); err != nil {
+			t.Fatal(err)
+		}
+		st := svc.GetEmbySyncStatus()
+		if st.Failed != 1 || st.Synced != 0 || st.NotFound != 0 || len(st.Errors) != 1 {
+			t.Fatalf("expected Failed=1 with 1 error when Emby is completely 500, got %+v", st)
+		}
+	})
+}

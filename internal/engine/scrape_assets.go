@@ -119,7 +119,7 @@ const (
 var ErrReviewDismissed = errors.New("该项目已被忽略，请先恢复并重新扫描预览")
 
 // ErrNoValidSnapshot means the review needs an executable preview before approval.
-var ErrNoValidSnapshot = errors.New("未找到可执行的整理预览，请先确认候选并重新扫描预览")
+var ErrNoValidSnapshot = errors.New("当前条目尚未生成可执行的整理计划（草稿状态），请先应用分类/标题或重新刮削生成预览后再执行")
 
 type planSnapshotInput struct {
 	Review     *db.ReviewItem
@@ -2152,9 +2152,17 @@ func (e *Engine) validateOrganizePlanSnapshot(
 	}
 	if artMatch.inSubtree || article != nil {
 		minBytes := int64(max(0, cfg.Engine.MinVideoMB)) * 1024 * 1024
+		cleanBelowMinSize := minBytes > 0 && strings.EqualFold(strings.TrimSpace(catCfg.Pipeline), config.PipelineClean)
 		filtered := snap.Junk[:0]
 		for _, jf := range snap.Junk {
-			if jf.IsDir || isAlwaysProtectedFile(jf.Name) || (cleaner.IsVideo(jf.Name) && jf.Size >= minBytes) {
+			if jf.IsDir || (cleaner.IsVideo(jf.Name) && jf.Size >= minBytes) {
+				continue
+			}
+			if cleanBelowMinSize && jf.Size < minBytes && filepathExtLower(jf.Name) != ".strm" {
+				filtered = append(filtered, jf)
+				continue
+			}
+			if isAlwaysProtectedFile(jf.Name) {
 				continue
 			}
 			if cfg.Engine.ProtectUnknownFiles && !isKnownJunkFile(jf, minBytes) {

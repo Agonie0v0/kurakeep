@@ -36,7 +36,8 @@ func captureInitialLocalCleanableHashes(ctx context.Context, client storage.Clie
 			continue
 		}
 		if cfg.Engine.ProtectUnknownFiles {
-			if !isKnownJunkFile(f, minBytes) && !jav.ParseSubtitle(f.Name).IsSub && !subtitle.ParseSubtitleFile(f.Name).IsSubtitle {
+			belowMinNonStrm := minBytes > 0 && f.Size < minBytes && filepathExtLower(f.Name) != ".strm"
+			if !belowMinNonStrm && !isKnownJunkFile(f, minBytes) && !jav.ParseSubtitle(f.Name).IsSub && !subtitle.ParseSubtitleFile(f.Name).IsSubtitle {
 				continue
 			}
 		} else if qualVideos == 1 && cleaner.IsVideo(f.Name) && f.Size >= minBytes {

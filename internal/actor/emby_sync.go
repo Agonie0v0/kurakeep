@@ -473,7 +473,9 @@ func (s *Service) lookupEmbyPerson(ctx context.Context, client EmbyClient, a db.
 			return &p, nil
 		}
 		if err != nil && !errors.Is(err, emby.ErrPersonNotFound) {
-			return nil, err
+			if ctx.Err() != nil || !emby.IsServerStatusError(err) {
+				return nil, err
+			}
 		}
 	}
 	p, err := client.FindPersonByName(ctx, a.Name)

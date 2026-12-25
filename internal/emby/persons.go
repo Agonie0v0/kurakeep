@@ -111,6 +111,17 @@ func isNotFoundStatusErr(err error) bool {
 	return errors.As(err, &se) && se.status == http.StatusNotFound
 }
 
+func isBadRequestStatusErr(err error) bool {
+	var se *httpStatusError
+	return errors.As(err, &se) && se.status == http.StatusBadRequest
+}
+
+// IsServerStatusError reports whether err is an Emby HTTP 5xx response error.
+func IsServerStatusError(err error) bool {
+	var se *httpStatusError
+	return errors.As(err, &se) && se.status >= http.StatusInternalServerError && se.status <= 599
+}
+
 func validatePersonID(personID string) (string, error) {
 	id := strings.TrimSpace(personID)
 	if !validItemIDRegex.MatchString(id) {
@@ -153,7 +164,7 @@ func (c *Client) doSend(ctx context.Context, method, endpoint, contentType strin
 	return respBody, nil
 }
 
-// ListPersons pages through Emby persons via GET /Persons (falling back to /Items?IncludeItemTypes=Person on 404).
+// ListPersons pages through Emby persons via GET /Persons (falling back to /Items?IncludeItemTypes=Person on 404 or 5xx).
 func (c *Client) ListPersons(ctx context.Context, q PersonQuery) (PersonListResult, error) {
 	if err := c.checkReady(); err != nil {
 		return PersonListResult{}, err
@@ -186,7 +197,7 @@ func (c *Client) ListPersons(ctx context.Context, q PersonQuery) (PersonListResu
 	}
 
 	body, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Persons?"+params.Encode())
-	if err != nil && isNotFoundStatusErr(err) {
+	if err != nil && (isNotFoundStatusErr(err) || IsServerStatusError(err)) {
 		params.Set("IncludeItemTypes", "Person")
 		body, err = c.doGetJSON(ctx, c.opts.BaseURL+"/Items?"+params.Encode())
 	}
@@ -246,7 +257,7 @@ func normalizePersonExactName(raw string) string {
 }
 
 // FindPersonByName looks up GET /Persons/{name}, falling back to ListPersons(SearchTerm)
-// with exact normalized/case-insensitive name matching on 404; returns (nil, nil) if still not found.
+// with exact normalized/case-insensitive name matching on 404/400/5xx; returns (nil, nil) if still not found.
 func (c *Client) FindPersonByName(ctx context.Context, name string) (*Person, error) {
 	clean := strings.TrimSpace(name)
 	if clean == "" {
@@ -259,7 +270,7 @@ func (c *Client) FindPersonByName(ctx context.Context, name string) (*Person, er
 	params.Set("Fields", personFieldsParam)
 	body, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Persons/"+url.PathEscape(clean)+"?"+params.Encode())
 	if err != nil {
-		if !isNotFoundStatusErr(err) {
+		if !isNotFoundStatusErr(err) && !isBadRequestStatusErr(err) && !IsServerStatusError(err) {
 			return nil, err
 		}
 		listRes, listErr := c.ListPersons(ctx, PersonQuery{
@@ -330,13 +341,18 @@ func (c *Client) fetchRawItem(ctx context.Context, itemID string) (map[string]an
 		if len(env.Items) > 0 && env.Items[0] != nil {
 			return env.Items[0], nil
 		}
-	} else if !isNotFoundStatusErr(err) {
+		return nil, ErrPersonNotFound
+	}
+	if isAuthStatusErr(err) {
+		return nil, err
+	}
+	if !isNotFoundStatusErr(err) && !isBadRequestStatusErr(err) && !IsServerStatusError(err) {
 		return nil, err
 	}
 
 	directBody, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Items/"+url.PathEscape(itemID))
 	if err != nil {
-		if isNotFoundStatusErr(err) {
+		if isNotFoundStatusErr(err) || isBadRequestStatusErr(err) {
 			return nil, ErrPersonNotFound
 		}
 		return nil, err

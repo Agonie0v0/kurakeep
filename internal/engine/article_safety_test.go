@@ -81,15 +81,38 @@ func TestArticleKeepsAttachments(t *testing.T) {
 	ms.addFile(folder, "Willow.mp4", 20<<20, 100)
 	ms.addFile(folder, "notes.zip", 2<<20, 100)
 	ms.addFile(folder, "movie.nfo", 1024, 100)
+	// With MinVideoMB = 1 (from newArticleSafetyEngine) on CN clean pipeline:
+	// >= 1MB notes.zip stays protected while < 1MB movie.nfo is cleaned directly.
 	run, err := eng.RunOnce(t.Context(), nil, "scheduler")
-	if err != nil || run.IngestedCount != 1 || run.DeletedCount != 0 {
+	if err != nil || run.IngestedCount != 1 || run.DeletedCount != 1 {
 		t.Fatalf("run = %+v, err = %v", run, err)
 	}
-	if got := testNames(ms.listChildrenByPath(folder)); !slices.Equal(got, []string{"movie.nfo", "notes.zip"}) {
-		t.Fatalf("source attachments = %v", got)
+	if got := testNames(ms.listChildrenByPath(folder)); !slices.Equal(got, []string{"notes.zip"}) {
+		t.Fatalf("source attachments (>= MinVideoMB) = %v", got)
 	}
 	if got := testNames(ms.listChildrenByPath("/library/cn/Willow")); !slices.Equal(got, []string{"Willow.mp4"}) {
 		t.Fatalf("library = %v", got)
+	}
+
+	// When MinVideoMB = 0 (no size limit), all attachments including small .nfo remain preserved.
+	cfg, err := eng.db.LoadConfig(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Engine.MinVideoMB = 0
+	if err := eng.db.SaveConfig(t.Context(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	folder2 := ms.addDir(leaf, "Cedar", 100)
+	ms.addFile(folder2, "Cedar.mp4", 20<<20, 100)
+	ms.addFile(folder2, "notes.zip", 2<<20, 100)
+	ms.addFile(folder2, "movie.nfo", 1024, 100)
+	run2, err := eng.RunOnce(t.Context(), nil, "scheduler")
+	if err != nil || run2.IngestedCount != 1 || run2.DeletedCount != 0 {
+		t.Fatalf("run2 (MinVideoMB=0) = %+v, err = %v", run2, err)
+	}
+	if got := testNames(ms.listChildrenByPath(folder2)); !slices.Equal(got, []string{"movie.nfo", "notes.zip"}) {
+		t.Fatalf("source attachments (MinVideoMB=0) = %v", got)
 	}
 }
 

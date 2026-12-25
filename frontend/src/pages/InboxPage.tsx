@@ -50,6 +50,8 @@ import {
   getDraftForReview,
   hasPendingReviewEdits,
   isNumberScrapeCategory,
+  matchesRawSourceName,
+  reviewNeedsPlanBuild,
   splitSuffixParts,
   type ConfirmActionState,
   type DraftEdit,
@@ -79,9 +81,7 @@ function getDefaultDraftForEntry(
   return {
     type,
     number: entry.guess_number.trim(),
-    title: isNumberScrape
-      ? ''
-      : (entry.guess_clean_title || entry.source_name.replace(/\.[^.]+$/, '')).trim(),
+    title: isUnclassified || isNumberScrape ? '' : (entry.guess_clean_title || '').trim(),
     suffix: guessParts.base,
     extra_suffix: guessParts.extra,
   };
@@ -437,6 +437,7 @@ export function InboxPage({
     draft: DraftEdit,
     fallbackSuffix: string | undefined,
     override?: RescrapeOverride,
+    rawSourceName?: string,
   ) => {
     const effectiveType = (override?.type ?? draft.type).trim();
     const catMeta = getMeta(effectiveType);
@@ -475,7 +476,13 @@ export function InboxPage({
         effectiveNum = fullSuffix ? `${baseNum}${fullSuffix}` : baseNum;
       }
     }
-    const manualTitle = (override?.title ?? draft.title).trim();
+    const rawManualTitle = (override?.title ?? draft.title).trim();
+    const manualTitle =
+      isCleanOrArchive &&
+      rawManualTitle &&
+      matchesRawSourceName(rawManualTitle, rawSourceName)
+        ? ''
+        : rawManualTitle;
     const scrapeUrl = (override?.url ?? draft.url ?? '').trim();
     const providers = (override?.providers ?? draft.providers ?? [])
       .map((p) => p.trim())
@@ -532,7 +539,12 @@ export function InboxPage({
         title: customDraft.title.trim(),
         suffix: customDraft.suffix,
       };
-      const { payload } = buildRescrapePayload(nextDraft, entry.guess_suffix);
+      const { payload } = buildRescrapePayload(
+        nextDraft,
+        entry.guess_suffix,
+        undefined,
+        entry.source_name,
+      );
       const updated = await api.rescrapeReview(created.id, { ...payload, plan_id: created.plan_id });
       browse.applyReviewUpdateToInbox(updated);
       setDrafts((prev) => {
@@ -566,6 +578,7 @@ export function InboxPage({
       draft,
       item.jav_suffix,
       override,
+      item.source_name,
     );
     queue.setReviewBusy(item.id, 'rescrape');
     if (browseKey) browse.setEntryBusy(browseKey, 'rescrape');
@@ -627,12 +640,32 @@ export function InboxPage({
   ) => {
     const currentDraft = getDraftForReview(drafts, item, categories);
     const needsRescrape = hasPendingReviewEdits(item, currentDraft, categories);
+    const needsPlanBuild = reviewNeedsPlanBuild(item, currentDraft, categories);
     let targetItem = item;
     try {
-      if (needsRescrape) {
+      if (needsRescrape || needsPlanBuild) {
         targetItem = await applyReviewRescrape(item, undefined, browseKey, true);
+        if (
+          targetItem.plan_status === 'draft' ||
+          !targetItem.plan_id ||
+          targetItem.plan_id <= 0
+        ) {
+          const msg =
+            targetItem.reason ||
+            '当前条目尚未生成可执行的整理计划，请核对目标分类设置或点击「扫描收件箱」';
+          if (rethrow) {
+            throw new Error(msg);
+          }
+          toast.error(dryRun ? '试运行失败' : '批准操作失败', msg);
+          return;
+        }
         if (!dryRun) {
-          toast.info('已更新预览，请核对后再次确认入库', targetItem.preview_target_dir || targetItem.source_name);
+          toast.info(
+            needsRescrape
+              ? '已更新预览，请核对后再次确认入库'
+              : '已生成整理计划，请核对目标路径与文件明细后再次确认入库',
+            targetItem.preview_target_dir || targetItem.source_name,
+          );
           return;
         }
       }
@@ -671,6 +704,34 @@ export function InboxPage({
     }
   };
 
+  const handleBatchDryRunQueue = async (ids: number[]) => {
+    if (ids.length === 0) return;
+    const latestPlanVersions: Record<number, number> = { ...queue.planVersions() };
+    const idSet = new Set(ids);
+    const itemsToBuild = queue.queueItems.filter((it) => {
+      if (!idSet.has(it.id)) return false;
+      const draft = getDraftForReview(drafts, it, categories);
+      return (
+        hasPendingReviewEdits(it, draft, categories) ||
+        reviewNeedsPlanBuild(it, draft, categories)
+      );
+    });
+    for (const it of itemsToBuild) {
+      try {
+        const updated = await applyReviewRescrape(it, undefined, undefined, true);
+        latestPlanVersions[updated.id] = updated.plan_id;
+      } catch {
+        // 忽略单条重算异常，避免阻塞其他条目；后续批处理会返回明确失败原因
+      }
+    }
+    await queue.handleBatchApproveReview(
+      ids,
+      true,
+      latestPlanVersions,
+      reviewApproveTask.adopt,
+    );
+  };
+
   const handleOrganizeUnscrapedWithDraft = async (
     entry: InboxEntry,
     dryRun: boolean,
@@ -692,7 +753,12 @@ export function InboxPage({
         title: customDraft.title.trim(),
         suffix: customDraft.suffix,
       };
-      const { payload } = buildRescrapePayload(nextDraft, entry.guess_suffix);
+      const { payload } = buildRescrapePayload(
+        nextDraft,
+        entry.guess_suffix,
+        undefined,
+        entry.source_name,
+      );
       const updated = await api.rescrapeReview(created.id, { ...payload, plan_id: created.plan_id });
       browse.applyReviewUpdateToInbox(updated);
       setDrafts((prev) => {
@@ -767,15 +833,14 @@ export function InboxPage({
       entry.review &&
       (entry.review_status === 'pending' || entry.review.status === 'pending')
     ) {
+      const entryDraft = getDraftForReview(drafts, entry.review, categories);
       openConfirm({
         kind: 'review-approve-one',
         item: entry.review,
         browseKey: entry.source_key,
-        hasPendingEdits: hasPendingReviewEdits(
-          entry.review,
-          getDraftForReview(drafts, entry.review, categories),
-          categories,
-        ),
+        hasPendingEdits:
+          hasPendingReviewEdits(entry.review, entryDraft, categories) ||
+          reviewNeedsPlanBuild(entry.review, entryDraft, categories),
       });
       return;
     }
@@ -1217,17 +1282,16 @@ export function InboxPage({
               onToggleSelectAll={queue.toggleQueueSelectAll}
               onToggleSelect={queue.toggleQueueSelect}
               onClearSelection={() => queue.setSelectedReviewIds(new Set())}
-              onLiveApproveOne={(it) =>
+              onLiveApproveOne={(it) => {
+                const itDraft = getDraftForReview(drafts, it, categories);
                 openConfirm({
                   kind: 'review-approve-one',
                   item: it,
-                  hasPendingEdits: hasPendingReviewEdits(
-                    it,
-                    getDraftForReview(drafts, it, categories),
-                    categories,
-                  ),
-                })
-              }
+                  hasPendingEdits:
+                    hasPendingReviewEdits(it, itDraft, categories) ||
+                    reviewNeedsPlanBuild(it, itDraft, categories),
+                });
+              }}
               onDismissOne={(it) => openConfirm({ kind: 'review-dismiss-one', item: it })}
               onRestoreOne={(it) => void queue.handleRestoreReviewOne(it)}
             />
@@ -1259,14 +1323,13 @@ export function InboxPage({
                 onDryRun={() => void handleApproveReviewWithDraft(item, true)}
                 onLiveOrganize={(event) => {
                   captureApprovePoint(event);
+                  const itemDraft = getDraftForReview(drafts, item, categories);
                   openConfirm({
                     kind: 'review-approve-one',
                     item,
-                    hasPendingEdits: hasPendingReviewEdits(
-                      item,
-                      getDraftForReview(drafts, item, categories),
-                      categories,
-                    ),
+                    hasPendingEdits:
+                      hasPendingReviewEdits(item, itemDraft, categories) ||
+                      reviewNeedsPlanBuild(item, itemDraft, categories),
                   });
                 }}
                 onDismiss={() => openConfirm({ kind: 'review-dismiss-one', item })}
@@ -1293,14 +1356,7 @@ export function InboxPage({
           onLiveBrowse={() => {}}
           onDismissBrowse={() => {}}
           onClearQueue={() => queue.setSelectedReviewIds(new Set())}
-          onDryRunQueue={() =>
-            void queue.handleBatchApproveReview(
-              queueSelectedIds,
-              true,
-              queue.planVersions(),
-              reviewApproveTask.adopt,
-            )
-          }
+          onDryRunQueue={() => void handleBatchDryRunQueue(queueSelectedIds)}
           onLiveQueue={(event) => {
             captureApprovePoint(event);
             openConfirm({

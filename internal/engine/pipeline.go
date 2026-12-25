@@ -764,12 +764,18 @@ func classifyNonKeptFiles(
 	protectUnknown bool,
 	isArticle bool,
 	allowExtraVideoAsJunk bool,
+	cleanBelowMinSize bool,
 ) {
 	for _, f := range files {
 		if f.IsDir {
 			continue
 		}
 		if _, ok := keptIDs[f.ID]; ok {
+			continue
+		}
+		isSub := jav.ParseSubtitle(f.Name).IsSub || subtitle.ParseSubtitleFile(f.Name).IsSubtitle
+		if cleanBelowMinSize && minBytes > 0 && f.Size < minBytes && filepathExtLower(f.Name) != ".strm" && !isSub {
+			plan.Junk = append(plan.Junk, f)
 			continue
 		}
 		if isArticle {
@@ -881,7 +887,7 @@ func appendSubtitlesAndCollectJunk(
 	for id := range supersededSubIDs {
 		keptAll[id] = struct{}{}
 	}
-	classifyNonKeptFiles(plan, files, keptAll, minBytes, protectUnknown, isArticle, false)
+	classifyNonKeptFiles(plan, files, keptAll, minBytes, protectUnknown, isArticle, false, false)
 
 	if len(plan.Moves) > 0 {
 		plan.FileSize = sumMovedVideoFileSize(plan.Moves)
@@ -3203,6 +3209,38 @@ func planCleanDirectoryTree(
 	return videoTargets, subTargets
 }
 
+func isRawSourceTitleOverride(overrideTitle, entryName string, isDir bool, maxLen int) bool {
+	ov := strings.TrimSpace(norm.NFKC.String(overrideTitle))
+	raw := strings.TrimSpace(norm.NFKC.String(entryName))
+	if ov == "" || raw == "" {
+		return false
+	}
+	candidates := []string{raw}
+	if !isDir {
+		if ext := filepathExtLower(raw); ext != "" {
+			if stem := strings.TrimSpace(strings.TrimSuffix(raw, raw[len(raw)-len(ext):])); stem != "" {
+				candidates = append(candidates, stem)
+			}
+		}
+	} else {
+		if ext := filepathExtLower(raw); ext != "" && cleaner.IsVideo(raw) {
+			if stem := strings.TrimSpace(strings.TrimSuffix(raw, raw[len(raw)-len(ext):])); stem != "" {
+				candidates = append(candidates, stem)
+			}
+		}
+	}
+	sanitizedOv := sanitizeCNTitle(ov, maxLen)
+	for _, c := range candidates {
+		if strings.EqualFold(ov, c) {
+			return true
+		}
+		if sanitizedOv != "" && strings.EqualFold(sanitizedOv, sanitizeCNTitle(c, maxLen)) {
+			return true
+		}
+	}
+	return false
+}
+
 func buildCleanPlan(
 	ctx context.Context,
 	entry storage.Entry,
@@ -3223,6 +3261,9 @@ func buildCleanPlan(
 		maxLen = 60
 	}
 	manualOverride := sanitizeCNTitle(opts.OverrideTitle, maxLen)
+	if manualOverride != "" && isRawSourceTitleOverride(opts.OverrideTitle, entry.Name, entry.IsDir, maxLen) {
+		manualOverride = ""
+	}
 	allowAI := opts.AllowAI && manualOverride == ""
 
 	minBytes := int64(cfg.Engine.MinVideoMB) * 1024 * 1024
@@ -3392,7 +3433,7 @@ func buildCleanPlan(
 	}
 	plan.HasLocalSub = keptSubCount > 0
 
-	classifyNonKeptFiles(plan, files, keptIDs, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false)
+	classifyNonKeptFiles(plan, files, keptIDs, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false, minBytes > 0)
 	plan.FileSize = sumMovedVideoFileSize(plan.Moves)
 	if firstVideoSourceName == "" && len(qualifyingVideos) > 0 {
 		firstVideoSourceName = qualifyingVideos[0].Name
@@ -3489,7 +3530,7 @@ func buildArchivePlan(
 	if minBytes < 0 {
 		minBytes = 0
 	}
-	classifyNonKeptFiles(plan, files, keptIDs, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false)
+	classifyNonKeptFiles(plan, files, keptIDs, minBytes, cfg.Engine.ProtectUnknownFiles, opts.Article != nil, false, false)
 	plan.HasLocalSub = len(keptIDs) > len(qualifyingVideos)
 
 	if len(plan.Moves) > 0 {

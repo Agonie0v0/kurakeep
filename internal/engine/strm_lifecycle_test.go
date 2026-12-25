@@ -69,6 +69,7 @@ func TestStrmLifecycle_IngestUnifiedDirPickCodeAndRollback(t *testing.T) {
 	ctx := context.Background()
 	database := newTestDB(t)
 	ms := newMockStorage(config.Backend115)
+	ms.strictMissingDirs = true
 	cnInboxID := ms.ensurePath("/inbox/cn")
 	ms.ensurePath("/library/cn")
 	ms.ensurePath("/inbox/jav")
@@ -186,6 +187,7 @@ func TestStrmLifecycle_RewashRenamesAndRewritesStrmAndSubtitle(t *testing.T) {
 	ctx := context.Background()
 	database := newTestDB(t)
 	ms := newMockStorage(config.Backend115)
+	ms.strictMissingDirs = true
 	cnInboxID := ms.ensurePath("/inbox/cn")
 	ms.ensurePath("/library/cn")
 	ms.ensurePath("/inbox/jav")

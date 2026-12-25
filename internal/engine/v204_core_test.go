@@ -582,7 +582,7 @@ func TestV204Issue10_UnifiedArticleSubtreeProtectionAcrossAllEntries(t *testing.
 				eng, ms, _, _, leaf := newArticleSafetyEngine(t)
 				folder := ms.addDir(leaf, "Willow", 100)
 				vid := ms.addFile(folder, "Willow.mp4", 20<<20, 100)
-				attach := ms.addFile(folder, "notes.zip", 1024, 100)
+				attach := ms.addFile(folder, "notes.zip", 2<<20, 100)
 				clutter := ms.addFile(folder, "saved.url", 50, 100)
 				cfg, err := eng.db.LoadConfig(ctx)
 				if err != nil {

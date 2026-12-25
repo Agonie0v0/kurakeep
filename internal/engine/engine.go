@@ -1033,14 +1033,20 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 
 		units, wasSplit := splitWorkUnitsIfMultiWork(ctx, client, item, files, fileParents, fileRelDirs, cfg)
 		var splitCleanup splitSourceCleanup
+		splitCatID := item.routeHint
+		if scope != nil && scope.CategoryID != "" {
+			splitCatID = scope.CategoryID
+		}
+		splitCleanBelowMin := strings.EqualFold(cfg.CategoryPipeline(splitCatID), config.PipelineClean)
 		if wasSplit {
 			rec.EntriesTotal += len(units) - 1
 			if !dryRun {
-				splitCleanup = prepareSplitSourceCleanup(ctx, client, cfg, files, initialHashes)
+				splitCleanup = prepareSplitSourceCleanup(ctx, client, cfg, files, initialHashes, splitCleanBelowMin)
 			}
 		}
 		splitAllHandled := true
 		splitAllDestructive := true
+		splitAllClean := true
 
 		for _, unit := range units {
 			unitEntry := unit.entry
@@ -1058,6 +1064,22 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 			unitItem.entry = unitEntry
 			if unit.sourceParentID != "" {
 				unitItem.inboxID = unit.sourceParentID
+			}
+
+			if scope == nil && e.db != nil {
+				unitNormID := normalizeSourceID(backend, unitEntry.ID)
+				unitEffectiveRoute := resolveEffectiveRoute(cfg, backend, unitNormID, item.routeHint)
+				unitSourceKey := fmt.Sprintf("%s:%s:%s", backend, unitEffectiveRoute, unitNormID)
+				existingRev, findErr := e.db.FindPendingReviewBySource(ctx, backend, unitSourceKey, unitNormID)
+				if findErr == nil && existingRev != nil &&
+					(strings.TrimSpace(existingRev.ManualType) != "" ||
+						strings.TrimSpace(existingRev.ManualNumber) != "" ||
+						strings.TrimSpace(existingRev.ManualTitle) != "") {
+					rec.SkippedCount++
+					splitAllHandled = false
+					e.logf("INFO", "engine", rec.ID, "条目在待确认队列中存在人工修订，跳过自动整理以避免覆盖: %s", unitEntry.Name)
+					continue
+				}
 			}
 
 			if item.routeHint == "mixed" || strings.EqualFold(cfg.CategoryPipeline(item.routeHint), config.PipelineScrape) {
@@ -1100,6 +1122,9 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 			reviewInput.applyOverrides(plan)
 			if !isDestructiveOrganizeMode(plan.OrganizeMode) {
 				splitAllDestructive = false
+			}
+			if !strings.EqualFold(cfg.CategoryPipeline(plan.MediaType), config.PipelineClean) {
+				splitAllClean = false
 			}
 
 			if item.article != nil && plan.NoVideo {
@@ -1431,6 +1456,18 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 		}
 
 		if wasSplit && splitAllHandled && splitAllDestructive && !dryRun {
+			if splitAllClean && !splitCleanBelowMin {
+				minBytes := int64(max(0, cfg.Engine.MinVideoMB)) * 1024 * 1024
+				if minBytes > 0 {
+					var extra []storage.Entry
+					for f, del := range splitCleanup.deletable {
+						if !del && f.Size < minBytes && filepathExtLower(f.Name) != ".strm" {
+							extra = append(extra, f)
+						}
+					}
+					splitCleanup.addDeletable(ctx, client, extra, initialHashes)
+				}
+			}
 			deletedJunk, cErr := splitCleanup.execute(ctx, client, pacer, item.entry, reserved, isPathBased)
 			if cErr != nil {
 				return e.abortRun(ctx, rec, pacer, advisor, dryRun, cErr)
@@ -3219,39 +3256,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 				var manualConflictReason string
 				var preservedManualNum, preservedManualTitle, preservedManualType string
 				if existingRev != nil && item.article == nil {
-					preservedManualNum = strings.TrimSpace(existingRev.ManualNumber)
-					preservedManualTitle = strings.TrimSpace(existingRev.ManualTitle)
-					preservedManualType = strings.ToLower(strings.TrimSpace(existingRev.ManualType))
-					existingMovie, existingCands := unmarshalScrapedPayload(existingRev.ScrapedJSON)
-					if preservedManualType != "" {
-						cat, catOK := cfg.CategoryByID(preservedManualType)
-						if !catOK || !cat.Enabled {
-							manualConflictReason = fmt.Sprintf("手动指定分类 %q 不可用，请重新核对", preservedManualType)
-						} else if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" && !strings.EqualFold(strings.TrimSpace(cat.OrganizeMode), config.OrganizeModeInplace) {
-							manualConflictReason = fmt.Sprintf("手动指定分类 %q 缺少目标库目录，请重新核对", cat.Name)
-						} else {
-							planOpts.OverrideType = cat.ID
-						}
-					}
-					if preservedManualNum != "" {
-						planOpts.OverrideNumber = preservedManualNum
-						if existingMovie != nil && !metadata.SameNumber(existingMovie.Number, preservedManualNum) {
-							existingMovie = nil
-							existingCands = nil
-						}
-					}
-					if preservedManualTitle != "" {
-						planOpts.OverrideTitle = preservedManualTitle
-					}
-					if preservedManualNum != "" || preservedManualTitle != "" || preservedManualType != "" {
-						if existingMovie != nil {
-							planOpts.ExistingMovie = existingMovie
-							planOpts.LockedFields = existingMovie.LockedFields
-						}
-						if len(existingCands) > 0 {
-							planOpts.ExistingCands = existingCands
-						}
-					}
+					preservedManualNum, preservedManualTitle, preservedManualType, manualConflictReason = applyPreservedManualReviewOptions(cfg, existingRev, &planOpts)
 				}
 				plan, err := buildResourcePlan(ctx, unit.entry, unit.files, effectiveRoute, cfg, scraperEng, advisor, planOpts)
 				if err != nil {
@@ -3522,8 +3527,13 @@ func (e *Engine) RescrapeReviewItemDetailed(
 
 	switch {
 	case !strings.EqualFold(catCfg.Pipeline, config.PipelineScrape):
+		effectiveManualTitle := manualTitle
+		if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) && effectiveManualTitle != "" &&
+			isRawSourceTitleOverride(effectiveManualTitle, entry.Name, entry.IsDir, maxLen) {
+			effectiveManualTitle = ""
+		}
 		var autoTitle string
-		if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) && manualTitle != "" {
+		if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) && effectiveManualTitle != "" {
 			if autoPlan, aErr := buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 				OverrideType: targetType,
 				AllowAI:      false,
@@ -3535,7 +3545,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 
 		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 			OverrideType:   targetType,
-			OverrideTitle:  manualTitle,
+			OverrideTitle:  effectiveManualTitle,
 			LiveScrape:     true,
 			AllowAI:        true,
 			Aliases:        aliases,
@@ -3549,7 +3559,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 		if len(prior.FileRelDirs) > 0 {
 			plan.FileRelDirs = prior.FileRelDirs
 		}
-		sanitizedManual := sanitizeCNTitle(manualTitle, maxLen)
+		sanitizedManual := sanitizeCNTitle(effectiveManualTitle, maxLen)
 		if strings.EqualFold(catCfg.Pipeline, config.PipelineClean) && sanitizedManual != "" {
 			e.recordCNLearnCorrection(ctx, id, item.SourceName, autoTitle, plan.CleanTitle)
 		}
@@ -5523,7 +5533,47 @@ type splitSourceCleanup struct {
 	hashes    map[string]string
 }
 
-func prepareSplitSourceCleanup(ctx context.Context, client storage.Client, cfg config.AppConfig, files []storage.Entry, initialHashes map[string]string) splitSourceCleanup {
+func applyPreservedManualReviewOptions(cfg config.AppConfig, existingRev *db.ReviewItem, planOpts *planOptions) (preservedManualNum, preservedManualTitle, preservedManualType, manualConflictReason string) {
+	if existingRev == nil || planOpts == nil {
+		return "", "", "", ""
+	}
+	preservedManualNum = strings.TrimSpace(existingRev.ManualNumber)
+	preservedManualTitle = strings.TrimSpace(existingRev.ManualTitle)
+	preservedManualType = strings.ToLower(strings.TrimSpace(existingRev.ManualType))
+	existingMovie, existingCands := unmarshalScrapedPayload(existingRev.ScrapedJSON)
+	if preservedManualType != "" {
+		cat, catOK := cfg.CategoryByID(preservedManualType)
+		if !catOK || !cat.Enabled {
+			manualConflictReason = fmt.Sprintf("手动指定分类 %q 不可用，请重新核对", preservedManualType)
+		} else if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" && !strings.EqualFold(strings.TrimSpace(cat.OrganizeMode), config.OrganizeModeInplace) {
+			manualConflictReason = fmt.Sprintf("手动指定分类 %q 缺少目标库目录，请重新核对", cat.Name)
+		} else {
+			planOpts.OverrideType = cat.ID
+		}
+	}
+	if preservedManualNum != "" {
+		planOpts.OverrideNumber = preservedManualNum
+		if existingMovie != nil && !metadata.SameNumber(existingMovie.Number, preservedManualNum) {
+			existingMovie = nil
+			existingCands = nil
+		}
+	}
+	if preservedManualTitle != "" {
+		planOpts.OverrideTitle = preservedManualTitle
+	}
+	if preservedManualNum != "" || preservedManualTitle != "" || preservedManualType != "" {
+		if existingMovie != nil {
+			planOpts.ExistingMovie = existingMovie
+			planOpts.LockedFields = existingMovie.LockedFields
+		}
+		if len(existingCands) > 0 {
+			planOpts.ExistingCands = existingCands
+		}
+	}
+	return preservedManualNum, preservedManualTitle, preservedManualType, manualConflictReason
+}
+
+func prepareSplitSourceCleanup(ctx context.Context, client storage.Client, cfg config.AppConfig, files []storage.Entry, initialHashes map[string]string, cleanBelowMinSize bool) splitSourceCleanup {
 	minBytes := int64(max(0, cfg.Engine.MinVideoMB)) * 1024 * 1024
 	deletable := make(map[storage.Entry]bool)
 	var junk []storage.Entry
@@ -5531,7 +5581,11 @@ func prepareSplitSourceCleanup(ctx context.Context, client storage.Client, cfg c
 		if f.IsDir || (cleaner.IsVideo(f.Name) && f.Size >= minBytes) || jav.ParseSubtitle(f.Name).IsSub || subtitle.ParseSubtitleFile(f.Name).IsSubtitle {
 			continue
 		}
-		deletable[f] = !isProtectedNoVideoEntry(f, cfg.Engine.ProtectUnknownFiles, minBytes)
+		if cleanBelowMinSize && minBytes > 0 && f.Size < minBytes && filepathExtLower(f.Name) != ".strm" {
+			deletable[f] = true
+		} else {
+			deletable[f] = !isProtectedNoVideoEntry(f, cfg.Engine.ProtectUnknownFiles, minBytes)
+		}
 		if deletable[f] {
 			junk = append(junk, f)
 		}

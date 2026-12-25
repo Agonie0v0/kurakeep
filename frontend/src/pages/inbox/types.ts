@@ -327,14 +327,38 @@ export function computeReviewConfidence(item: ReviewItem): ReviewConfidenceInfo 
   return { text: '待确认', tone: 'warn' };
 }
 
+export function stripSourceExt(name?: string | null): string {
+  const trimmed = (name || '').trim();
+  if (!trimmed) return '';
+  return trimmed.replace(/\.[A-Za-z0-9]{1,8}$/, '').trim();
+}
+
+export function matchesRawSourceName(
+  title?: string | null,
+  sourceName?: string | null,
+): boolean {
+  const t = (title || '').trim().toLowerCase();
+  const raw = (sourceName || '').trim().toLowerCase();
+  if (!t || !raw) return false;
+  if (t === raw) return true;
+  const stripped = stripSourceExt(raw);
+  if (stripped && t === stripped) return true;
+  const legacyStripped = raw.replace(/\.[^.]+$/, '').trim();
+  if (legacyStripped && t === legacyStripped) return true;
+  return false;
+}
+
 function defaultCnTitleFromReview(item: ReviewItem): string {
-  if (item.manual_title?.trim()) return item.manual_title.trim();
+  const manual = (item.manual_title || '').trim();
+  if (manual && !matchesRawSourceName(manual, item.source_name)) {
+    return manual;
+  }
   const dir = (item.preview_target_dir || '').replace(/[\\/]+$/, '');
   if (dir) {
     const seg = dir.split(/[\\/]/).filter(Boolean).pop();
     if (seg) return seg;
   }
-  return item.source_name.replace(/\.[^.]+$/, '').trim();
+  return '';
 }
 
 export function getDefaultDraftForReview(
@@ -359,11 +383,13 @@ export function getDefaultDraftForReview(
     isNumberScrape ||
     (!categoryKnown && (number !== '' || hasScrapedMovie));
   const suffixParts = splitSuffixParts(item.jav_suffix);
+  const rawManualTitle = (item.manual_title || '').trim();
+  const cleanManualTitle = matchesRawSourceName(rawManualTitle, item.source_name)
+    ? ''
+    : rawManualTitle;
   return {
     number,
-    title: suppressAutoCnTitle
-      ? (item.manual_title || '').trim()
-      : (item.manual_title || '').trim() || defaultCnTitleFromReview(item),
+    title: suppressAutoCnTitle ? cleanManualTitle : defaultCnTitleFromReview(item),
     type,
     suffix: suffixParts.base,
     extra_suffix: suffixParts.extra,
@@ -437,6 +463,33 @@ export function hasPendingReviewEdits(
     );
   }
   return draft.title.trim() !== baseline.title.trim();
+}
+
+export function reviewNeedsPlanBuild(
+  item: ReviewItem,
+  draft: DraftEdit,
+  categories: readonly CategoryConfig[],
+): boolean {
+  const draftType = draft.type.trim().toLowerCase();
+  if (!draftType) return false;
+  const catMeta = getCategoryMeta(categories, draftType);
+  const norm = normalizeReviewItem(item);
+  if (catMeta.pipeline === 'scrape' && isNumberScrapeCategory(catMeta)) {
+    if (
+      !draft.number.trim() &&
+      !norm.effectiveNumber &&
+      !(draft.url ?? '').trim() &&
+      !norm.movie
+    ) {
+      return false;
+    }
+  }
+  return (
+    item.plan_status === 'draft' ||
+    !item.plan_id ||
+    item.plan_id <= 0 ||
+    norm.previewFiles.length === 0
+  );
 }
 
 export interface ReviewScrapedExtras {
@@ -635,7 +688,7 @@ export function getConfirmDescription(state: ConfirmActionState | null): string 
       return `确定忽略「${state.label}」吗？可在「已忽略」中恢复。`;
     case 'review-approve-one':
       if (state.hasPendingEdits) {
-        return `检测到未应用的修改，将先更新「${state.item.source_name}」的新预览，核对后再确认入库。`;
+        return `检测到未应用的修改或尚未生成整理计划，将先生成/更新「${state.item.source_name}」的预览，核对后再确认入库。`;
       }
       return `确定将「${state.item.source_name}」${organizeModeLabel(state.item.organize_mode)}到「${state.item.preview_target_dir || '媒体库'}」吗？`;
     case 'review-approve-batch':

@@ -558,3 +558,170 @@ func TestParseWebhookEvent(t *testing.T) {
 		t.Fatalf("expected invalid JSON error, got %v", err)
 	}
 }
+
+func TestListPersonsFallbackOn500(t *testing.T) {
+	const apiKey = "emby-list-500-key"
+	var hitPersons, hitItems bool
+	var gotItemsQuery string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/Persons":
+			hitPersons = true
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/Items":
+			hitItems = true
+			gotItemsQuery = r.URL.RawQuery
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"TotalRecordCount": 1,
+				"Items": []map[string]any{
+					{"Id": "p-fallback-500", "Name": "松島かえで"},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+	res, err := c.ListPersons(context.Background(), PersonQuery{SearchTerm: "松島かえで", Limit: 20})
+	if err != nil {
+		t.Fatalf("expected ListPersons to fall back on 500, got err=%v", err)
+	}
+	if !hitPersons || !hitItems || !strings.Contains(gotItemsQuery, "IncludeItemTypes=Person") {
+		t.Fatalf("expected /Persons 500 -> /Items?IncludeItemTypes=Person fallback, hitPersons=%v hitItems=%v query=%q",
+			hitPersons, hitItems, gotItemsQuery)
+	}
+	if len(res.Items) != 1 || res.Items[0].ID != "p-fallback-500" {
+		t.Fatalf("unexpected fallback result: %+v", res)
+	}
+}
+
+func TestFindPersonByNameFallbackOn500And400(t *testing.T) {
+	const apiKey = "emby-find-500-key"
+
+	t.Run("500 on /Persons/{name} falls back to exact match and nil on miss", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/Persons/") {
+				if strings.HasSuffix(r.URL.Path, "BadReq") {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if r.URL.Path == "/Persons" {
+				switch r.URL.Query().Get("SearchTerm") {
+				case "松島かえで":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"TotalRecordCount": 2,
+						"Items": []map[string]any{
+							{"Id": "p-other", "Name": "松島かえで（別）"},
+							{"Id": "p-exact", "Name": "松島かえで"},
+						},
+					})
+				case "BadReq":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"TotalRecordCount": 1,
+						"Items": []map[string]any{
+							{"Id": "p-badreq", "Name": "BadReq"},
+						},
+					})
+				default:
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"TotalRecordCount": 0,
+						"Items":            []any{},
+					})
+				}
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+
+		matched, err := c.FindPersonByName(context.Background(), "松島かえで")
+		if err != nil || matched == nil || matched.ID != "p-exact" {
+			t.Fatalf("expected fallback exact match p-exact on 500, got person=%+v err=%v", matched, err)
+		}
+
+		badReqMatched, err := c.FindPersonByName(context.Background(), "BadReq")
+		if err != nil || badReqMatched == nil || badReqMatched.ID != "p-badreq" {
+			t.Fatalf("expected fallback exact match p-badreq on 400, got person=%+v err=%v", badReqMatched, err)
+		}
+
+		missing, err := c.FindPersonByName(context.Background(), "不存在的演员")
+		if err != nil || missing != nil {
+			t.Fatalf("expected (nil, nil) when fallback has no match, got person=%+v err=%v", missing, err)
+		}
+	})
+
+	t.Run("all endpoints 500 returns server status error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		p, err := c.FindPersonByName(context.Background(), "松島かえで")
+		if err == nil || p != nil {
+			t.Fatalf("expected error when all endpoints return 500, got person=%+v err=%v", p, err)
+		}
+		if !IsServerStatusError(err) {
+			t.Fatalf("expected IsServerStatusError(err)==true, got %v", err)
+		}
+	})
+}
+
+func TestGetPersonEmptyItemsListReturnsNotFoundWithoutDirectCall(t *testing.T) {
+	const apiKey = "emby-getperson-empty-key"
+	var hitDirectItem bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/Users":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "u-1", "Name": "admin"}})
+		case "/Users/u-1/Items/stale-id":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "/Items":
+			if r.URL.Query().Get("Ids") == "stale-id" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"Items": []any{}})
+				return
+			}
+			http.NotFound(w, r)
+		case "/Items/stale-id":
+			hitDirectItem = true
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+	_, err := c.GetPerson(context.Background(), "stale-id")
+	if !errors.Is(err, ErrPersonNotFound) {
+		t.Fatalf("expected ErrPersonNotFound when /Items?Ids returns empty list, got %v", err)
+	}
+	if hitDirectItem {
+		t.Fatal("must NOT call /Items/{id} when /Items?Ids={id} already returned 200 with empty Items")
+	}
+}

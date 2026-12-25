@@ -212,7 +212,7 @@ export function EnginePolicySection({ config, onChange }: EngineSectionProps) {
         />
         <SwitchRow
           title="保护未知附件文件"
-          desc="避免清理目录中未识别的自定义文件。"
+          desc="避免清理目录中未识别的自定义文件；国产等清洗类分类设置最小视频大小后，低于该大小的小附件将直接清理。"
           checked={config.engine.protect_unknown_files ?? true}
           onChange={(v) => updateEngine({ protect_unknown_files: v })}
           ariaLabel="保护未知附件文件"

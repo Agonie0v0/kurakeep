@@ -196,13 +196,15 @@ func TestAstraA2_MultiWorkCleanSplitJunkRulesAndInplaceSafety(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Two-work clean directory (with CD1/CD2 parts on one work) splits cleanly while keeping parts together,
-	//    preserves artwork/notes/small-video when ProtectUnknownFiles=true, and cleans only unambiguous clutter.
+	//    cleans all non-retained files below MinVideoMB (even with ProtectUnknownFiles=true),
+	//    preserves >= MinVideoMB unknown attachments, and removes source dir completely when no large attachments remain.
 	t.Run("multi_work_clean_split_and_junk_protection", func(t *testing.T) {
 		database := newTestDB(t)
 		ms := newMockStorage(config.BackendCD2)
 		cnInbox := ms.ensurePath("/dl/cn")
 		ms.ensurePath("/media/cn")
 
+		// Pack A: contains a >= 50MB archive attachment (must stay protected) alongside < 50MB files (must be cleaned).
 		pack := ms.addDir(cnInbox, "新建文件夹", settledMtime)
 		ms.addFile(pack, "第一部作品 CD1.mp4", 200<<20, settledMtime)
 		ms.addFile(pack, "第一部作品 CD2.mp4", 210<<20, settledMtime)
@@ -213,6 +215,14 @@ func TestAstraA2_MultiWorkCleanSplitJunkRulesAndInplaceSafety(t *testing.T) {
 		small := ms.addFile(pack, "preview_clip.mp4", 2<<20, settledMtime)
 		clutter := ms.addFile(pack, "promo.url", 128, settledMtime)
 		thumbs := ms.addFile(pack, "Thumbs.db", 128, settledMtime)
+		bigArchive := ms.addFile(pack, "bonus_archive.zip", 60<<20, settledMtime)
+
+		// Pack B: only < 50MB leftover files -> all cleaned and empty source dir removed completely.
+		cleanPack := ms.addDir(cnInbox, "New Folder", settledMtime)
+		ms.addFile(cleanPack, "第三部作品.mp4", 180<<20, settledMtime)
+		ms.addFile(cleanPack, "第四部作品.mp4", 190<<20, settledMtime)
+		cleanPoster := ms.addFile(cleanPack, "cover.jpg", 4096, settledMtime)
+		cleanNotes := ms.addFile(cleanPack, "readme.txt", 256, settledMtime)
 
 		cfg := config.DefaultConfig()
 		cfg.Backend = config.BackendCD2
@@ -238,8 +248,8 @@ func TestAstraA2_MultiWorkCleanSplitJunkRulesAndInplaceSafety(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RunOnce err = %v", err)
 		}
-		if rec.CnCount != 2 || rec.IngestedCount != 2 {
-			t.Fatalf("expected 2 split CN works ingested, got %+v", rec)
+		if rec.CnCount != 4 || rec.IngestedCount != 4 {
+			t.Fatalf("expected 4 split CN works ingested, got %+v", rec)
 		}
 
 		work1Got := testNames(ms.listChildrenByPath("/media/cn/第一部作品"))
@@ -250,14 +260,24 @@ func TestAstraA2_MultiWorkCleanSplitJunkRulesAndInplaceSafety(t *testing.T) {
 		if !slices.Equal(work2Got, []string{"第二部作品.mp4"}) {
 			t.Fatalf("work2 mismatch: %v", work2Got)
 		}
+		work3Got := testNames(ms.listChildrenByPath("/media/cn/第三部作品"))
+		if !slices.Equal(work3Got, []string{"第三部作品.mp4"}) {
+			t.Fatalf("work3 mismatch: %v", work3Got)
+		}
+		work4Got := testNames(ms.listChildrenByPath("/media/cn/第四部作品"))
+		if !slices.Equal(work4Got, []string{"第四部作品.mp4"}) {
+			t.Fatalf("work4 mismatch: %v", work4Got)
+		}
 
-		for _, kept := range []string{pack, poster, fanart, notes} {
+		for _, kept := range []string{pack, bigArchive} {
 			if !ms.exists(kept) {
-				t.Fatalf("expected protected file/dir %q preserved", kept)
+				t.Fatalf("expected >= MinVideoMB attachment/dir %q preserved", kept)
 			}
 		}
-		if ms.exists(small) || ms.exists(clutter) || ms.exists(thumbs) {
-			t.Fatalf("expected below-MinVideoMB clip and unambiguous OS/ad clutter cleaned")
+		for _, removed := range []string{poster, fanart, notes, small, clutter, thumbs, cleanPoster, cleanNotes, cleanPack} {
+			if ms.exists(removed) {
+				t.Fatalf("expected < MinVideoMB file or empty source dir %q cleaned", removed)
+			}
 		}
 	})
 
