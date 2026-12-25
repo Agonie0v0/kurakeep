@@ -1,9 +1,7 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowUpCircle,
   Check,
-  ChevronDown,
-  ChevronRight,
   CircleAlert,
   Copy,
   ExternalLink,
@@ -46,13 +44,6 @@ function resolveRepoHref(raw?: string | null): string {
   return 'https://github.com/Agonie0v0/kurakeep';
 }
 
-interface ParsedSemver {
-  major: number;
-  minor: number;
-  patch: number;
-  prerelease: string;
-}
-
 function normalizeVersionTag(raw?: string | null): string {
   if (!raw) return '';
   let s = raw.trim();
@@ -66,45 +57,10 @@ function normalizeVersionTag(raw?: string | null): string {
   return s.trim().toLowerCase();
 }
 
-function parseSimpleSemver(raw?: string | null): ParsedSemver | null {
-  const s = normalizeVersionTag(raw);
-  if (!s) return null;
-  const dashIdx = s.indexOf('-');
-  const core = dashIdx >= 0 ? s.slice(0, dashIdx) : s;
-  const prerelease = dashIdx >= 0 ? s.slice(dashIdx + 1) : '';
-  if (dashIdx >= 0 && !prerelease) return null;
-  const parts = core.split('.');
-  if (parts.length < 2 || parts.length > 3) return null;
-  const nums: [number, number, number] = [0, 0, 0];
-  for (let i = 0; i < parts.length; i += 1) {
-    const part = parts[i] ?? '';
-    if (!/^\d+$/.test(part)) return null;
-    nums[i] = Number(part);
-  }
-  return { major: nums[0], minor: nums[1], patch: nums[2], prerelease };
-}
-
-function compareSimpleSemver(a: ParsedSemver, b: ParsedSemver): number {
-  if (a.major !== b.major) return a.major < b.major ? -1 : 1;
-  if (a.minor !== b.minor) return a.minor < b.minor ? -1 : 1;
-  if (a.patch !== b.patch) return a.patch < b.patch ? -1 : 1;
-  if (a.prerelease === b.prerelease) return 0;
-  if (!a.prerelease) return 1;
-  if (!b.prerelease) return -1;
-  return a.prerelease < b.prerelease ? -1 : 1;
-}
-
 function isSameVersionTag(tag: string, currentVersion?: string | null): boolean {
   const a = normalizeVersionTag(tag);
   const b = normalizeVersionTag(currentVersion);
   return Boolean(a && b && a === b);
-}
-
-function isNewerThanCurrent(tag: string, currentVersion?: string | null): boolean {
-  const relVer = parseSimpleSemver(tag);
-  const curVer = parseSimpleSemver(currentVersion);
-  if (!relVer || !curVer) return false;
-  return compareSimpleSemver(relVer, curVer) > 0;
 }
 
 function renderInlineMarkdown(text: string): ReactNode[] {
@@ -410,7 +366,6 @@ export function UpdateSettings({
   const [healthPhase, setHealthPhase] = useState<
     'idle' | 'waiting_restart' | 'ready_reloading' | 'timeout'
   >('idle');
-  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
 
   const copyTimerRef = useRef<number | undefined>(undefined);
   const baselineCommitRef = useRef('');
@@ -588,44 +543,10 @@ export function UpdateSettings({
     () => updateCheck?.commits ?? [],
     [updateCheck?.commits],
   );
-  const latestStableTag = useMemo(() => {
-    const firstStable = releases.find((r) => !r.prerelease);
-    return firstStable?.tag_name || '';
+  const latestRelease = useMemo<ReleaseSummary | null>(() => {
+    if (releases.length === 0) return null;
+    return releases.find((r) => !r.prerelease) ?? releases[0] ?? null;
   }, [releases]);
-
-  const defaultExpandedTags = useMemo(() => {
-    const set = new Set<string>();
-    const first = releases[0];
-    if (first) {
-      set.add(first.tag_name);
-    }
-    if (latestStableTag) {
-      set.add(latestStableTag);
-    }
-    let newerExpanded = 0;
-    for (const rel of releases) {
-      if (newerExpanded >= 3) break;
-      if (isNewerThanCurrent(rel.tag_name, cur?.version)) {
-        set.add(rel.tag_name);
-        newerExpanded += 1;
-      }
-    }
-    return set;
-  }, [releases, latestStableTag, cur?.version]);
-
-  function isReleaseExpanded(tag: string): boolean {
-    if (Object.prototype.hasOwnProperty.call(expandedMap, tag)) {
-      return Boolean(expandedMap[tag]);
-    }
-    return defaultExpandedTags.has(tag);
-  }
-
-  function toggleRelease(tag: string) {
-    setExpandedMap((prev) => ({
-      ...prev,
-      [tag]: !isReleaseExpanded(tag),
-    }));
-  }
 
   const latestLabel = updateCheck?.latest_version
     ? /^v\d/i.test(updateCheck.latest_version.trim())
@@ -711,54 +632,50 @@ export function UpdateSettings({
             <div className="kv-v mono t-item">{latestLabel || '—'}</div>
           </div>
 
-        </div>
-        <details className="setup-fold">
-          <summary>版本详情</summary>
-          <div className="update-kv-grid">
-            <div className="kv">
-              <div className="opt-row">
-                <span className="t-label">运行环境</span>
-                <Server size={14} className="muted" aria-hidden="true" />
-              </div>
-              <div className="kv-v t-item">
-                {inDocker ? 'Docker 容器' : '本地运行'}
-              </div>
-              <div className="t-meta">
-                {dockerSockOK ? 'Socket 已挂载' : '未挂载 Socket'} ·{' '}
-                {ffmpegOK ? 'FFmpeg 就绪' : 'FFmpeg 未就绪'}
-              </div>
+          <div className="kv">
+            <div className="opt-row">
+              <span className="t-label">运行环境</span>
+              <Server size={14} className="muted" aria-hidden="true" />
             </div>
-            <div className="kv">
-              <div className="opt-row">
-                <span className="t-label">镜像与仓库</span>
-                <Layers size={14} className="muted" aria-hidden="true" />
-              </div>
-              <div
-                className="kv-v mono kk-truncate"
-                title={currentImage || undefined}
+            <div className="kv-v t-item">
+              {inDocker ? 'Docker 容器' : '本地运行'}
+            </div>
+            <div className="t-meta">
+              {dockerSockOK ? 'Socket 已挂载' : '未挂载 Socket'} ·{' '}
+              {ffmpegOK ? 'FFmpeg 就绪' : 'FFmpeg 未就绪'}
+            </div>
+          </div>
+
+          <div className="kv">
+            <div className="opt-row">
+              <span className="t-label">镜像与仓库</span>
+              <Layers size={14} className="muted" aria-hidden="true" />
+            </div>
+            <div
+              className="kv-v mono kk-truncate"
+              title={currentImage || undefined}
+            >
+              {currentImage || '—'}
+            </div>
+            <div className="t-meta">
+              <a
+                className="text-button kk-mono u-max-w-full u-min-w-0"
+                href={repoHref}
+                target="_blank"
+                rel="noopener noreferrer"
               >
-                {currentImage || '—'}
-              </div>
-              <div className="t-meta">
-                <a
-                  className="text-button kk-mono u-max-w-full u-min-w-0"
-                  href={repoHref}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  <span className="kk-truncate">
-                    {cur?.repo || 'Agonie0v0/kurakeep'}
-                  </span>
-                  <ExternalLink size={12} aria-hidden="true" />
-                </a>
-              </div>
+                <span className="kk-truncate">
+                  {cur?.repo || 'Agonie0v0/kurakeep'}
+                </span>
+                <ExternalLink size={12} aria-hidden="true" />
+              </a>
             </div>
           </div>
-          <div className="t-meta mono">
-            {cur?.short_commit || 'local'} · {formatTimestamp(cur?.build_time)}
-            {updateCheck?.latest_date ? ` · 最新发布于 ${formatShortTime(updateCheck.latest_date)}` : ''}
-          </div>
-        </details>
+        </div>
+        <div className="t-meta mono">
+          {cur?.short_commit || 'local'} · {formatTimestamp(cur?.build_time)}
+          {updateCheck?.latest_date ? ` · 最新发布于 ${formatShortTime(updateCheck.latest_date)}` : ''}
+        </div>
       </div>
 
       {issue ? (
@@ -931,144 +848,111 @@ export function UpdateSettings({
         </div>
       ) : null}
 
-      {releases.length > 0 ? (
-        <div className="stack-sm" aria-label="版本更新日志">
+      {latestRelease ? (
+        <div className="stack-sm" aria-label="最近更新日志">
           <div className="opt-row">
             <InlineRow gap="2">
               <FileText size={14} className="muted" aria-hidden="true" />
-              <strong className="t-item">版本更新日志</strong>
+              <strong className="t-item">最近更新日志</strong>
             </InlineRow>
-            <span className="t-meta">共 {releases.length} 个版本</span>
+            <a
+              className="text-button t-meta"
+              href={`${repoHref}/releases`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              全部历史版本
+              <ExternalLink size={12} aria-hidden="true" />
+            </a>
           </div>
 
-          <div style={{ display: 'grid', gap: '0.5rem' }}>
-            {releases.map((rel) => {
-              const expanded = isReleaseExpanded(rel.tag_name);
-              const isCurrent = isSameVersionTag(rel.tag_name, cur?.version);
-              const isLatestStable = Boolean(
-                latestStableTag && rel.tag_name === latestStableTag,
-              );
-              const relHref = safeExternalHref(rel.url);
-              const showTitle = shouldShowReleaseTitle(rel);
-
-              return (
-                <Fragment key={rel.tag_name}>
-                  <div
-                    className="kv"
-                    style={{
-                      padding: 0,
-                      overflow: 'hidden',
-                    }}
+          <div
+            className="kv"
+            style={{
+              padding: 0,
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '0.5rem',
+                padding: '0.625rem 0.875rem',
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '0.375rem 0.5rem',
+                  minWidth: 0,
+                }}
+              >
+                <span className="mono t-item u-fw-semibold">
+                  {latestRelease.tag_name}
+                </span>
+                {shouldShowReleaseTitle(latestRelease) ? (
+                  <span
+                    className="t-meta u-break-word"
+                    style={{ color: 'var(--ink)' }}
                   >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '0.5rem',
-                        padding: '0.625rem 0.75rem',
-                      }}
-                    >
-                      <button
-                        type="button"
-                        aria-expanded={expanded}
-                        onClick={() => toggleRelease(rel.tag_name)}
-                        style={{
-                          flex: '1 1 auto',
-                          minWidth: 0,
-                          display: 'flex',
-                          alignItems: 'center',
-                          flexWrap: 'wrap',
-                          gap: '0.375rem 0.5rem',
-                          background: 'transparent',
-                          border: 0,
-                          padding: 0,
-                          color: 'inherit',
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {expanded ? (
-                          <ChevronDown
-                            size={15}
-                            className="muted u-shrink-0"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <ChevronRight
-                            size={15}
-                            className="muted u-shrink-0"
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className="mono t-item u-fw-semibold">
-                          {rel.tag_name}
-                        </span>
-                        {showTitle ? (
-                          <span
-                            className="t-meta u-break-word"
-                            style={{ color: 'var(--ink)' }}
-                          >
-                            {rel.name}
-                          </span>
-                        ) : null}
-                        {isLatestStable ? (
-                          <Badge variant="brand">最新版本</Badge>
-                        ) : null}
-                        {isCurrent ? (
-                          <Badge variant="ok">当前版本</Badge>
-                        ) : null}
-                        {rel.prerelease ? (
-                          <Badge variant="warn">预发布</Badge>
-                        ) : null}
-                      </button>
+                    {latestRelease.name}
+                  </span>
+                ) : null}
+                {!latestRelease.prerelease ? (
+                  <Badge variant="brand">最新版本</Badge>
+                ) : (
+                  <Badge variant="warn">预发布</Badge>
+                )}
+                {isSameVersionTag(latestRelease.tag_name, cur?.version) ? (
+                  <Badge variant="ok">当前版本</Badge>
+                ) : null}
+              </div>
 
-                      <div
-                        className="u-shrink-0"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '0.5rem',
-                        }}
-                      >
-                        {rel.published_at ? (
-                          <span className="t-meta kk-mono">
-                            {formatShortTime(rel.published_at)}
-                          </span>
-                        ) : null}
-                        {relHref ? (
-                          <a
-                            className="text-button t-meta"
-                            href={relHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title={`在 GitHub 查看 ${rel.tag_name}`}
-                            aria-label={`在 GitHub 查看 ${rel.tag_name}`}
-                          >
-                            <ExternalLink size={13} aria-hidden="true" />
-                          </a>
-                        ) : null}
-                      </div>
-                    </div>
+              <div
+                className="u-shrink-0"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                }}
+              >
+                {latestRelease.published_at ? (
+                  <span className="t-meta kk-mono">
+                    {formatShortTime(latestRelease.published_at)}
+                  </span>
+                ) : null}
+                {safeExternalHref(latestRelease.url) ? (
+                  <a
+                    className="text-button t-meta"
+                    href={safeExternalHref(latestRelease.url)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`在 GitHub 查看 ${latestRelease.tag_name}`}
+                    aria-label={`在 GitHub 查看 ${latestRelease.tag_name}`}
+                  >
+                    <ExternalLink size={13} aria-hidden="true" />
+                  </a>
+                ) : null}
+              </div>
+            </div>
 
-                    {expanded ? (
-                      <div
-                        style={{
-                          borderTop: '1px solid var(--line-soft)',
-                          padding: '0.6875rem 0.875rem 0.75rem',
-                        }}
-                      >
-                        <ReleaseNotesBody body={rel.body} />
-                      </div>
-                    ) : null}
-                  </div>
-                </Fragment>
-              );
-            })}
+            <div
+              style={{
+                borderTop: '1px solid var(--line-soft)',
+                padding: '0.6875rem 0.875rem 0.75rem',
+              }}
+            >
+              <ReleaseNotesBody body={latestRelease.body} />
+            </div>
           </div>
         </div>
       ) : commits.length > 0 ? (
-        <div className="stack-sm" aria-label="最近提交记录">
+        <div className="stack-sm" aria-label="最近更新提交">
           <div className="opt-row">
             <InlineRow gap="2">
               <GitCommitHorizontal
@@ -1076,13 +960,12 @@ export function UpdateSettings({
                 className="muted"
                 aria-hidden="true"
               />
-              <strong className="t-item">最近提交记录</strong>
+              <strong className="t-item">最近更新日志</strong>
             </InlineRow>
-            <span className="t-meta">共 {commits.length} 条</span>
           </div>
           <div className="kv">
             <ul className="update-commit-list">
-              {commits.map((c) => {
+              {commits.slice(0, 1).map((c) => {
                 const commitHref = safeExternalHref(c.url);
                 return (
                   <li key={c.sha} className="update-commit-row">

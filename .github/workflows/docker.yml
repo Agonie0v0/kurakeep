@@ -46,7 +46,9 @@ jobs:
       - name: Version script regression tests
         if: ${{ github.event_name != 'pull_request' }}
         shell: pwsh
-        run: ./scripts/test-bump-version.ps1
+        run: |
+          ./scripts/test-bump-version.ps1
+          ./scripts/test-generate-release-notes.ps1
       - name: Go vet & test
         timeout-minutes: 10
         run: |
@@ -195,5 +197,6 @@ jobs:
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "$RELEASE_TAG release already exists."
           else
-            gh release create "$RELEASE_TAG" --verify-tag --title "KuraKeep $RELEASE_TAG" --generate-notes --latest
+            pwsh -NoLogo -NoProfile -File ./scripts/generate-release-notes.ps1 -Tag "$RELEASE_TAG" -Repo "$GITHUB_REPOSITORY" > release_notes.md
+            gh release create "$RELEASE_TAG" --verify-tag --title "KuraKeep $RELEASE_TAG" --notes-file release_notes.md --latest
           fi
