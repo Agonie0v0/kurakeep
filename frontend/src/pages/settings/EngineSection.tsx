@@ -202,7 +202,7 @@ export function EngineExtractSection({ config, onChange }: EngineSectionProps) {
             <Field
               label="本地临时解压目录"
               htmlFor="cfg-eng-extract-temp"
-              hint="留空默认使用 <dataDir>/tmp/extract，解压几十 GB 大包建议指到大容量硬盘。"
+              hint="留空默认使用 <dataDir>/tmp/extract。必须填本机可写硬盘目录（解压大包建议在 Docker 挂载大容量本地盘如 /extract_tmp），切勿指向 /CloudNAS 等网盘挂载或只读目录。"
             >
               <InlineRow gap="2" className="u-w-full">
                 <TextInput
@@ -349,10 +349,6 @@ export function EnginePolicySection({ config, onChange }: EngineSectionProps) {
           </Field>
         </div>
       </Block>
-
-      <Divider />
-
-      <EngineExtractSection config={config} onChange={onChange} />
     </>
   );
 }
@@ -513,6 +509,8 @@ export function EngineSection({ config, onChange }: EngineSectionProps) {
   return (
     <>
       <EngineCoreSection config={config} onChange={onChange} />
+      <Divider />
+      <EngineExtractSection config={config} onChange={onChange} />
       <Divider />
       <EnginePolicySection config={config} onChange={onChange} />
       <Divider />

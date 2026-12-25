@@ -4203,6 +4203,16 @@ func (e *Engine) ApproveReviewItemVersion(ctx context.Context, id int64, dryRun 
 // that assigns a target category (and optional manual title) to multiple pending review items
 // and regenerates executable preview plans.
 func (e *Engine) StartBatchAssignReviewAsync(ids []int64, mediaType string, manualTitle string) (BgTaskSnapshot, error) {
+	return e.startBatchReviewPlanAsync(ids, mediaType, manualTitle, false)
+}
+
+// StartBatchReplanReviewAsync recalculates organize plan snapshots for already-classified
+// pending review items using the latest naming, series-clustering, and library-matching rules.
+func (e *Engine) StartBatchReplanReviewAsync(ids []int64) (BgTaskSnapshot, error) {
+	return e.startBatchReviewPlanAsync(ids, "", "", true)
+}
+
+func (e *Engine) startBatchReviewPlanAsync(ids []int64, mediaType string, manualTitle string, replan bool) (BgTaskSnapshot, error) {
 	if e == nil || e.db == nil {
 		return BgTaskSnapshot{}, errors.New("database is nil")
 	}
@@ -4222,38 +4232,53 @@ func (e *Engine) StartBatchAssignReviewAsync(ids []int64, mediaType string, manu
 		return BgTaskSnapshot{}, errors.New("ids 不能为空")
 	}
 
-	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
-	if mediaType == "" {
-		return BgTaskSnapshot{}, errors.New("分类 type 不能为空")
-	}
 	cfg, err := e.db.LoadConfig(e.effectiveCtx())
 	if err != nil {
 		return BgTaskSnapshot{}, err
 	}
-	cat, ok := cfg.CategoryByID(mediaType)
-	if !ok {
-		return BgTaskSnapshot{}, fmt.Errorf("未知分类: %s", mediaType)
-	}
-	if !cat.Enabled {
-		return BgTaskSnapshot{}, fmt.Errorf("分类「%s」已禁用", firstNonEmpty(cat.Name, cat.ID))
+
+	var (
+		fixedCat  config.CategoryConfig
+		taskTitle string
+		taskMeta  map[string]any
+		catLabel  string
+	)
+	if replan {
+		taskTitle = "按最新规则重算待确认计划"
+		taskMeta = map[string]any{"mode": "replan"}
+	} else {
+		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+		if mediaType == "" {
+			return BgTaskSnapshot{}, errors.New("分类 type 不能为空")
+		}
+		cat, ok := cfg.CategoryByID(mediaType)
+		if !ok {
+			return BgTaskSnapshot{}, fmt.Errorf("未知分类: %s", mediaType)
+		}
+		if !cat.Enabled {
+			return BgTaskSnapshot{}, fmt.Errorf("分类「%s」已禁用", firstNonEmpty(cat.Name, cat.ID))
+		}
+		fixedCat = cat
+		catLabel = firstNonEmpty(strings.TrimSpace(cat.Name), cat.ID)
+		taskTitle = fmt.Sprintf("批量设为「%s」并生成计划", catLabel)
+		taskMeta = map[string]any{
+			"type":          cat.ID,
+			"category_name": catLabel,
+		}
 	}
 	if e.IsEngineBusy() {
 		return BgTaskSnapshot{}, e.busyError(ErrAlreadyRunning)
 	}
 
-	catLabel := firstNonEmpty(strings.TrimSpace(cat.Name), cat.ID)
 	taskCtx, cancel := context.WithCancel(e.effectiveCtx())
 	snap, started := e.bgTasks.Begin(
 		BgKindReviewBatchAssign,
-		fmt.Sprintf("批量设为「%s」并生成计划", catLabel),
+		taskTitle,
 		len(uniqueIDs),
 		0,
 		true,
 		cancel,
-		map[string]any{
-			"type":          cat.ID,
-			"category_name": catLabel,
-		},
+		taskMeta,
 	)
 	if !started {
 		cancel()
@@ -4269,10 +4294,15 @@ func (e *Engine) StartBatchAssignReviewAsync(ids []int64, mediaType string, manu
 			errs      []string
 		)
 		total := len(uniqueIDs)
-		e.logf("INFO", "workbench", 0, "开始批量设置待确认分类为「%s」(%s): 共 %d 项", catLabel, cat.ID, total)
+		if replan {
+			e.logf("INFO", "workbench", 0, "开始按最新规则重算待确认计划: 共 %d 项", total)
+		} else {
+			e.logf("INFO", "workbench", 0, "开始批量设置待确认分类为「%s」(%s): 共 %d 项", catLabel, fixedCat.ID, total)
+		}
 
 		var sharedMatcher *cleanTargetMatcher
-		if strings.EqualFold(cat.Pipeline, config.PipelineClean) && strings.TrimSpace(manualTitle) == "" {
+		needSharedMatcher := replan || (strings.EqualFold(fixedCat.Pipeline, config.PipelineClean) && strings.TrimSpace(manualTitle) == "")
+		if needSharedMatcher {
 			var batchClient storage.Client
 			if cfg.Configured() && e.storageFactory != nil {
 				if c, cErr := e.storageFactory(cfg); cErr == nil && c != nil {
@@ -4284,6 +4314,12 @@ func (e *Engine) StartBatchAssignReviewAsync(ids []int64, mediaType string, manu
 			looseNames := make([]string, 0, len(uniqueIDs))
 			for _, id := range uniqueIDs {
 				if it, gErr := e.db.GetReviewItem(taskCtx, id); gErr == nil && it != nil && db.IsNonTerminalReviewStatus(it.Status) && !it.IsDir && cleaner.IsVideo(it.SourceName) {
+					if replan {
+						effType := firstNonEmpty(strings.TrimSpace(it.ManualType), strings.TrimSpace(it.DetectedType))
+						if effType == "" || !strings.EqualFold(cfg.CategoryPipeline(effType), config.PipelineClean) {
+							continue
+						}
+					}
 					looseNames = append(looseNames, it.SourceName)
 				}
 			}
@@ -4328,27 +4364,70 @@ func (e *Engine) StartBatchAssignReviewAsync(ids []int64, mediaType string, manu
 			}
 
 			label := firstNonEmpty(item.SourceName, fmt.Sprintf("#%d", id))
+			targetCatID := fixedCat.ID
+			opts := ReviewRescrapeOptions{
+				PlanID:      item.PlanID,
+				MediaType:   targetCatID,
+				ManualTitle: manualTitle,
+			}
+			if replan {
+				effType := strings.ToLower(strings.TrimSpace(firstNonEmpty(item.ManualType, item.DetectedType)))
+				if effType == "" {
+					skipped++
+					e.bgTasks.Update(BgKindReviewBatchAssign, func(s *BgTaskSnapshot) {
+						s.Done = idx + 1
+						s.Succeeded = succeeded
+						s.Failed = failed
+						s.Skipped = skipped
+						s.Current = label
+						s.Message = fmt.Sprintf("跳过未分类条目 (%d/%d): %s", idx+1, total, label)
+					})
+					continue
+				}
+				itemCat, ok := cfg.CategoryByID(effType)
+				if !ok || !itemCat.Enabled {
+					skipped++
+					e.bgTasks.Update(BgKindReviewBatchAssign, func(s *BgTaskSnapshot) {
+						s.Done = idx + 1
+						s.Succeeded = succeeded
+						s.Failed = failed
+						s.Skipped = skipped
+						s.Current = label
+						s.Message = fmt.Sprintf("跳过不可用分类条目 (%d/%d): %s", idx+1, total, label)
+					})
+					continue
+				}
+				targetCatID = itemCat.ID
+				opts.MediaType = targetCatID
+				opts.ManualTitle = strings.TrimSpace(item.ManualTitle)
+				opts.Number = strings.TrimSpace(item.ManualNumber)
+			}
+
 			e.bgTasks.Update(BgKindReviewBatchAssign, func(s *BgTaskSnapshot) {
 				s.Done = idx
 				s.Succeeded = succeeded
 				s.Failed = failed
 				s.Skipped = skipped
 				s.Current = label
-				s.Message = fmt.Sprintf("正在生成计划 (%d/%d): %s", idx+1, total, label)
+				if replan {
+					s.Message = fmt.Sprintf("正在重算计划 (%d/%d): %s", idx+1, total, label)
+				} else {
+					s.Message = fmt.Sprintf("正在生成计划 (%d/%d): %s", idx+1, total, label)
+				}
 			})
 
-			_, resErr := e.rescrapeReviewItemWithMatcher(taskCtx, id, ReviewRescrapeOptions{
-				PlanID:      item.PlanID,
-				MediaType:   cat.ID,
-				ManualTitle: manualTitle,
-			}, sharedMatcher)
+			_, resErr := e.rescrapeReviewItemWithMatcher(taskCtx, id, opts, sharedMatcher)
 			if resErr != nil {
 				if taskCtx.Err() != nil {
 					break
 				}
 				failed++
 				errs = append(errs, fmt.Sprintf("#%d (%s): %v", id, label, resErr))
-				e.logf("WARN", "workbench", 0, "批量设置分类 #%d (%s) 失败: %v", id, label, resErr)
+				if replan {
+					e.logf("WARN", "workbench", 0, "重算计划 #%d (%s) 失败: %v", id, label, resErr)
+				} else {
+					e.logf("WARN", "workbench", 0, "批量设置分类 #%d (%s) 失败: %v", id, label, resErr)
+				}
 			} else {
 				succeeded++
 			}
@@ -4365,20 +4444,28 @@ func (e *Engine) StartBatchAssignReviewAsync(ids []int64, mediaType string, manu
 		doneCount := succeeded + failed + skipped
 		status := BgTaskDone
 		msg := ""
+		actionName := fmt.Sprintf("批量设为「%s」", catLabel)
+		if replan {
+			actionName = "按最新规则重算计划"
+		}
 		if taskCtx.Err() != nil {
 			status = BgTaskCancelled
 			msg = fmt.Sprintf("已停止：成功 %d，失败 %d，跳过 %d", succeeded, failed, skipped)
 		} else if failed > 0 && succeeded == 0 {
 			status = BgTaskFailed
-			msg = fmt.Sprintf("批量设置失败：%d 项失败，%d 项跳过", failed, skipped)
+			msg = fmt.Sprintf("%s失败：%d 项失败，%d 项跳过", actionName, failed, skipped)
 		} else if failed > 0 {
 			msg = fmt.Sprintf("部分完成：成功 %d，失败 %d，跳过 %d", succeeded, failed, skipped)
 		} else if skipped > 0 {
-			msg = fmt.Sprintf("批量设为「%s」完成：成功 %d，跳过 %d", catLabel, succeeded, skipped)
+			msg = fmt.Sprintf("%s完成：成功 %d，跳过 %d", actionName, succeeded, skipped)
 		} else {
-			msg = fmt.Sprintf("批量设为「%s」完成：共更新 %d 项", catLabel, succeeded)
+			msg = fmt.Sprintf("%s完成：共更新 %d 项", actionName, succeeded)
 		}
-		e.logf("INFO", "workbench", 0, "批量设置分类结束 (%s): 成功=%d 失败=%d 跳过=%d (status=%s)", cat.ID, succeeded, failed, skipped, status)
+		if replan {
+			e.logf("INFO", "workbench", 0, "重算待确认计划结束: 成功=%d 失败=%d 跳过=%d (status=%s)", succeeded, failed, skipped, status)
+		} else {
+			e.logf("INFO", "workbench", 0, "批量设置分类结束 (%s): 成功=%d 失败=%d 跳过=%d (status=%s)", fixedCat.ID, succeeded, failed, skipped, status)
+		}
 		e.bgTasks.Finish(BgKindReviewBatchAssign, status, msg, errs, func(s *BgTaskSnapshot) {
 			s.Done = doneCount
 			s.Succeeded = succeeded
@@ -4440,6 +4527,7 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 	e.logf("INFO", "workbench", runID, "开始批量批准待确认条目: 共 %d 项 (dry_run=%v, backend=%s)", len(ids), dryRun, effectiveBackendName(cfg, client))
 
 	hitRisk := false
+	skipped := 0
 	for idx, id := range ids {
 		e.updateRunProgress("organizing", idx, len(ids))
 		e.updateStepProgress("organizing", fmt.Sprintf("正在批准 (%d/%d): #%d", idx+1, len(ids), id), 0, 0)
@@ -4448,6 +4536,7 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 			s.Done = idx
 			s.Succeeded = approved
 			s.Failed = failed
+			s.Skipped = skipped
 			s.Current = fmt.Sprintf("待确认条目 #%d", id)
 			s.Message = fmt.Sprintf("正在处理 (%d/%d)", idx+1, len(ids))
 		})
@@ -4465,6 +4554,18 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 		}
 		hist, err := e.approveOneWithDeps(runCtx, id, dryRun, cfg, client, pacer, runID, reserved, planIDs[id])
 		if err != nil {
+			if !dryRun && (errors.Is(err, ErrPlanAlreadyApplied) || errors.Is(err, ErrReviewAlreadyApproved)) {
+				skipped++
+				e.logf("INFO", "workbench", runID, "批量批准自动跳过已执行条目 #%d: %v", id, err)
+				e.updateRunProgress("organizing", idx+1, len(ids))
+				e.bgTasks.Update(BgKindReviewApprove, func(s *BgTaskSnapshot) {
+					s.Done = idx + 1
+					s.Succeeded = approved
+					s.Failed = failed
+					s.Skipped = skipped
+				})
+				continue
+			}
 			failed++
 			errs = append(errs, fmt.Sprintf("#%d: %v", id, err))
 			e.logf("ERROR", "workbench", runID, "批量批准条目 #%d 失败: %v", id, err)
@@ -4474,7 +4575,7 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 					hitRisk = true
 				}
 				// Halt further storage calls on fatal / rate-limit errors.
-				remaining := len(ids) - approved - failed
+				remaining := len(ids) - approved - failed - skipped
 				if remaining > 0 {
 					failed += remaining
 					if isCancelError(runCtx, err) {
@@ -4496,6 +4597,7 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 			s.Done = idx + 1
 			s.Succeeded = approved
 			s.Failed = failed
+			s.Skipped = skipped
 		})
 	}
 
@@ -4517,7 +4619,11 @@ func (e *Engine) ApproveReviewBatchVersions(ctx context.Context, ids []int64, dr
 			errMsg = errs[0]
 		}
 	}
-	e.logf("INFO", "workbench", runID, "批量批准结束: 成功=%d 失败=%d 操作=%d 耗时=%s (status=%s)", approved, failed, pacer.Ops(), time.Since(startTime).Round(time.Millisecond), status)
+	if skipped > 0 {
+		e.logf("INFO", "workbench", runID, "批量批准结束: 成功=%d 跳过=%d 失败=%d 操作=%d 耗时=%s (status=%s)", approved, skipped, failed, pacer.Ops(), time.Since(startTime).Round(time.Millisecond), status)
+	} else {
+		e.logf("INFO", "workbench", runID, "批量批准结束: 成功=%d 失败=%d 操作=%d 耗时=%s (status=%s)", approved, failed, pacer.Ops(), time.Since(startTime).Round(time.Millisecond), status)
+	}
 	finish(pacer, status, errMsg)
 	return approved, failed, errs
 }
@@ -4538,7 +4644,7 @@ func (e *Engine) approveOneWithDeps(
 		return nil, err
 	}
 	if !dryRun && strings.EqualFold(item.Status, "approved") {
-		return nil, errors.New("该项目已批准入库")
+		return nil, ErrReviewAlreadyApproved
 	}
 	if strings.EqualFold(strings.TrimSpace(item.Status), "dismissed") {
 		return nil, ErrReviewDismissed

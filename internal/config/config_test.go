@@ -2224,23 +2224,23 @@ func TestCoverLowBandwidthAndCaptureOffsetConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy_with_antifake_enabled_keeps_low_bandwidth_false", func(t *testing.T) {
+	t.Run("legacy_with_antifake_enabled_migrates_to_low_bandwidth_true", func(t *testing.T) {
 		raw := `{"cover":{"enabled":true,"mode":"local_strm","anti_fake_enabled":true}}`
 
 		var fromZero AppConfig
 		if err := json.Unmarshal([]byte(raw), &fromZero); err != nil {
 			t.Fatalf("unmarshal fromZero: %v", err)
 		}
-		if fromZero.Cover.CaptureLowBandwidth || fromZero.Cover.CaptureOffsetSec != 10 {
-			t.Fatalf("fromZero expected CaptureLowBandwidth=false offset=10, got %+v", fromZero.Cover)
+		if !fromZero.Cover.CaptureLowBandwidth || fromZero.Cover.CaptureOffsetSec != 10 {
+			t.Fatalf("fromZero expected CaptureLowBandwidth=true offset=10, got %+v", fromZero.Cover)
 		}
 
 		fromDef := DefaultConfig()
 		if err := json.Unmarshal([]byte(raw), &fromDef); err != nil {
 			t.Fatalf("unmarshal fromDef: %v", err)
 		}
-		if fromDef.Cover.CaptureLowBandwidth || fromDef.Cover.CaptureOffsetSec != 10 {
-			t.Fatalf("fromDef expected CaptureLowBandwidth=false offset=10, got %+v", fromDef.Cover)
+		if !fromDef.Cover.CaptureLowBandwidth || fromDef.Cover.CaptureOffsetSec != 10 {
+			t.Fatalf("fromDef expected CaptureLowBandwidth=true offset=10, got %+v", fromDef.Cover)
 		}
 	})
 

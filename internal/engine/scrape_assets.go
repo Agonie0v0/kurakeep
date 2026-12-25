@@ -2039,6 +2039,9 @@ func (e *Engine) RetryScrapeJob(ctx context.Context, jobID int64) (*db.ScrapeJob
 	return out, err
 }
 
+// ErrPlanAlreadyApplied indicates an organize plan snapshot was already applied.
+var ErrPlanAlreadyApplied = errors.New("该整理计划已执行")
+
 func (e *Engine) validateOrganizePlanSnapshot(
 	ctx context.Context,
 	cfg config.AppConfig,
@@ -2052,7 +2055,7 @@ func (e *Engine) validateOrganizePlanSnapshot(
 	}
 	switch strings.ToLower(strings.TrimSpace(planRec.Status)) {
 	case "applied":
-		return nil, errors.New("该整理计划已执行")
+		return nil, ErrPlanAlreadyApplied
 	case "stale", planStatusSuperseded:
 		return nil, ErrPlanStale
 	case planStatusDismissed:

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { ArrowUp, FileArchive, FolderOpen, HardDrive, Inbox, RefreshCw } from 'lucide-react';
+import { ArrowUp, FileArchive, FolderOpen, HardDrive, Inbox, RefreshCw, RotateCw } from 'lucide-react';
 import {
   ArchiveExtractModal,
   type ArchiveExtractTarget,
@@ -1329,6 +1329,17 @@ export function InboxPage({
       ? `${norm?.effectiveNumber || getMeta(norm?.effectiveType || '').name} · ${item.source_name}`
       : '审核详情';
     const inspectorBadge = item ? reviewStatusBadge(item) : null;
+    const selectedIdSet = new Set(queue.visibleSelectedReviewIds);
+    const replanCandidateIds = queue.filteredQueueItems
+      .filter((it) => {
+        if (it.status !== 'pending') return false;
+        const effType = (it.manual_type || it.detected_type || '').trim();
+        if (!effType) return false;
+        if (selectedIdSet.size > 0 && !selectedIdSet.has(it.id)) return false;
+        return true;
+      })
+      .map((it) => it.id);
+    const replanBusy = queue.batchAssignBusy || reviewBatchAssignTask.running;
 
     return (
       <div className="stitch-view">
@@ -1378,6 +1389,25 @@ export function InboxPage({
           </div>
 
           <div className="stitch-review-topbar-right">
+            {queue.queueStatus === 'pending' && replanCandidateIds.length > 0 ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-testid="review-replan-btn"
+                loading={replanBusy}
+                disabled={engineRunning || bulkBusy || rescanBusy || replanBusy}
+                title="按最新命名与合集归并规则重新生成整理计划（跳过未分类条目）"
+                onClick={() =>
+                  void queue.handleBatchReplanReview(
+                    replanCandidateIds,
+                    reviewBatchAssignTask.adopt,
+                  )
+                }
+              >
+                <RotateCw size={13} aria-hidden="true" />
+                {selectedIdSet.size > 0 ? `重算计划 (${replanCandidateIds.length})` : '重算计划'}
+              </Button>
+            ) : null}
             <Button
               size="sm"
               data-testid="inbox-refresh"

@@ -62,6 +62,7 @@ import './settings/setup.css';
 import {
   EngineCoreSection,
   EngineDeadlinkSection,
+  EngineExtractSection,
   EnginePolicySection,
 } from './settings/EngineSection';
 import { Divider } from './settings/fields';
@@ -1000,6 +1001,10 @@ export function AutoOrganizePage({
               {config ? (
                 <Panel className="ow-lens-panel ow-strategy-panel">
                   <EngineCoreSection config={config} onChange={setConfig} />
+
+                  <Divider />
+
+                  <EngineExtractSection config={config} onChange={setConfig} />
 
                   <Divider />
 

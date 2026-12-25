@@ -239,21 +239,48 @@ export function useReviewQueue(
     }
   };
 
+  const handleBatchReplanReview = async (
+    ids: number[],
+    onTaskStarted?: (snap: BgTaskSnapshot) => void,
+  ): Promise<BgTaskSnapshot | null> => {
+    if (ids.length === 0) return null;
+    setBatchAssignBusy(true);
+    try {
+      const snap = await api.startBatchReplanReview(ids);
+      onTaskStarted?.(snap);
+      toast.info(
+        '已在后台按最新规则重算计划',
+        `共 ${ids.length} 条，完成后将自动刷新列表`,
+      );
+      return snap;
+    } catch (err) {
+      toast.error(
+        '启动重算计划失败',
+        err instanceof Error ? err.message : undefined,
+      );
+      return null;
+    } finally {
+      setBatchAssignBusy(false);
+    }
+  };
+
   const applyBatchAssignFinished = useCallback(
     async (snap: BgTaskSnapshot) => {
+      const isReplan = snap.meta?.mode === 'replan';
+      const label = isReplan ? '重算计划' : '批量设置分类';
       const errDetail = snap.errors?.slice(0, 3).join('；') || undefined;
       const parts = [`成功 ${snap.succeeded}`];
       if (snap.skipped > 0) parts.push(`跳过 ${snap.skipped}`);
       if (snap.failed > 0) parts.push(`失败 ${snap.failed}`);
       const summary = parts.join('，');
       if (snap.status === 'cancelled') {
-        toast.warning(`批量设置分类已停止：${summary}`, snap.message || errDetail);
+        toast.warning(`${label}已停止：${summary}`, snap.message || errDetail);
       } else if (snap.status === 'failed') {
-        toast.error('批量设置分类失败', snap.message || errDetail);
+        toast.error(`${label}失败`, snap.message || errDetail);
       } else if (snap.failed > 0) {
-        toast.warning(`批量设置分类完成：${summary}`, errDetail);
+        toast.warning(`${label}完成：${summary}`, errDetail);
       } else {
-        toast.success(`批量设置分类完成：${summary}`, snap.message || undefined);
+        toast.success(`${label}完成：${summary}`, snap.message || undefined);
       }
       await loadQueue(queueStatusRef.current);
       await syncReviewsAndCount();
@@ -374,7 +401,7 @@ export function useReviewQueue(
     setReviewBusy, updateQueueItem, loadQueue, handleScanAllReview,
     handleApproveReviewOne, handleDismissReviewOne, handleRestoreReviewOne,
     handleBatchApproveReview, applyBatchApproveFinished,
-    handleBatchAssignCategory, applyBatchAssignFinished,
+    handleBatchAssignCategory, handleBatchReplanReview, applyBatchAssignFinished,
     planVersions, toggleQueueSelectAll, toggleQueueSelect, setQueueItemExpanded,
   };
 }

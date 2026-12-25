@@ -351,10 +351,17 @@ func (e *Engine) StartApproveReviewBatchAsync(ids []int64, dryRun bool, planIDs 
 			msg = fmt.Sprintf("批量入库完成：共入库 %d 项", approved)
 		}
 		e.bgTasks.Finish(BgKindReviewApprove, status, msg, errs, func(s *BgTaskSnapshot) {
-			s.Done = approved + failed
+			s.Done = approved + failed + s.Skipped
 			s.Succeeded = approved
 			s.Failed = failed
 			s.Current = ""
+			if s.Skipped > 0 && taskCtx.Err() == nil && failed == 0 {
+				if dryRun {
+					s.Message = fmt.Sprintf("模拟整理完成：共通过 %d 项，跳过 %d 项", approved, s.Skipped)
+				} else {
+					s.Message = fmt.Sprintf("批量入库完成：共入库 %d 项，跳过已执行 %d 项", approved, s.Skipped)
+				}
+			}
 		})
 	})
 

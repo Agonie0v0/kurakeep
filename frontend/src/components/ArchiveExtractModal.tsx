@@ -399,7 +399,7 @@ export function ArchiveExtractModal({
                     data-testid="archive-extract-space-warning"
                   >
                     预计需要约 {formatBytes(estimatedTempBytes)} 临时空间，当前剩余仅{' '}
-                    {formatBytes(freeBytes)}。建议前往「设置 → 整理引擎」修改临时解压目录到大容量硬盘后再执行。
+                    {formatBytes(freeBytes)}。建议前往「整理 → 自动整理 → 压缩包手动解压设置」修改临时解压目录到大容量硬盘后再执行。
                   </Callout>
                 ) : null}
               </Stack>
@@ -482,7 +482,7 @@ export function ArchiveExtractModal({
                   description={
                     maxNestedDepth > 0
                       ? `最多递归 ${maxNestedDepth} 层。`
-                      : '当前设置为 0 层（已禁用套娃解压），可在「设置 → 整理引擎」中调整。'
+                      : '当前设置为 0 层（已禁用套娃解压），可在「整理 → 自动整理 → 压缩包手动解压设置」中调整。'
                   }
                   ariaLabel="自动解压内层嵌套压缩包"
                 />

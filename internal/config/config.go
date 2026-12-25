@@ -935,7 +935,7 @@ func (c *AppConfig) UnmarshalJSON(data []byte) error {
 					return ok && len(raw) > 0 && string(raw) != "null"
 				}
 				if !hasCoverKey("capture_low_bandwidth") {
-					c.Cover.CaptureLowBandwidth = !c.Cover.AntiFakeEnabled
+					c.Cover.CaptureLowBandwidth = true
 				}
 				if !hasCoverKey("capture_offset_sec") {
 					c.Cover.CaptureOffsetSec = 10

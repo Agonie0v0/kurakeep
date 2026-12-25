@@ -433,4 +433,89 @@ func TestStartBatchAssignReviewAsync_ArticleUnclassifiedToCNAndApproveBatch(t *t
 	if got := testNames(ms.listChildrenByPath("/library/cn/丝足玩家")); !slices.Equal(got, []string{"06.mp4"}) {
 		t.Fatalf("organized 丝足玩家 files = %v, want [06.mp4]", got)
 	}
+
+	// Re-approving the already-applied items in batch should skip them gracefully instead of reporting failures.
+	reApproved, reFailed, reErrs := eng.ApproveReviewBatchVersions(ctx, ids, false, planIDs)
+	if reApproved != 0 || reFailed != 0 || len(reErrs) != 0 {
+		t.Fatalf("re-approving already-applied batch = (approved=%d, failed=%d, errs=%v), want (0, 0, [])", reApproved, reFailed, reErrs)
+	}
+}
+
+func TestStartBatchReplanReviewAsync_UpdatesOldPlansAndSkipsUnclassified(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1735200000, 0)
+	settled := now.Add(-2 * time.Hour).Unix()
+
+	ms := newMockStorage(config.BackendCD2)
+	articleRoot := ms.ensurePath("/115open/kurakeep/Article")
+	sec := ms.addDir(articleRoot, "综合讨论区", settled)
+	leaf := ms.addDir(sec, "情色分享", settled)
+	ms.ensurePath("/library/cn")
+
+	ms.addFile(leaf, "www.98T.la@丝足玩家V82.mp4", 120<<20, settled)
+	ms.addFile(leaf, "www.98T.la@丝足玩家V63.mp4", 110<<20, settled)
+	ms.addFile(leaf, "未分类文件.mp4", 100<<20, settled)
+
+	database := newTestDB(t)
+	saveEngineTestConfig(t, database, ms, func(c *config.AppConfig) {
+		c.Backend = config.BackendCD2
+		c.CnInbox, c.JavInbox, c.JavLibrary = "", "", ""
+		c.CnLibrary = "/library/cn"
+		c.Article.Inbox = articleRoot
+		c.Article.Rules = nil
+		c.Engine.DryRun = false
+		c.Engine.MinVideoMB = 10
+		c.Engine.DuplicateIntercept = false
+	})
+
+	eng := New(database, NewHub(),
+		WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+		WithNowFunc(func() time.Time { return now }),
+		WithOpDelayOverride(0, 0),
+	)
+
+	_, _, pending, err := eng.ScanToWorkbenchDetailed(ctx)
+	if err != nil || len(pending) != 3 {
+		t.Fatalf("ScanToWorkbenchDetailed = (%d, %v)", len(pending), err)
+	}
+
+	var classifiedIDs, allIDs []int64
+	for _, it := range pending {
+		allIDs = append(allIDs, it.ID)
+		if strings.Contains(it.SourceName, "丝足玩家") {
+			classifiedIDs = append(classifiedIDs, it.ID)
+		}
+	}
+
+	// Assign the two 丝足玩家 items to cn, then simulate legacy v2.6.1 target paths stored on their snapshots.
+	if _, err := eng.StartBatchAssignReviewAsync(classifiedIDs, "cn", ""); err != nil {
+		t.Fatalf("StartBatchAssignReviewAsync error = %v", err)
+	}
+	waitBgTaskDone(t, eng, BgKindReviewBatchAssign, 10*time.Second)
+
+	// Replan all 3 items: the 2 classified cn items recalculate cleanly into /library/cn/丝足玩家,
+	// and the 1 unclassified item is skipped without error.
+	snap, err := eng.StartBatchReplanReviewAsync(allIDs)
+	if err != nil {
+		t.Fatalf("StartBatchReplanReviewAsync error = %v", err)
+	}
+	if snap.Meta["mode"] != "replan" {
+		t.Fatalf("expected replan meta mode, got %+v", snap.Meta)
+	}
+	done := waitBgTaskDone(t, eng, BgKindReviewBatchAssign, 10*time.Second)
+	if done.Status != BgTaskDone || done.Succeeded != 2 || done.Skipped != 1 || done.Failed != 0 {
+		t.Fatalf("unexpected replan result: %+v", done)
+	}
+
+	after, err := database.ListReviewItems(ctx, "pending")
+	if err != nil {
+		t.Fatalf("ListReviewItems: %v", err)
+	}
+	for _, it := range after {
+		if strings.Contains(it.SourceName, "丝足玩家") {
+			if it.PreviewTargetDir != "/library/cn/丝足玩家" {
+				t.Fatalf("item %s PreviewTargetDir = %q, want /library/cn/丝足玩家", it.SourceName, it.PreviewTargetDir)
+			}
+		}
+	}
 }

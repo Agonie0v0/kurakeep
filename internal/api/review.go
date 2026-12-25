@@ -273,9 +273,10 @@ func (s *Server) handleApproveReviewBatchStart(w http.ResponseWriter, r *http.Re
 
 func (s *Server) handleBatchAssignReviewStart(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		IDs   []int64 `json:"ids"`
-		Type  string  `json:"type"`
-		Title string  `json:"title"`
+		IDs    []int64 `json:"ids"`
+		Type   string  `json:"type"`
+		Title  string  `json:"title"`
+		Replan bool    `json:"replan"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -285,11 +286,19 @@ func (s *Server) handleBatchAssignReviewStart(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusBadRequest, "ids 不能为空")
 		return
 	}
-	if strings.TrimSpace(req.Type) == "" {
-		writeError(w, http.StatusBadRequest, "type 不能为空")
-		return
+	var (
+		snap engine.BgTaskSnapshot
+		err  error
+	)
+	if req.Replan {
+		snap, err = s.engine.StartBatchReplanReviewAsync(req.IDs)
+	} else {
+		if strings.TrimSpace(req.Type) == "" {
+			writeError(w, http.StatusBadRequest, "type 不能为空")
+			return
+		}
+		snap, err = s.engine.StartBatchAssignReviewAsync(req.IDs, req.Type, req.Title)
 	}
-	snap, err := s.engine.StartBatchAssignReviewAsync(req.IDs, req.Type, req.Title)
 	if err != nil {
 		switch {
 		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy):

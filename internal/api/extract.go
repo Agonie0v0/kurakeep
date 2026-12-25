@@ -64,6 +64,29 @@ func (s *Server) resolveExtractTempDir(cfg config.AppConfig) string {
 	return filepath.Join(os.TempDir(), "kurakeep-extract")
 }
 
+func validateExtractTempDirWritable(cfg config.AppConfig, tempDir string) error {
+	cleanDir := filepath.Clean(strings.TrimSpace(tempDir))
+	if cleanDir == "" || cleanDir == "." {
+		return errors.New("本机临时解压目录无效")
+	}
+	if mountPrefix := strings.TrimSpace(cfg.Cover.LocalMountPrefix); mountPrefix != "" {
+		if isWithinOSDir(cleanDir, filepath.Clean(mountPrefix)) {
+			return fmt.Errorf("本机临时解压目录 (%s) 不能设在 CloudDrive2 挂载目录 (%s) 下，请留空使用默认本地目录，或在 Docker 中挂载宿主机本地硬盘目录（如 /extract_tmp）", cleanDir, filepath.Clean(mountPrefix))
+		}
+	}
+	if err := os.MkdirAll(cleanDir, 0o755); err != nil {
+		return fmt.Errorf("本机临时解压目录不可写 (%s): %v；请确认该目录为可写本地硬盘（切勿设为只读的 /CloudNAS 挂载目录），或留空使用默认目录", cleanDir, err)
+	}
+	probe, err := os.CreateTemp(cleanDir, ".kurakeep-write-probe-*")
+	if err != nil {
+		return fmt.Errorf("本机临时解压目录不可写 (%s): %v；请确认该目录为可写本地硬盘（切勿设为只读的 /CloudNAS 挂载目录），或留空使用默认目录", cleanDir, err)
+	}
+	probeName := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(probeName)
+	return nil
+}
+
 func closeIfCloser(v any) {
 	if c, ok := v.(io.Closer); ok && c != nil {
 		_ = c.Close()
@@ -328,6 +351,10 @@ func (s *Server) handleExplorerExtractStart(w http.ResponseWriter, r *http.Reque
 	}
 	if _, _, err := archive.FindBinary(); err != nil {
 		writeError(w, http.StatusBadRequest, "未检测到可用的 7-Zip (7zz/7z) 解压程序，请先安装后再试: "+err.Error())
+		return
+	}
+	if err := validateExtractTempDirWritable(cfg, s.resolveExtractTempDir(cfg)); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if s.engine == nil || s.engine.BgTasks() == nil {

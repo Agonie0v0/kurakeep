@@ -41,3 +41,6 @@ services:
       # - ./media:/media
       # 【可选】如国产资源或 STRM 封面/NFO 选择写入本地 CMS/STRM 目录（零网盘写风控），取消注释并填写你的宿主机路径：
       # - ./strm_cn:/strm_cn
+      # 【可选】如需手动解压较大压缩包且 ./data 所在磁盘空间不足，挂载一块宿主机本地大容量硬盘作为临时解压目录
+      # （在 Web「整理 -> 自动整理 -> 压缩包手动解压设置」中填入 /extract_tmp；切勿将临时目录设在 /CloudNAS 等网盘挂载目录中）：
+      # - ./extract_tmp:/extract_tmp

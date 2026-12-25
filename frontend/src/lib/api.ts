@@ -508,6 +508,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ids, type, ...(title !== undefined ? { title } : {}) }),
     }),
+  startBatchReplanReview: (ids: number[]) =>
+    request<BgTaskSnapshot>('/api/review/batch-assign/start', {
+      method: 'POST',
+      body: JSON.stringify({ ids, replan: true }),
+    }),
   rescrapeReview: async (
     id: number,
     payload: {
