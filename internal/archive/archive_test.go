@@ -58,6 +58,8 @@ func runHelper7z(osArgs []string) int {
 	}
 
 	var password, outDir, archivePath string
+	sawBSP1 := false
+	sawBD := false
 	afterDashDash := false
 	for _, a := range args[1:] {
 		if !afterDashDash && a == "--" {
@@ -65,6 +67,14 @@ func runHelper7z(osArgs []string) int {
 			continue
 		}
 		if !afterDashDash {
+			if a == "-bsp1" {
+				sawBSP1 = true
+				continue
+			}
+			if a == "-bd" {
+				sawBD = true
+				continue
+			}
 			if strings.HasPrefix(a, "-p") {
 				password = a[2:]
 				continue
@@ -136,6 +146,12 @@ func runHelper7z(osArgs []string) int {
 		return 0
 
 	case "x":
+		if os.Getenv("HELPER_7Z_REQUIRE_BSP1") == "1" {
+			if !sawBSP1 || sawBD {
+				fmt.Fprintf(os.Stderr, "ERROR: expected -bsp1 without -bd (sawBSP1=%v, sawBD=%v)\n", sawBSP1, sawBD)
+				return 2
+			}
+		}
 		if strings.HasPrefix(comment, "PW_CONTENT:") {
 			want := strings.TrimPrefix(comment, "PW_CONTENT:")
 			if password != want {
@@ -146,7 +162,24 @@ func runHelper7z(osArgs []string) int {
 				return 2
 			}
 		}
-		for _, f := range zr.File {
+		emitProgress := os.Getenv("HELPER_7Z_EMIT_PROGRESS") == "1"
+		if emitProgress {
+			fmt.Fprint(os.Stdout, "  0%")
+			_ = os.Stdout.Sync()
+		}
+		totalFiles := len(zr.File)
+		for idx, f := range zr.File {
+			if emitProgress {
+				pct := 45
+				if totalFiles > 1 {
+					pct = ((idx + 1) * 90) / (totalFiles + 1)
+					if pct == 0 {
+						pct = 45
+					}
+				}
+				fmt.Fprintf(os.Stdout, "\b\b\b\b %2d%% %d - %s", pct, idx+1, f.Name)
+				_ = os.Stdout.Sync()
+			}
 			dst := filepath.Join(outDir, filepath.FromSlash(f.Name))
 			if f.FileInfo().IsDir() {
 				if err := os.MkdirAll(dst, 0o755); err != nil {
@@ -177,6 +210,10 @@ func runHelper7z(osArgs []string) int {
 				fmt.Fprintln(os.Stderr, "ERROR: write failed")
 				return 2
 			}
+		}
+		if emitProgress {
+			fmt.Fprint(os.Stdout, "\r100%\nEverything is Ok\n")
+			_ = os.Stdout.Sync()
 		}
 		return 0
 
@@ -539,13 +576,15 @@ func TestExtractArchiveContextCancel(t *testing.T) {
 
 // mockStreamClient simulates a CD2-like storage backend with HTTP downloads and streaming uploads.
 type mockStreamClient struct {
-	mu           sync.Mutex
-	entries      map[string][]storage.Entry
-	downloadURLs map[string]string
-	uploaded     map[string][]byte
-	deletedIDs   []string
-	failUploadOn string
-	dirsCreated  []string
+	mu               sync.Mutex
+	entries          map[string][]storage.Entry
+	downloadURLs     map[string]string
+	uploaded         map[string][]byte
+	deletedIDs       []string
+	failUploadOn     string
+	dirsCreated      []string
+	uploadChunkSize  int
+	uploadChunkDelay time.Duration
 }
 
 func newMockStreamClient() *mockStreamClient {
@@ -601,7 +640,31 @@ func (m *mockStreamClient) DownloadBytes(context.Context, string, int64, storage
 	return nil, errors.New("not implemented")
 }
 func (m *mockStreamClient) UploadStream(_ context.Context, parentDirID, fileName string, r io.Reader, _ *storage.Pacer) (string, int64, error) {
-	data, err := io.ReadAll(r)
+	var data []byte
+	var err error
+	if m.uploadChunkSize > 0 {
+		var buf bytes.Buffer
+		chunk := make([]byte, m.uploadChunkSize)
+		for {
+			n, rerr := r.Read(chunk)
+			if n > 0 {
+				buf.Write(chunk[:n])
+				if m.uploadChunkDelay > 0 {
+					time.Sleep(m.uploadChunkDelay)
+				}
+			}
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				err = rerr
+				break
+			}
+		}
+		data = buf.Bytes()
+	} else {
+		data, err = io.ReadAll(r)
+	}
 	if err != nil {
 		return "", 0, err
 	}
@@ -988,5 +1051,317 @@ func TestFindBinaryEnvOverrideMissing(t *testing.T) {
 	_, _, err := FindBinary()
 	if !errors.Is(err, ErrBinaryMissing) {
 		t.Fatalf("FindBinary with missing KURAKEEP_7Z_BIN = %v, want ErrBinaryMissing", err)
+	}
+}
+
+func TestParseSevenZipProgressLine(t *testing.T) {
+	cases := []struct {
+		name     string
+		input    string
+		wantPct  int
+		wantFile string
+		wantOK   bool
+	}{
+		{name: "zero percent", input: "  0%", wantPct: 0, wantFile: "", wantOK: true},
+		{name: "count and file", input: " 42% 1 - foo.mp4", wantPct: 42, wantFile: "foo.mp4", wantOK: true},
+		{name: "subdir without count", input: " 85% - dir/bar.mkv", wantPct: 85, wantFile: "dir/bar.mkv", wantOK: true},
+		{name: "hundred percent", input: "100%", wantPct: 100, wantFile: "", wantOK: true},
+		{name: "backspace overwrite latest frame", input: "  0%\b\b\b\b    \b\b\b\b 42% 1 - foo.mp4\b\b\b\b", wantPct: 42, wantFile: "foo.mp4", wantOK: true},
+		{name: "carriage return overwrite", input: "  0%\r 67% 3 - folder/sub/ep - 01.mp4", wantPct: 67, wantFile: "folder/sub/ep - 01.mp4", wantOK: true},
+		{name: "count only without filename", input: " 55% 12", wantPct: 55, wantFile: "", wantOK: true},
+		{name: "trailing dash without filename", input: " 42% 1 - ", wantPct: 42, wantFile: "", wantOK: true},
+		{name: "plain banner log", input: "7-Zip (z) 24.09 (x64) : Copyright (c) 1999-2024 Igor Pavlov", wantOK: false},
+		{name: "everything ok log", input: "Everything is Ok", wantOK: false},
+		{name: "error line", input: "ERROR: Data Error in encrypted file. Wrong password?", wantOK: false},
+		{name: "percent in prose", input: "50% of memory used", wantOK: false},
+		{name: "out of range percent", input: "105% - fake.mp4", wantOK: false},
+		{name: "empty line", input: "   ", wantOK: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotPct, gotFile, gotOK := parseSevenZipProgressLine(tc.input)
+			if gotOK != tc.wantOK || gotPct != tc.wantPct || gotFile != tc.wantFile {
+				t.Fatalf("parseSevenZipProgressLine(%q) = (%d, %q, %v), want (%d, %q, %v)",
+					tc.input, gotPct, gotFile, gotOK, tc.wantPct, tc.wantFile, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestExtractArchiveWithProgressStreamingAndRetry(t *testing.T) {
+	installHelper7z(t, "HELPER_7Z_EMIT_PROGRESS=1", "HELPER_7Z_REQUIRE_BSP1=1")
+
+	zipPath := filepath.Join(t.TempDir(), "progress.zip")
+	writeZipFile(t, zipPath, map[string][]byte{
+		"folder/video.mp4": []byte("streamed-video-content"),
+	}, "PW_CONTENT:right-pw")
+
+	type progressEvent struct {
+		pct  int
+		has  bool
+		msg  string
+		file string
+	}
+	var events []progressEvent
+
+	outDir := filepath.Join(t.TempDir(), "out")
+	usedPw, err := ExtractArchiveWithProgress(
+		context.Background(),
+		"mock-7zz",
+		zipPath,
+		outDir,
+		[]string{"wrong-pw", "right-pw"},
+		0,
+		func(percent int, hasPercent bool, msg string, currentFile string) {
+			events = append(events, progressEvent{pct: percent, has: hasPercent, msg: msg, file: currentFile})
+		},
+	)
+	if err != nil {
+		t.Fatalf("ExtractArchiveWithProgress err = %v", err)
+	}
+	if usedPw != "right-pw" {
+		t.Fatalf("usedPw = %q, want right-pw", usedPw)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "partial.tmp")); !os.IsNotExist(err) {
+		t.Fatalf("partial.tmp should be removed on wrong password retry")
+	}
+	gotData, err := os.ReadFile(filepath.Join(outDir, "folder", "video.mp4"))
+	if err != nil || string(gotData) != "streamed-video-content" {
+		t.Fatalf("extracted video.mp4 = (%q, %v)", string(gotData), err)
+	}
+
+	var sawZero, sawMid, sawHundred, sawRetryMsg bool
+	for _, ev := range events {
+		if strings.Contains(ev.msg, "尝试第 2 个密码") {
+			sawRetryMsg = true
+		}
+		if !ev.has {
+			continue
+		}
+		if ev.pct == 0 {
+			sawZero = true
+		}
+		if ev.pct == 45 && ev.file == "folder/video.mp4" && strings.Contains(ev.msg, "video.mp4") {
+			sawMid = true
+		}
+		if ev.pct == 100 {
+			sawHundred = true
+		}
+	}
+	if !sawRetryMsg || !sawZero || !sawMid || !sawHundred {
+		t.Fatalf("missing expected progress milestones (retry=%v zero=%v mid=%v hundred=%v), events=%+v",
+			sawRetryMsg, sawZero, sawMid, sawHundred, events)
+	}
+}
+
+func TestRunStreamingUploadAndThreePhaseProgress(t *testing.T) {
+	installHelper7z(t, "HELPER_7Z_EMIT_PROGRESS=1", "HELPER_7Z_REQUIRE_BSP1=1")
+
+	origInterval := progressEmitInterval
+	progressEmitInterval = 5 * time.Millisecond
+	t.Cleanup(func() { progressEmitInterval = origInterval })
+
+	videoSize := 512 * 1024 // 512 KB, uploaded in 64 KB chunks with delay to trigger multiple live progress ticks
+	videoPayload := bytes.Repeat([]byte("M"), videoSize)
+	zipData := makeZipBytes(t, map[string][]byte{
+		"folder/video.mp4": videoPayload,
+	}, "")
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		// Stream download in chunks too so downloading progress emits intermediate percentages.
+		for off := 0; off < len(zipData); off += 4096 {
+			end := off + 4096
+			if end > len(zipData) {
+				end = len(zipData)
+			}
+			_, _ = w.Write(zipData[off:end])
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	client := newMockStreamClient()
+	client.uploadChunkSize = 64 * 1024
+	client.uploadChunkDelay = 10 * time.Millisecond
+
+	target := storage.Entry{ID: "/inbox/StreamPack.zip", Name: "StreamPack.zip", Size: int64(len(zipData))}
+	client.entries["/inbox"] = []storage.Entry{target}
+	client.downloadURLs[target.ID] = srv.URL + "/StreamPack.zip"
+
+	cfg := config.DefaultConfig()
+	cfg.Engine.MinVideoMB = 0
+	cfg.Engine.ExtractTempDir = filepath.Join(t.TempDir(), "tmp")
+
+	var mu sync.Mutex
+	var events []Progress
+	res, err := Run(context.Background(), RunRequest{
+		Client:       client,
+		Cfg:          cfg,
+		ParentRef:    "/inbox",
+		Target:       target,
+		DeleteSource: true,
+		OnProgress: func(p Progress) {
+			mu.Lock()
+			events = append(events, p)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run err = %v", err)
+	}
+	if res.UploadedBytes != int64(videoSize) || !res.DeletedSource {
+		t.Fatalf("unexpected RunResult: %+v", res)
+	}
+
+	var dlEvents, extEvents, upEvents, cleanEvents []Progress
+	for _, ev := range events {
+		switch ev.Phase {
+		case "downloading":
+			dlEvents = append(dlEvents, ev)
+		case "extracting":
+			extEvents = append(extEvents, ev)
+		case "uploading":
+			upEvents = append(upEvents, ev)
+		case "cleaning":
+			cleanEvents = append(cleanEvents, ev)
+		}
+	}
+
+	// 1. Downloading assertions: HasPercent=true, DirectLocal=false, reaches 100% and full bytes.
+	if len(dlEvents) < 2 {
+		t.Fatalf("expected downloading progress events, got %d", len(dlEvents))
+	}
+	lastDL := dlEvents[len(dlEvents)-1]
+	if !lastDL.HasPercent || lastDL.Percent != 100 || lastDL.DirectLocal || lastDL.BytesDone != int64(len(zipData)) {
+		t.Fatalf("unexpected final download progress: %+v", lastDL)
+	}
+
+	// 2. Extracting assertions: streaming 45% + file name update + DirectLocal=false.
+	var sawExtMid bool
+	for _, ev := range extEvents {
+		if !ev.HasPercent || ev.DirectLocal {
+			t.Fatalf("unexpected extracting progress flags: %+v", ev)
+		}
+		if ev.Percent == 45 && ev.Current == "video.mp4" && strings.Contains(ev.Message, "正在解压 (45%): video.mp4") {
+			sawExtMid = true
+		}
+	}
+	if !sawExtMid {
+		t.Fatalf("expected extracting 45%% progress with video.mp4, got %+v", extEvents)
+	}
+
+	// 3. Uploading assertions: monotonic increasing BytesDone with intermediate chunks, HasPercent=true, reaches 100%.
+	var sawIntermediateUpload bool
+	var prevBytes int64 = -1
+	var prevPct int = -1
+	for _, ev := range upEvents {
+		if !ev.HasPercent || ev.DirectLocal || ev.BytesTotal != int64(videoSize) {
+			t.Fatalf("unexpected uploading progress metadata: %+v", ev)
+		}
+		if ev.BytesDone < prevBytes {
+			t.Fatalf("uploading BytesDone regressed: %d < %d", ev.BytesDone, prevBytes)
+		}
+		if ev.Percent < prevPct {
+			t.Fatalf("uploading Percent regressed: %d < %d", ev.Percent, prevPct)
+		}
+		if ev.BytesDone > 0 && ev.BytesDone < ev.BytesTotal && ev.Percent > 0 && ev.Percent < 100 {
+			sawIntermediateUpload = true
+		}
+		prevBytes = ev.BytesDone
+		prevPct = ev.Percent
+	}
+	if !sawIntermediateUpload {
+		t.Fatalf("expected live intermediate uploading byte/percent updates, got %+v", upEvents)
+	}
+	if prevBytes != int64(videoSize) || prevPct != 100 {
+		t.Fatalf("expected uploading to finish at (%d, 100%%), got (%d, %d%%)", videoSize, prevBytes, prevPct)
+	}
+
+	// 4. Cleaning assertions: HasPercent=true, Percent=99.
+	if len(cleanEvents) != 1 || !cleanEvents[0].HasPercent || cleanEvents[0].Percent != 99 || cleanEvents[0].DirectLocal {
+		t.Fatalf("unexpected cleaning progress: %+v", cleanEvents)
+	}
+}
+
+func TestRunDirectLocalProgressFlagAndCopyFinalFlush(t *testing.T) {
+	installHelper7z(t, "HELPER_7Z_EMIT_PROGRESS=1")
+
+	root := t.TempDir()
+	inboxDir := filepath.Join(root, "inbox")
+	if err := os.MkdirAll(inboxDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	zipPath := filepath.Join(inboxDir, "DirectPack.zip")
+	writeZipFile(t, zipPath, map[string][]byte{
+		"clip.mp4": bytes.Repeat([]byte("D"), 8192),
+	}, "")
+
+	// Also verify copyLocalFileStreaming emits final byte count even on fast small files.
+	copyDst := filepath.Join(t.TempDir(), "copied.zip")
+	var lastCopied int64
+	written, err := copyLocalFileStreaming(context.Background(), zipPath, copyDst, make([]byte, 4096), func(n int64) {
+		lastCopied = n
+	})
+	if err != nil {
+		t.Fatalf("copyLocalFileStreaming err = %v", err)
+	}
+	if lastCopied != written || written == 0 {
+		t.Fatalf("copyLocalFileStreaming final onBytes = %d, want %d", lastCopied, written)
+	}
+
+	localClient, err := storage.NewLocalClient(root)
+	if err != nil {
+		t.Fatalf("NewLocalClient: %v", err)
+	}
+	cfg := config.DefaultConfig()
+	cfg.Engine.MinVideoMB = 0
+	cfg.Engine.ExtractTempDir = filepath.Join(t.TempDir(), "tmp")
+
+	var events []Progress
+	_, err = Run(context.Background(), RunRequest{
+		Client:       localClient,
+		Cfg:          cfg,
+		ParentRef:    "/inbox",
+		Target:       storage.Entry{ID: "/inbox/DirectPack.zip", Name: "DirectPack.zip"},
+		DeleteSource: true,
+		OnProgress: func(p Progress) {
+			events = append(events, p)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run direct local err = %v", err)
+	}
+
+	var sawExtract, sawUpload, sawClean bool
+	for _, ev := range events {
+		if ev.Phase == "downloading" {
+			t.Fatalf("direct local run must skip downloading phase, got %+v", ev)
+		}
+		if ev.Phase == "extracting" {
+			sawExtract = true
+			if !ev.DirectLocal || !ev.HasPercent {
+				t.Fatalf("expected DirectLocal=true & HasPercent=true in extracting, got %+v", ev)
+			}
+		}
+		if ev.Phase == "uploading" {
+			sawUpload = true
+			if !ev.DirectLocal || !ev.HasPercent {
+				t.Fatalf("expected DirectLocal=true & HasPercent=true in uploading, got %+v", ev)
+			}
+		}
+		if ev.Phase == "cleaning" {
+			sawClean = true
+			if !ev.DirectLocal || !ev.HasPercent || ev.Percent != 99 {
+				t.Fatalf("expected DirectLocal=true & Percent=99 in cleaning, got %+v", ev)
+			}
+		}
+	}
+	if !sawExtract || !sawUpload || !sawClean {
+		t.Fatalf("missing direct local phases: extract=%v upload=%v clean=%v", sawExtract, sawUpload, sawClean)
 	}
 }

@@ -8,8 +8,51 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatBytes } from '../lib/format';
 import type { BgTaskKind, BgTaskSnapshot } from '../types/api';
 import { Button, InlineRow, ProgressBar, Stack } from './ui';
+
+function readFiniteNumber(val: unknown): number | null {
+  return typeof val === 'number' && Number.isFinite(val) ? val : null;
+}
+
+function formatTransferPhase(phase: string, directLocal: boolean): string {
+  switch (phase) {
+    case 'preparing':
+      return '准备中';
+    case 'downloading':
+      return '1/3 下载中';
+    case 'extracting':
+      return directLocal ? '1/2 本地直读解压' : '2/3 解压中';
+    case 'uploading':
+      return directLocal ? '2/2 回传云盘' : '3/3 回传云盘';
+    case 'cleaning':
+      return '清理原包';
+    default:
+      return '';
+  }
+}
+
+function formatTransferBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  return formatBytes(bytes);
+}
+
+function formatEta(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '';
+  const totalSec = Math.ceil(sec);
+  if (totalSec < 60) {
+    return `剩余约 ${totalSec} 秒`;
+  }
+  if (totalSec < 3600) {
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return s === 0 ? `剩余约 ${m} 分钟` : `剩余约 ${m} 分 ${s} 秒`;
+  }
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  return `剩余约 ${h} 小时 ${m} 分`;
+}
 
 export interface UseBgTaskOptions {
   /** Called once when a task transitions from running -> finished (done / cancelled / failed). */
@@ -158,12 +201,78 @@ export function InlineTaskProgress({
 
   if (!task || task.status === 'idle') return null;
 
-  const pct =
+  const meta = task.meta;
+  const phase =
+    typeof meta?.phase === 'string' ? meta.phase.trim().toLowerCase() : '';
+  const directLocal = meta?.direct_local === true;
+  const phaseLabel = formatTransferPhase(phase, directLocal);
+  const rawPhasePercent = readFiniteNumber(meta?.phase_percent);
+  const phasePercent =
+    rawPhasePercent !== null && rawPhasePercent >= 0 && rawPhasePercent <= 100
+      ? rawPhasePercent
+      : null;
+  const bytesDone = Math.max(0, readFiniteNumber(meta?.bytes_done) ?? 0);
+  const bytesTotal = Math.max(0, readFiniteNumber(meta?.bytes_total) ?? 0);
+  const speedBps = Math.max(0, readFiniteNumber(meta?.speed_bps) ?? 0);
+  const etaSec = Math.max(0, readFiniteNumber(meta?.eta_sec) ?? 0);
+  const hasTransferMeta = Boolean(phaseLabel) || bytesTotal > 0;
+
+  const fallbackPct =
     task.total > 0
       ? Math.min(100, Math.round((task.done / task.total) * 100))
       : task.running
         ? 0
         : 100;
+
+  const pct = task.running
+    ? phasePercent !== null
+      ? Math.round(phasePercent)
+      : bytesTotal > 0
+        ? Math.min(100, Math.round((bytesDone / bytesTotal) * 100))
+        : fallbackPct
+    : fallbackPct;
+
+  let transferMetricsText = '';
+  if (hasTransferMeta) {
+    if (bytesTotal > 0) {
+      const parts: string[] = [
+        `${formatTransferBytes(bytesDone)} / ${formatTransferBytes(bytesTotal)}（${pct}%）`,
+      ];
+      if (speedBps > 0) {
+        parts.push(`${formatTransferBytes(speedBps)}/s`);
+      }
+      if (etaSec > 0) {
+        const etaText = formatEta(etaSec);
+        if (etaText) parts.push(etaText);
+      }
+      if (task.sub_total && task.sub_total > 1) {
+        parts.push(`文件 ${task.sub_done ?? 0}/${task.sub_total}`);
+      }
+      transferMetricsText = parts.join(' · ');
+    } else if (phase === 'extracting' && phasePercent !== null) {
+      const parts: string[] = [`解压进度 ${pct}%`];
+      if (etaSec > 0) {
+        const etaText = formatEta(etaSec);
+        if (etaText) parts.push(etaText);
+      }
+      if (task.sub_total && task.sub_total > 1) {
+        const pkgIdx = Math.min(task.sub_total, (task.sub_done ?? 0) + 1);
+        parts.push(`包 ${pkgIdx}/${task.sub_total}`);
+      }
+      transferMetricsText = parts.join(' · ');
+    } else {
+      transferMetricsText = task.message || '准备中…';
+    }
+  }
+
+  const detailText = hasTransferMeta
+    ? task.message || (task.current ? `正在处理：${task.current}` : '执行中…')
+    : task.current
+      ? `正在处理：${task.current}`
+      : task.message || '执行中…';
+  const detailTitle = hasTransferMeta
+    ? task.message || task.current || ''
+    : task.current || task.message || '';
 
   const errors = task.errors ?? [];
   const hasErrors = errors.length > 0;
@@ -178,22 +287,52 @@ export function InlineTaskProgress({
         <Stack gap="2">
           <InlineRow justify="between" wrap gap="2">
             <span
-              className="u-inline-flex u-items-center u-gap-2"
-              style={{ fontWeight: 600 }}
+              className="u-inline-flex u-items-center u-wrap u-gap-2"
+              style={{ fontWeight: 600, minWidth: 0 }}
             >
-              <Loader2 size={14} className="spin" aria-hidden="true" />
+              <Loader2
+                size={14}
+                className="spin"
+                aria-hidden="true"
+                style={{ flexShrink: 0 }}
+              />
               <span>{task.title || '后台任务执行中'}</span>
-              <span className="t-meta tnum" style={{ fontWeight: 400 }}>
-                {task.sub_total && task.sub_total > 0
-                  ? `${task.sub_done ?? 0} / ${task.sub_total} ${subUnitLabel} · `
-                  : ''}
-                {task.total > 0
-                  ? `${task.done} / ${task.total} ${unitLabel}（${pct}%）`
-                  : '准备中…'}
-              </span>
+              {hasTransferMeta ? (
+                <>
+                  {phaseLabel ? (
+                    <span
+                      className="badge b-accent"
+                      data-testid={`bg-task-phase-${task.kind}`}
+                      style={{ border: '1px solid var(--accent-line)' }}
+                    >
+                      {phaseLabel}
+                    </span>
+                  ) : null}
+                  <span
+                    className="t-meta tnum"
+                    data-testid={`bg-task-metrics-${task.kind}`}
+                    style={{ fontWeight: 400 }}
+                  >
+                    {transferMetricsText}
+                  </span>
+                </>
+              ) : (
+                <span
+                  className="t-meta tnum"
+                  data-testid={`bg-task-metrics-${task.kind}`}
+                  style={{ fontWeight: 400 }}
+                >
+                  {task.sub_total && task.sub_total > 0
+                    ? `${task.sub_done ?? 0} / ${task.sub_total} ${subUnitLabel} · `
+                    : ''}
+                  {task.total > 0
+                    ? `${task.done} / ${task.total} ${unitLabel}（${pct}%）`
+                    : '准备中…'}
+                </span>
+              )}
             </span>
 
-            <span className="u-inline-flex u-items-center u-gap-2">
+            <span className="u-inline-flex u-items-center u-wrap u-gap-2">
               <span className="t-meta">后台运行中，可自由切换其他页面</span>
               {task.cancellable && onCancel ? (
                 <Button
@@ -218,12 +357,10 @@ export function InlineTaskProgress({
           <InlineRow justify="between" wrap gap="2">
             <span
               className="t-meta mono trunc"
-              title={task.current || task.message || ''}
-              style={{ maxWidth: '100%' }}
+              title={detailTitle}
+              style={{ maxWidth: '100%', minWidth: 0 }}
             >
-              {task.current
-                ? `正在处理：${task.current}`
-                : task.message || '执行中…'}
+              {detailText}
             </span>
             {(task.succeeded > 0 || task.failed > 0 || task.skipped > 0) ? (
               <span className="t-meta tnum">

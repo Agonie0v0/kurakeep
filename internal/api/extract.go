@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -70,7 +71,7 @@ func validateExtractTempDirWritable(cfg config.AppConfig, tempDir string) error 
 		return errors.New("本机临时解压目录无效")
 	}
 	if mountPrefix := strings.TrimSpace(cfg.Cover.LocalMountPrefix); mountPrefix != "" {
-		if isWithinOSDir(cleanDir, filepath.Clean(mountPrefix)) {
+		if isWithinOSDir(filepath.Clean(mountPrefix), cleanDir) {
 			return fmt.Errorf("本机临时解压目录 (%s) 不能设在 CloudDrive2 挂载目录 (%s) 下，请留空使用默认本地目录，或在 Docker 中挂载宿主机本地硬盘目录（如 /extract_tmp）", cleanDir, filepath.Clean(mountPrefix))
 		}
 	}
@@ -387,17 +388,21 @@ func (s *Server) handleExplorerExtractStart(w http.ResponseWriter, r *http.Reque
 	runCtx, cancel := context.WithCancel(parentCtx)
 
 	meta := map[string]any{
-		"item_id":     itemID,
-		"item_name":   itemName,
-		"is_dir":      req.IsDir,
-		"dest_dir":    destDir,
-		"phase":       "preparing",
-		"bytes_done":  int64(0),
-		"bytes_total": int64(0),
+		"item_id":       itemID,
+		"item_name":     itemName,
+		"is_dir":        req.IsDir,
+		"dest_dir":      destDir,
+		"phase":         "preparing",
+		"phase_percent": 0,
+		"bytes_done":    int64(0),
+		"bytes_total":   int64(0),
+		"speed_bps":     int64(0),
+		"eta_sec":       int64(-1),
+		"direct_local":  false,
 	}
 
 	bgTasks := s.engine.BgTasks()
-	snap, ok := bgTasks.Begin(engine.BgKindArchiveExtract, "解压 "+itemName, 1, 0, true, cancel, meta)
+	snap, ok := bgTasks.Begin(engine.BgKindArchiveExtract, "解压 "+itemName, 100, 0, true, cancel, meta)
 	if !ok {
 		cancel()
 		writeJSON(w, http.StatusConflict, map[string]any{
@@ -432,8 +437,10 @@ func (s *Server) handleExplorerExtractStart(w http.ResponseWriter, r *http.Reque
 			lastUpdate  time.Time
 			lastPhase   string
 			lastDone    int
+			lastPercent int
 			lastMessage string
 		)
+		tracker := newExtractProgressTracker()
 
 		runReq := archive.RunRequest{
 			Client:    client,
@@ -454,16 +461,22 @@ func (s *Server) handleExplorerExtractStart(w http.ResponseWriter, r *http.Reque
 			Pacer:         explorerPacer(cfg),
 			OnProgress: func(p archive.Progress) {
 				now := time.Now()
-				changed := p.Phase != lastPhase || p.FilesDone != lastDone || p.Message != lastMessage
+				metrics := tracker.Observe(now, p)
+				changed := p.Phase != lastPhase || p.FilesDone != lastDone || p.Message != lastMessage || metrics.PhasePercent != lastPercent
 				if !changed && !lastUpdate.IsZero() && now.Sub(lastUpdate) < 200*time.Millisecond {
 					return
 				}
 				lastUpdate = now
 				lastPhase = p.Phase
 				lastDone = p.FilesDone
+				lastPercent = metrics.PhasePercent
 				lastMessage = p.Message
 
 				bgTasks.Update(engine.BgKindArchiveExtract, func(st *engine.BgTaskSnapshot) {
+					st.Total = 100
+					if metrics.PhasePercent >= 0 {
+						st.Done = metrics.PhasePercent
+					}
 					st.Current = p.Current
 					if strings.TrimSpace(p.Message) != "" {
 						st.Message = p.Message
@@ -478,8 +491,12 @@ func (s *Server) handleExplorerExtractStart(w http.ResponseWriter, r *http.Reque
 					if p.Phase != "" {
 						st.Meta["phase"] = p.Phase
 					}
+					st.Meta["phase_percent"] = metrics.PhasePercent
 					st.Meta["bytes_done"] = p.BytesDone
 					st.Meta["bytes_total"] = p.BytesTotal
+					st.Meta["speed_bps"] = metrics.SpeedBps
+					st.Meta["eta_sec"] = metrics.EtaSec
+					st.Meta["direct_local"] = p.DirectLocal
 				})
 			},
 		}
@@ -533,8 +550,8 @@ func (s *Server) handleExplorerExtractStart(w http.ResponseWriter, r *http.Reque
 
 		summary := formatExtractSummary(res)
 		bgTasks.Finish(engine.BgKindArchiveExtract, engine.BgTaskDone, summary, nil, func(st *engine.BgTaskSnapshot) {
-			st.Total = 1
-			st.Done = 1
+			st.Total = 100
+			st.Done = 100
 			st.Succeeded = 1
 			st.Failed = 0
 			if res.UploadedFiles > 0 {
@@ -546,6 +563,9 @@ func (s *Server) handleExplorerExtractStart(w http.ResponseWriter, r *http.Reque
 				st.Meta = make(map[string]any)
 			}
 			st.Meta["phase"] = "done"
+			st.Meta["phase_percent"] = 100
+			st.Meta["speed_bps"] = int64(0)
+			st.Meta["eta_sec"] = int64(0)
 			st.Meta["dest_dir"] = res.DestDir
 			st.Meta["volumes_count"] = res.VolumesCount
 			st.Meta["extracted_files"] = res.ExtractedFiles
@@ -558,6 +578,110 @@ func (s *Server) handleExplorerExtractStart(w http.ResponseWriter, r *http.Reque
 	})
 
 	writeJSON(w, http.StatusAccepted, snap)
+}
+
+type extractProgressSample struct {
+	at    time.Time
+	bytes int64
+}
+
+type extractProgressMetrics struct {
+	PhasePercent int
+	SpeedBps     int64
+	EtaSec       int64
+}
+
+type extractProgressTracker struct {
+	phase        string
+	phaseStarted time.Time
+	samples      []extractProgressSample
+}
+
+func newExtractProgressTracker() *extractProgressTracker {
+	return &extractProgressTracker{}
+}
+
+func (t *extractProgressTracker) Observe(now time.Time, p archive.Progress) extractProgressMetrics {
+	if p.Phase != t.phase {
+		t.phase = p.Phase
+		t.phaseStarted = now
+		t.samples = t.samples[:0]
+	}
+
+	pct := -1
+	if p.HasPercent {
+		pct = p.Percent
+	} else if p.BytesTotal > 0 {
+		pct = int((p.BytesDone * 100) / p.BytesTotal)
+	} else if p.Phase == "preparing" {
+		pct = 0
+	} else if p.Phase == "cleaning" {
+		pct = 99
+	}
+	if pct > 100 {
+		pct = 100
+	} else if pct < -1 {
+		pct = -1
+	}
+
+	var speedBps int64
+	etaSec := int64(-1)
+
+	switch p.Phase {
+	case "downloading", "uploading":
+		if p.BytesDone >= 0 {
+			if len(t.samples) > 0 && p.BytesDone < t.samples[len(t.samples)-1].bytes {
+				t.samples = t.samples[:0]
+				t.phaseStarted = now
+			}
+			t.samples = append(t.samples, extractProgressSample{at: now, bytes: p.BytesDone})
+			cutoff := now.Add(-5 * time.Second)
+			trim := 0
+			for trim < len(t.samples)-1 && t.samples[trim].at.Before(cutoff) {
+				trim++
+			}
+			if trim > 0 {
+				t.samples = append(t.samples[:0], t.samples[trim:]...)
+			}
+			if len(t.samples) >= 2 {
+				oldest := t.samples[0]
+				dt := now.Sub(oldest.at).Seconds()
+				db := p.BytesDone - oldest.bytes
+				if dt >= 0.2 && db > 0 {
+					speedBps = int64(float64(db) / dt)
+				}
+			}
+			if speedBps == 0 && p.BytesDone > 0 {
+				dt := now.Sub(t.phaseStarted).Seconds()
+				if dt >= 0.25 {
+					speedBps = int64(float64(p.BytesDone) / dt)
+				}
+			}
+			if p.BytesTotal > 0 {
+				if p.BytesDone >= p.BytesTotal {
+					etaSec = 0
+				} else if speedBps > 0 {
+					rem := float64(p.BytesTotal - p.BytesDone)
+					etaSec = int64(math.Ceil(rem / float64(speedBps)))
+				}
+			}
+		}
+	case "extracting":
+		if pct >= 100 {
+			etaSec = 0
+		} else if pct > 0 {
+			elapsed := now.Sub(t.phaseStarted).Seconds()
+			if elapsed >= 1.0 {
+				etaSec = int64(math.Ceil(elapsed * float64(100-pct) / float64(pct)))
+			}
+		}
+	}
+
+	return extractProgressMetrics{
+		PhasePercent: pct,
+		SpeedBps:     speedBps,
+		EtaSec:       etaSec,
+	}
 }
 
 func formatExtractSummary(res *archive.RunResult) string {

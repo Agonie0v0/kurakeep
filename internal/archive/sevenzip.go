@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/storage"
@@ -31,11 +34,17 @@ var (
 
 // Package-level seams for deterministic testing without external binaries.
 var (
-	execCommandContext = exec.CommandContext
-	findBinaryFunc     = FindBinary
-	freeSpaceFunc      = FreeSpaceBytes
-	extractArchiveFunc = ExtractArchive
+	execCommandContext             = exec.CommandContext
+	findBinaryFunc                 = FindBinary
+	freeSpaceFunc                  = FreeSpaceBytes
+	extractArchiveFunc             = ExtractArchive
+	extractArchiveWithProgressFunc = ExtractArchiveWithProgress
 )
+
+// ExtractProgressFunc receives structured live extraction progress updates from 7-Zip.
+// percent is 0..100 when hasPercent is true; currentFile is optional and contains the
+// archive entry path reported by `7zz -bsp1` when available.
+type ExtractProgressFunc func(percent int, hasPercent bool, msg string, currentFile string)
 
 // Capabilities reports local 7-Zip availability, temp directory free space, and extraction settings.
 type Capabilities struct {
@@ -238,6 +247,26 @@ func ExtractArchive(
 	maxNestedDepth int,
 	onProgress func(msg string),
 ) (usedPassword string, err error) {
+	var wrapped ExtractProgressFunc
+	if onProgress != nil {
+		wrapped = func(_ int, _ bool, msg string, _ string) {
+			if msg != "" {
+				onProgress(msg)
+			}
+		}
+	}
+	return ExtractArchiveWithProgress(ctx, binPath, archivePath, outDir, passwords, maxNestedDepth, wrapped)
+}
+
+// ExtractArchiveWithProgress safely inspects and extracts archivePath into outDir using binPath (7zz/7z)
+// while streaming live percentage and active-file progress parsed from `7zz -bsp1`.
+func ExtractArchiveWithProgress(
+	ctx context.Context,
+	binPath, archivePath, outDir string,
+	passwords []string,
+	maxNestedDepth int,
+	onProgress ExtractProgressFunc,
+) (usedPassword string, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -282,7 +311,7 @@ func extractSingleArchive(
 	ctx context.Context,
 	binPath, archivePath, outDir string,
 	candidates []string,
-	onProgress func(msg string),
+	onProgress ExtractProgressFunc,
 ) (string, error) {
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
 		return "", fmt.Errorf("创建解压输出目录失败: %w", err)
@@ -315,16 +344,57 @@ func extractSingleArchive(
 
 		if onProgress != nil {
 			if idx == 0 {
-				onProgress(fmt.Sprintf("正在解压 %s...", archiveBase))
+				onProgress(0, true, fmt.Sprintf("正在解压 %s...", archiveBase), "")
 			} else {
-				onProgress(fmt.Sprintf("正在尝试第 %d 个密码解压 %s...", idx+1, archiveBase))
+				onProgress(0, true, fmt.Sprintf("正在尝试第 %d 个密码解压 %s...", idx+1, archiveBase), "")
 			}
 		}
 
-		// 2. Direct single-pass extraction via `7zz x`.
+		// 2. Direct single-pass extraction via `7zz x -bsp1` with live streaming progress parsing.
 		// For archives with unencrypted headers (e.g. standard ZIP/RAR), `7zz l` succeeds but `7zz x`
 		// detects a wrong password; on wrong password we wipe outDir and immediately try the next candidate.
-		extractOut, extractErr := runSevenZip(ctx, binPath, "x", "-y", "-bd", "-bb0", "-sccUTF-8", "-o"+outDir, "-p"+pw, "--", archivePath)
+		lastPct := -1
+		lastFile := ""
+		var lastEmit time.Time
+		onSegment := func(seg string) {
+			if onProgress == nil {
+				return
+			}
+			pct, currentFile, ok := parseSevenZipProgressLine(seg)
+			if !ok {
+				return
+			}
+			now := time.Now()
+			pctChanged := pct != lastPct
+			intervalReached := lastEmit.IsZero() || now.Sub(lastEmit) >= progressEmitInterval
+			if !pctChanged && !(intervalReached && (currentFile != lastFile || pct == 100)) {
+				return
+			}
+			lastPct = pct
+			if currentFile != "" {
+				lastFile = currentFile
+			}
+			lastEmit = now
+
+			var msg string
+			if currentFile != "" {
+				baseName := path.Base(strings.ReplaceAll(currentFile, `\`, "/"))
+				if baseName == "" || baseName == "." || baseName == "/" {
+					baseName = currentFile
+				}
+				msg = fmt.Sprintf("正在解压 (%d%%): %s", pct, baseName)
+			} else {
+				msg = fmt.Sprintf("正在解压 %s (%d%%)...", archiveBase, pct)
+			}
+			onProgress(pct, true, msg, currentFile)
+		}
+
+		extractOut, extractErr := runSevenZipStreaming(
+			ctx,
+			binPath,
+			[]string{"x", "-y", "-bsp1", "-bb0", "-sccUTF-8", "-o" + outDir, "-p" + pw, "--", archivePath},
+			onSegment,
+		)
 		if extractErr != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
@@ -357,6 +427,189 @@ func runSevenZip(ctx context.Context, binPath string, args ...string) (string, e
 	return string(out), err
 }
 
+func runSevenZipStreaming(
+	ctx context.Context,
+	binPath string,
+	args []string,
+	onSegment func(string),
+) (string, error) {
+	cmd := execCommandContext(ctx, binPath, args...)
+	cmd.Stdin = bytes.NewReader(nil)
+
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return "", err
+	}
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		return "", err
+	}
+
+	if err := cmd.Start(); err != nil {
+		return "", err
+	}
+
+	const maxStreamBufBytes = 1 << 20 // 1 MB per stream cap to prevent unbounded memory growth
+	var stdoutBuf, stderrBuf bytes.Buffer
+	appendCapped := func(dst *bytes.Buffer, chunk []byte) {
+		if dst.Len() >= maxStreamBufBytes {
+			return
+		}
+		remain := maxStreamBufBytes - dst.Len()
+		if len(chunk) > remain {
+			dst.Write(chunk[:remain])
+		} else {
+			dst.Write(chunk)
+		}
+	}
+
+	var segMu sync.Mutex
+	handleSeg := func(s string) {
+		if onSegment == nil {
+			return
+		}
+		segMu.Lock()
+		onSegment(s)
+		segMu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		scanStreamSegments(stdout, func(chunk []byte) {
+			appendCapped(&stdoutBuf, chunk)
+		}, handleSeg)
+	}()
+	go func() {
+		defer wg.Done()
+		scanStreamSegments(stderr, func(chunk []byte) {
+			appendCapped(&stderrBuf, chunk)
+		}, handleSeg)
+	}()
+
+	wg.Wait()
+	waitErr := cmd.Wait()
+
+	switch {
+	case stdoutBuf.Len() == 0:
+		return stderrBuf.String(), waitErr
+	case stderrBuf.Len() == 0:
+		return stdoutBuf.String(), waitErr
+	default:
+		return stdoutBuf.String() + "\n" + stderrBuf.String(), waitErr
+	}
+}
+
+func scanStreamSegments(r io.Reader, onRaw func([]byte), onSegment func(string)) {
+	buf := make([]byte, 4096)
+	var seg []byte
+	const maxSegLen = 8192
+
+	flush := func() {
+		if len(seg) == 0 {
+			return
+		}
+		s := string(seg)
+		seg = seg[:0]
+		if onSegment != nil && strings.TrimSpace(s) != "" {
+			onSegment(s)
+		}
+	}
+
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if onRaw != nil {
+				onRaw(chunk)
+			}
+			for _, b := range chunk {
+				if b == '\r' || b == '\n' || b == '\b' {
+					flush()
+					continue
+				}
+				if len(seg) < maxSegLen {
+					seg = append(seg, b)
+				}
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	flush()
+}
+
+// parseSevenZipProgressLine parses progress fragments emitted by `7zz x -bsp1`, such as
+// "  0%", " 42% 1 - foo.mp4", " 85% - dir/bar.mkv", "100%", or backspace-overwritten frames.
+func parseSevenZipProgressLine(line string) (percent int, currentFile string, ok bool) {
+	if line == "" {
+		return 0, "", false
+	}
+	segments := strings.FieldsFunc(line, func(r rune) bool {
+		return r == '\r' || r == '\n' || r == '\b'
+	})
+	for i := len(segments) - 1; i >= 0; i-- {
+		if pct, file, matched := parseSingleSevenZipProgressSegment(segments[i]); matched {
+			return pct, file, true
+		}
+	}
+	return 0, "", false
+}
+
+func parseSingleSevenZipProgressSegment(seg string) (int, string, bool) {
+	s := strings.TrimSpace(seg)
+	if s == "" {
+		return 0, "", false
+	}
+	pctIdx := strings.IndexByte(s, '%')
+	if pctIdx <= 0 || pctIdx > 3 {
+		return 0, "", false
+	}
+	pct := 0
+	for i := 0; i < pctIdx; i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, "", false
+		}
+		pct = pct*10 + int(c-'0')
+	}
+	if pct < 0 || pct > 100 {
+		return 0, "", false
+	}
+
+	rest := strings.TrimSpace(s[pctIdx+1:])
+	if rest == "" {
+		return pct, "", true
+	}
+
+	// Optional extracted-file count directly after "%", e.g. "1 - foo.mp4" or "12".
+	if rest[0] >= '0' && rest[0] <= '9' {
+		j := 0
+		for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+			j++
+		}
+		if j < len(rest) && rest[j] != ' ' && rest[j] != '\t' {
+			return 0, "", false
+		}
+		rest = strings.TrimSpace(rest[j:])
+		if rest == "" {
+			return pct, "", true
+		}
+	}
+
+	if rest == "-" {
+		return pct, "", true
+	}
+	if strings.HasPrefix(rest, "- ") || strings.HasPrefix(rest, "-\t") {
+		file := strings.TrimSpace(rest[1:])
+		file = strings.ReplaceAll(file, "\b", "")
+		return pct, file, true
+	}
+	return 0, "", false
+}
+
 func isWrongPasswordOutput(output string) bool {
 	lower := strings.ToLower(output)
 	markers := []string{
@@ -377,7 +630,8 @@ func isWrongPasswordOutput(output string) bool {
 }
 
 func compactCmdOutput(output string, err error) string {
-	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
+	normalized := strings.ReplaceAll(strings.ReplaceAll(output, "\r\n", "\n"), "\r", "\n")
+	lines := strings.Split(normalized, "\n")
 	var interesting []string
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
@@ -594,7 +848,7 @@ func extractNestedArchives(
 	binPath, rootDir string,
 	passwords []string,
 	remainingDepth int,
-	onProgress func(msg string),
+	onProgress ExtractProgressFunc,
 ) error {
 	if remainingDepth <= 0 {
 		return nil
@@ -641,7 +895,7 @@ func extractNestedArchives(
 			}
 			subDir := uniqueLocalSubdir(parentDir, g.BaseName)
 			if onProgress != nil {
-				onProgress(fmt.Sprintf("正在递归解压内层压缩包 %s...", g.Primary.Name))
+				onProgress(0, false, fmt.Sprintf("正在递归解压内层压缩包 %s...", g.Primary.Name), "")
 			}
 			usedPw, err := extractSingleArchive(ctx, binPath, g.Primary.ID, subDir, passwords, onProgress)
 			if err != nil {

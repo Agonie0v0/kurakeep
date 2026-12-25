@@ -23,18 +23,22 @@ import (
 const (
 	maxFallbackUploadBytes int64 = 256 << 20 // 256 MB cap for non-streaming fallback UploadFile backends
 	streamCopyBufSize            = 256 * 1024
-	progressEmitInterval         = 200 * time.Millisecond
 )
+
+var progressEmitInterval = 200 * time.Millisecond
 
 // Progress reports live phase, file, and byte progress during an archive extraction run.
 type Progress struct {
-	Phase      string `json:"phase"` // "preparing" | "downloading" | "extracting" | "uploading" | "cleaning"
-	Message    string `json:"message"`
-	Current    string `json:"current,omitempty"`
-	FilesDone  int    `json:"files_done"`
-	FilesTotal int    `json:"files_total"`
-	BytesDone  int64  `json:"bytes_done"`
-	BytesTotal int64  `json:"bytes_total"`
+	Phase       string `json:"phase"` // "preparing" | "downloading" | "extracting" | "uploading" | "cleaning"
+	Message     string `json:"message"`
+	Current     string `json:"current,omitempty"`
+	FilesDone   int    `json:"files_done"`
+	FilesTotal  int    `json:"files_total"`
+	BytesDone   int64  `json:"bytes_done"`
+	BytesTotal  int64  `json:"bytes_total"`
+	Percent     int    `json:"percent,omitempty"`      // 当前阶段百分比 0..100（配合 HasPercent 区分未知与 0%）
+	HasPercent  bool   `json:"has_percent,omitempty"`  // true 表示 Percent 为有效百分比
+	DirectLocal bool   `json:"direct_local,omitempty"` // true 表示命中本地直读加速（跳过了云端下载阶段）
 }
 
 // RunRequest configures an end-to-end streaming archive extraction job.
@@ -204,28 +208,68 @@ func Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		VolumesCount: totalVolumes,
 	}
 
+	groupCount := len(resolvedGroups)
 	for gi, rg := range resolvedGroups {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		groupOutDir := outDir
-		if len(resolvedGroups) > 1 {
+		if groupCount > 1 {
 			groupOutDir = uniqueLocalSubdir(outDir, rg.group.BaseName)
 		}
+		groupBasePct := (gi * 100) / groupCount
 		emit(Progress{
-			Phase:      "extracting",
-			Message:    fmt.Sprintf("正在解压 %s...", rg.group.Primary.Name),
-			Current:    rg.group.Primary.Name,
-			FilesDone:  gi,
-			FilesTotal: len(resolvedGroups),
+			Phase:       "extracting",
+			Message:     fmt.Sprintf("正在解压 %s...", rg.group.Primary.Name),
+			Current:     rg.group.Primary.Name,
+			FilesDone:   gi,
+			FilesTotal:  groupCount,
+			Percent:     groupBasePct,
+			HasPercent:  true,
+			DirectLocal: allLocalDirect,
 		})
-		usedPw, err := extractArchiveFunc(ctx, binPath, rg.localPrimary, groupOutDir, passwords, maxNestedDepth, func(msg string) {
+		usedPw, err := extractArchiveWithProgressFunc(ctx, binPath, rg.localPrimary, groupOutDir, passwords, maxNestedDepth, func(groupPct int, hasPct bool, msg string, currentFile string) {
+			overallPct := groupBasePct
+			if hasPct {
+				clamped := groupPct
+				if clamped < 0 {
+					clamped = 0
+				} else if clamped > 100 {
+					clamped = 100
+				}
+				overallPct = (gi*100 + clamped) / groupCount
+			}
+			current := rg.group.Primary.Name
+			displayMsg := msg
+			if currentFile != "" {
+				baseName := path.Base(strings.ReplaceAll(currentFile, `\`, "/"))
+				if baseName != "" && baseName != "." && baseName != "/" {
+					current = baseName
+				} else {
+					current = currentFile
+				}
+				if hasPct {
+					displayMsg = fmt.Sprintf("正在解压 (%d%%): %s", overallPct, current)
+				}
+			} else if groupCount > 1 && hasPct && strings.HasPrefix(displayMsg, "正在解压 ") {
+				displayMsg = fmt.Sprintf("正在解压 %s (%d%%)...", rg.group.Primary.Name, overallPct)
+			}
+			if displayMsg == "" {
+				if hasPct {
+					displayMsg = fmt.Sprintf("正在解压 %s (%d%%)...", rg.group.Primary.Name, overallPct)
+				} else {
+					displayMsg = fmt.Sprintf("正在解压 %s...", rg.group.Primary.Name)
+				}
+			}
 			emit(Progress{
-				Phase:      "extracting",
-				Message:    msg,
-				Current:    rg.group.Primary.Name,
-				FilesDone:  gi,
-				FilesTotal: len(resolvedGroups),
+				Phase:       "extracting",
+				Message:     displayMsg,
+				Current:     current,
+				FilesDone:   gi,
+				FilesTotal:  groupCount,
+				Percent:     overallPct,
+				HasPercent:  true,
+				DirectLocal: allLocalDirect,
 			})
 		})
 		if err != nil {
@@ -234,6 +278,16 @@ func Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		if usedPw != "" {
 			result.UsedPassword = true
 		}
+		emit(Progress{
+			Phase:       "extracting",
+			Message:     fmt.Sprintf("已解压 (%d/%d): %s", gi+1, groupCount, rg.group.Primary.Name),
+			Current:     rg.group.Primary.Name,
+			FilesDone:   gi + 1,
+			FilesTotal:  groupCount,
+			Percent:     ((gi + 1) * 100) / groupCount,
+			HasPercent:  true,
+			DirectLocal: allLocalDirect,
+		})
 	}
 
 	// 6. Walk extracted output and apply optional OnlyMedia filter.
@@ -296,26 +350,35 @@ func Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 			return nil, fmt.Errorf("创建目标子目录失败 (%s): %w", f.relDir, err)
 		}
 
+		startPct, startHasPct := calcTransferPercent(uploadedBytesSoFar, totalUploadBytes, i, len(toUpload))
 		emit(Progress{
-			Phase:      "uploading",
-			Message:    fmt.Sprintf("正在回传 (%d/%d): %s", i+1, len(toUpload), f.name),
-			Current:    f.name,
-			FilesDone:  i,
-			FilesTotal: len(toUpload),
-			BytesDone:  uploadedBytesSoFar,
-			BytesTotal: totalUploadBytes,
+			Phase:       "uploading",
+			Message:     fmt.Sprintf("正在回传 (%d/%d): %s", i+1, len(toUpload), f.name),
+			Current:     f.name,
+			FilesDone:   i,
+			FilesTotal:  len(toUpload),
+			BytesDone:   uploadedBytesSoFar,
+			BytesTotal:  totalUploadBytes,
+			Percent:     startPct,
+			HasPercent:  startHasPct,
+			DirectLocal: allLocalDirect,
 		})
 
 		baseBytes := uploadedBytesSoFar
 		onFileBytes := func(fileDone int64) {
+			curBytes := baseBytes + fileDone
+			pct, hasPct := calcTransferPercent(curBytes, totalUploadBytes, i, len(toUpload))
 			emit(Progress{
-				Phase:      "uploading",
-				Message:    fmt.Sprintf("正在回传 (%d/%d): %s", i+1, len(toUpload), f.name),
-				Current:    f.name,
-				FilesDone:  i,
-				FilesTotal: len(toUpload),
-				BytesDone:  baseBytes + fileDone,
-				BytesTotal: totalUploadBytes,
+				Phase:       "uploading",
+				Message:     fmt.Sprintf("正在回传 (%d/%d): %s", i+1, len(toUpload), f.name),
+				Current:     f.name,
+				FilesDone:   i,
+				FilesTotal:  len(toUpload),
+				BytesDone:   curBytes,
+				BytesTotal:  totalUploadBytes,
+				Percent:     pct,
+				HasPercent:  hasPct,
+				DirectLocal: allLocalDirect,
 			})
 		}
 
@@ -327,14 +390,18 @@ func Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		result.UploadedFiles++
 		result.UploadedBytes += f.size
 
+		donePct, doneHasPct := calcTransferPercent(uploadedBytesSoFar, totalUploadBytes, i+1, len(toUpload))
 		emit(Progress{
-			Phase:      "uploading",
-			Message:    fmt.Sprintf("已回传 (%d/%d): %s", i+1, len(toUpload), f.name),
-			Current:    f.name,
-			FilesDone:  i + 1,
-			FilesTotal: len(toUpload),
-			BytesDone:  uploadedBytesSoFar,
-			BytesTotal: totalUploadBytes,
+			Phase:       "uploading",
+			Message:     fmt.Sprintf("已回传 (%d/%d): %s", i+1, len(toUpload), f.name),
+			Current:     f.name,
+			FilesDone:   i + 1,
+			FilesTotal:  len(toUpload),
+			BytesDone:   uploadedBytesSoFar,
+			BytesTotal:  totalUploadBytes,
+			Percent:     donePct,
+			HasPercent:  doneHasPct,
+			DirectLocal: allLocalDirect,
 		})
 	}
 
@@ -343,12 +410,15 @@ func Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		sourceIDs := collectUniqueVolumeIDs(resolvedGroups)
 		if len(sourceIDs) > 0 {
 			emit(Progress{
-				Phase:      "cleaning",
-				Message:    fmt.Sprintf("正在删除原压缩包（共 %d 卷）...", len(sourceIDs)),
-				FilesDone:  result.UploadedFiles,
-				FilesTotal: len(toUpload),
-				BytesDone:  result.UploadedBytes,
-				BytesTotal: totalUploadBytes,
+				Phase:       "cleaning",
+				Message:     fmt.Sprintf("正在删除原压缩包（共 %d 卷）...", len(sourceIDs)),
+				FilesDone:   result.UploadedFiles,
+				FilesTotal:  len(toUpload),
+				BytesDone:   result.UploadedBytes,
+				BytesTotal:  totalUploadBytes,
+				Percent:     99,
+				HasPercent:  true,
+				DirectLocal: allLocalDirect,
 			})
 			if err := req.Client.Delete(ctx, sourceIDs, req.Pacer, "清理已解压压缩包"); err != nil {
 				return result, fmt.Errorf("解压并回传成功，但删除原压缩包失败: %w", err)
@@ -583,26 +653,35 @@ func downloadVolumes(
 			safeName := safeLeafFileName(vs.entry.Name)
 			dstPath := filepath.Join(groupSrcDir, safeName)
 
+			startPct, startHasPct := calcBytePercent(bytesDone, totalBytes)
 			emit(Progress{
-				Phase:      "downloading",
-				Message:    fmt.Sprintf("正在下载分卷 (%d/%d): %s", filesDone+1, totalFiles, vs.entry.Name),
-				Current:    vs.entry.Name,
-				FilesDone:  filesDone,
-				FilesTotal: totalFiles,
-				BytesDone:  bytesDone,
-				BytesTotal: totalBytes,
+				Phase:       "downloading",
+				Message:     fmt.Sprintf("正在下载分卷 (%d/%d): %s", filesDone+1, totalFiles, vs.entry.Name),
+				Current:     vs.entry.Name,
+				FilesDone:   filesDone,
+				FilesTotal:  totalFiles,
+				BytesDone:   bytesDone,
+				BytesTotal:  totalBytes,
+				Percent:     startPct,
+				HasPercent:  startHasPct,
+				DirectLocal: false,
 			})
 
 			baseBytes := bytesDone
 			onBytes := func(n int64) {
+				curBytes := baseBytes + n
+				pct, hasPct := calcBytePercent(curBytes, totalBytes)
 				emit(Progress{
-					Phase:      "downloading",
-					Message:    fmt.Sprintf("正在下载分卷 (%d/%d): %s", filesDone+1, totalFiles, vs.entry.Name),
-					Current:    vs.entry.Name,
-					FilesDone:  filesDone,
-					FilesTotal: totalFiles,
-					BytesDone:  baseBytes + n,
-					BytesTotal: totalBytes,
+					Phase:       "downloading",
+					Message:     fmt.Sprintf("正在下载分卷 (%d/%d): %s", filesDone+1, totalFiles, vs.entry.Name),
+					Current:     vs.entry.Name,
+					FilesDone:   filesDone,
+					FilesTotal:  totalFiles,
+					BytesDone:   curBytes,
+					BytesTotal:  totalBytes,
+					Percent:     pct,
+					HasPercent:  hasPct,
+					DirectLocal: false,
 				})
 			}
 
@@ -624,14 +703,18 @@ func downloadVolumes(
 				rg.localPrimary = dstPath
 			}
 
+			donePct, doneHasPct := calcBytePercent(bytesDone, totalBytes)
 			emit(Progress{
-				Phase:      "downloading",
-				Message:    fmt.Sprintf("已下载分卷 (%d/%d): %s", filesDone, totalFiles, vs.entry.Name),
-				Current:    vs.entry.Name,
-				FilesDone:  filesDone,
-				FilesTotal: totalFiles,
-				BytesDone:  bytesDone,
-				BytesTotal: totalBytes,
+				Phase:       "downloading",
+				Message:     fmt.Sprintf("已下载分卷 (%d/%d): %s", filesDone, totalFiles, vs.entry.Name),
+				Current:     vs.entry.Name,
+				FilesDone:   filesDone,
+				FilesTotal:  totalFiles,
+				BytesDone:   bytesDone,
+				BytesTotal:  totalBytes,
+				Percent:     donePct,
+				HasPercent:  doneHasPct,
+				DirectLocal: false,
 			})
 		}
 
@@ -684,6 +767,7 @@ func downloadHTTPToFile(
 		_ = os.Remove(dstPath)
 		return 0, closeErr
 	}
+	pr.Flush()
 	return n, nil
 }
 
@@ -714,22 +798,58 @@ func copyLocalFileStreaming(
 		_ = os.Remove(dstPath)
 		return 0, closeErr
 	}
+	pr.Flush()
 	return n, nil
 }
 
+func calcBytePercent(done, total int64) (int, bool) {
+	if total <= 0 {
+		return 0, false
+	}
+	if done <= 0 {
+		return 0, true
+	}
+	if done >= total {
+		return 100, true
+	}
+	pct := int((done * 100) / total)
+	if pct > 100 {
+		pct = 100
+	}
+	return pct, true
+}
+
+func calcTransferPercent(bytesDone, bytesTotal int64, filesDone, filesTotal int) (int, bool) {
+	if bytesTotal > 0 {
+		return calcBytePercent(bytesDone, bytesTotal)
+	}
+	if filesTotal > 0 {
+		if filesDone <= 0 {
+			return 0, true
+		}
+		if filesDone >= filesTotal {
+			return 100, true
+		}
+		return (filesDone * 100) / filesTotal, true
+	}
+	return 0, false
+}
+
 type progressReader struct {
-	ctx      context.Context
-	r        io.Reader
-	read     int64
-	lastEmit time.Time
-	onBytes  func(int64)
+	ctx          context.Context
+	r            io.Reader
+	read         int64
+	lastReported int64
+	lastEmit     time.Time
+	onBytes      func(int64)
 }
 
 func newProgressReader(ctx context.Context, r io.Reader, onBytes func(int64)) *progressReader {
 	return &progressReader{
-		ctx:     ctx,
-		r:       r,
-		onBytes: onBytes,
+		ctx:          ctx,
+		r:            r,
+		lastReported: -1,
+		onBytes:      onBytes,
 	}
 }
 
@@ -746,11 +866,27 @@ func (p *progressReader) Read(buf []byte) (int, error) {
 			now := time.Now()
 			if p.lastEmit.IsZero() || now.Sub(p.lastEmit) >= progressEmitInterval {
 				p.lastEmit = now
+				p.lastReported = p.read
 				p.onBytes(p.read)
 			}
 		}
 	}
+	if err == io.EOF {
+		p.Flush()
+	}
 	return n, err
+}
+
+func (p *progressReader) Flush() {
+	if p.onBytes == nil {
+		return
+	}
+	if p.lastReported == p.read {
+		return
+	}
+	p.lastEmit = time.Now()
+	p.lastReported = p.read
+	p.onBytes(p.read)
 }
 
 func collectExtractedFiles(outDir, defaultBaseName string) ([]extractedFile, error) {
@@ -963,6 +1099,9 @@ func uploadSingleExtractedFile(
 
 		pr := newProgressReader(ctx, in, onBytes)
 		_, _, err = uploader.UploadStream(ctx, parentDirID, f.name, pr, pacer)
+		if err == nil {
+			pr.Flush()
+		}
 		return err
 	}
 

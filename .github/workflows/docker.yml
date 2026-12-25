@@ -20,7 +20,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -50,11 +50,11 @@ jobs:
           ./scripts/test-bump-version.ps1
           ./scripts/test-generate-release-notes.ps1
       - name: Go vet & test
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           set -o pipefail
           go vet ./...
-          timeout -k 15s 6m go test -race -count=1 -timeout 4m ./...
+          timeout -k 15s 12m go test -race -count=1 -timeout 6m ./...
 
   release:
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}

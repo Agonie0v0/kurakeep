@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/archive"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
@@ -486,5 +487,61 @@ func TestExplorerExtractStartAsyncLifecycle(t *testing.T) {
 	filteredAd := filepath.Join(localRoot, "inbox", "SSIS-999", "ad.txt")
 	if _, err := os.Stat(filteredAd); !os.IsNotExist(err) {
 		t.Fatalf("expected ad.txt to be filtered out when only_media=true, stat err = %v", err)
+	}
+	if finalSnap.Total != 100 || finalSnap.Done != 100 {
+		t.Fatalf("expected final progress 100/100, got %d/%d", finalSnap.Done, finalSnap.Total)
+	}
+}
+
+func TestExtractProgressTrackerAndTempDirGuard(t *testing.T) {
+	tr := newExtractProgressTracker()
+	t0 := time.Unix(1735200000, 0)
+
+	// 1. Download phase: 0 -> 60 MB in 2s = 30 MB/s, remaining 240 MB -> ETA = 8s.
+	const mb int64 = 1024 * 1024
+	m0 := tr.Observe(t0, archive.Progress{
+		Phase: "downloading", BytesDone: 0, BytesTotal: 300 * mb, Percent: 0, HasPercent: true,
+	})
+	if m0.PhasePercent != 0 || m0.SpeedBps != 0 || m0.EtaSec != -1 {
+		t.Fatalf("unexpected initial download metrics: %+v", m0)
+	}
+
+	m1 := tr.Observe(t0.Add(2*time.Second), archive.Progress{
+		Phase: "downloading", BytesDone: 60 * mb, BytesTotal: 300 * mb, Percent: 20, HasPercent: true,
+	})
+	if m1.PhasePercent != 20 {
+		t.Fatalf("download phase_percent = %d, want 20", m1.PhasePercent)
+	}
+	if m1.SpeedBps != 30*mb {
+		t.Fatalf("download speed_bps = %d, want %d", m1.SpeedBps, 30*mb)
+	}
+	if m1.EtaSec != 8 {
+		t.Fatalf("download eta_sec = %d, want 8", m1.EtaSec)
+	}
+
+	// 2. Extracting phase resets speed and computes ETA from percentage elapsed time.
+	m2 := tr.Observe(t0.Add(3*time.Second), archive.Progress{
+		Phase: "extracting", Percent: 0, HasPercent: true, DirectLocal: true,
+	})
+	if m2.PhasePercent != 0 || m2.SpeedBps != 0 || m2.EtaSec != -1 {
+		t.Fatalf("unexpected initial extract metrics: %+v", m2)
+	}
+	m3 := tr.Observe(t0.Add(13*time.Second), archive.Progress{
+		Phase: "extracting", Percent: 50, HasPercent: true, DirectLocal: true,
+	})
+	if m3.PhasePercent != 50 || m3.SpeedBps != 0 || m3.EtaSec != 10 {
+		t.Fatalf("unexpected 50%% extract metrics: %+v", m3)
+	}
+
+	// 3. validateExtractTempDirWritable rejects paths inside Cover.LocalMountPrefix.
+	mountDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.Cover.LocalMountPrefix = mountDir
+	if err := validateExtractTempDirWritable(cfg, filepath.Join(mountDir, "download")); err == nil {
+		t.Fatal("expected validateExtractTempDirWritable to reject temp dir inside LocalMountPrefix")
+	}
+	okTemp := filepath.Join(t.TempDir(), "extract_tmp")
+	if err := validateExtractTempDirWritable(cfg, okTemp); err != nil {
+		t.Fatalf("expected writable local temp dir to succeed, got %v", err)
 	}
 }
