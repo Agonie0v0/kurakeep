@@ -37,14 +37,15 @@ import { CoverArt, SegmentedPath, TypeBadge } from './shared';
 import {
   candidateMatchesNumber,
   categorizeReviewFiles,
+  combineSuffixParts,
   computeReviewConfidence,
   fieldTraceLabel,
   formatFieldTraceReason,
   hasPendingReviewEdits,
   isNumberScrapeCategory,
   LOCKABLE_FIELD_OPTIONS,
-  normalizeSuffixChip,
   parseReviewScrapedExtras,
+  splitSuffixParts,
   type ChildCacheEntry,
   type DraftEdit,
   type RescrapeOverride,
@@ -75,18 +76,19 @@ const FALLBACK_PROVIDERS: readonly ProviderOptionItem[] = [
 export function compactSuffixBadge(
   suffix: string | undefined | null,
 ): { text: string; title: string; variant: 'warn-solid' | 'ok-solid' } | null {
-  const upper = (suffix || '').trim().toUpperCase();
-  if (!upper) return null;
-  if (upper.includes('U') && upper.includes('C')) {
-    return { text: '-UC', title: '无码破解 + 中文字幕', variant: 'warn-solid' };
-  }
-  if (upper.includes('U')) {
-    return { text: '-U', title: '无码破解', variant: 'warn-solid' };
-  }
-  if (upper.includes('C')) {
-    return { text: '-C', title: '中文字幕', variant: 'ok-solid' };
-  }
-  return null;
+  const { base, extra } = splitSuffixParts(suffix);
+  const full = `${base}${extra}`;
+  if (!full) return null;
+  const parts: string[] = [];
+  if (base === '-UC') parts.push('无码破解 + 中文字幕');
+  else if (base === '-U') parts.push('无码破解');
+  else if (base === '-C') parts.push('中文字幕');
+  if (extra) parts.push(`附加后缀 ${extra}`);
+  return {
+    text: full,
+    title: parts.join(' · '),
+    variant: base.includes('U') ? 'warn-solid' : 'ok-solid',
+  };
 }
 
 const SUFFIX_OPTIONS: readonly { value: SuffixValue; label: string }[] = [
@@ -100,7 +102,7 @@ function computePreviewTargetPath(
   review: ReviewItem,
   draft: DraftEdit,
   savedNumber: string,
-  savedSuffix: SuffixValue,
+  savedFullSuffix: string,
   hasMovie: boolean,
   primaryFile: string,
   categories: readonly CategoryConfig[],
@@ -110,7 +112,13 @@ function computePreviewTargetPath(
   const catMeta = getCategoryMeta(categories, draft.type);
   const isUnclassified = !draft.type.trim();
   const isNumberScrape = !isUnclassified && isNumberScrapeCategory(catMeta);
-  const draftSuffix = isNumberScrape ? draft.suffix ?? savedSuffix : '';
+  const savedParts = splitSuffixParts(savedFullSuffix);
+  const draftSuffix = isNumberScrape
+    ? combineSuffixParts(
+        draft.suffix ?? savedParts.base,
+        draft.extra_suffix ?? savedParts.extra,
+      )
+    : '';
   const draftNum = draft.number.trim();
   const dirty = hasPendingReviewEdits(review, draft, categories);
 
@@ -134,7 +142,7 @@ function computePreviewTargetPath(
   let dirDisplay = baseDir.replace(/\/+$/, '');
   let fileDisplay = baseFile;
   if (isNumberScrape && savedNumber) {
-    const oldToken = `${savedNumber}${savedSuffix}`;
+    const oldToken = `${savedNumber}${savedFullSuffix}`;
     const newToken = `${draftNum || savedNumber}${draftSuffix}`;
     if (oldToken && newToken !== oldToken) {
       dirDisplay = dirDisplay.split(oldToken).join(newToken);
@@ -197,8 +205,11 @@ export function InboxPreviewPanel({
   const filesMeta = categorizeReviewFiles(review);
   const currentKey =
     norm.movie?.provider && norm.movie?.id ? `${norm.movie.provider}::${norm.movie.id}` : '';
-  const savedSuffix = normalizeSuffixChip(review.jav_suffix);
-  const activeSuffix = draft.suffix ?? savedSuffix;
+  const savedSuffixParts = splitSuffixParts(review.jav_suffix);
+  const savedFullSuffix = combineSuffixParts(savedSuffixParts.base, savedSuffixParts.extra);
+  const activeSuffix = draft.suffix ?? savedSuffixParts.base;
+  const activeExtraSuffix = draft.extra_suffix ?? savedSuffixParts.extra;
+  const activeFullSuffix = combineSuffixParts(activeSuffix, activeExtraSuffix);
   const isBusy = Boolean(busyAction);
   const isPending = review.status === 'pending';
   const catMeta = getMeta(draft.type);
@@ -278,7 +289,7 @@ export function InboxPreviewPanel({
     review,
     draft,
     norm.effectiveNumber,
-    savedSuffix,
+    savedFullSuffix,
     Boolean(movie),
     targetFiles[0] || review.source_name,
     categories,
@@ -286,7 +297,7 @@ export function InboxPreviewPanel({
   const blockOrganizeWithoutNumber = !dirty && savedUnidentifiedScrape;
 
   const displayCode = isNumberScrape
-    ? `${draft.number.trim() || norm.effectiveNumber || '待识别'}${activeSuffix}`
+    ? `${draft.number.trim() || norm.effectiveNumber || '待识别'}${activeFullSuffix}`
     : isTpdb
       ? (movie?.number || studio || '').trim()
       : '';
@@ -665,7 +676,7 @@ export function InboxPreviewPanel({
                   className="input mono"
                   value={draft.number}
                   disabled={isBusy}
-                  placeholder="如 IPZZ-938"
+                  placeholder="如 SONE-666 或 SONE-666-C-4K-LTX"
                   aria-label="番号"
                   onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
                   onKeyDown={(e) => {
@@ -694,6 +705,22 @@ export function InboxPreviewPanel({
                   })}
                 </div>
               </div>
+
+              <label className="kk-field">
+                <span className="t-label">附加后缀（分辨率/自定义）</span>
+                <input
+                  type="text"
+                  className="input mono"
+                  value={activeExtraSuffix}
+                  disabled={isBusy}
+                  placeholder="如 -4K-LTX"
+                  aria-label="附加后缀"
+                  onChange={(e) => onDraftChange({ extra_suffix: e.target.value }, draft)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !isBusy) onRescrape();
+                  }}
+                />
+              </label>
             </>
           ) : (
             <label className="kk-field">

@@ -45,11 +45,12 @@ import { InboxToolbar } from './inbox/InboxToolbar';
 import { ManualDirTab } from './inbox/ManualDirTab';
 import { ReviewQueueList } from './inbox/ReviewQueueList';
 import {
+  combineSuffixParts,
   getConfirmDescription,
   getDraftForReview,
   hasPendingReviewEdits,
   isNumberScrapeCategory,
-  normalizeSuffixChip,
+  splitSuffixParts,
   type ConfirmActionState,
   type DraftEdit,
   type InboxSubRoute,
@@ -74,13 +75,15 @@ function getDefaultDraftForEntry(
     (categories
       ? isNumberScrapeCategory(getCategoryMeta(categories, type))
       : type === 'jav');
+  const guessParts = splitSuffixParts(entry.guess_suffix);
   return {
     type,
     number: entry.guess_number.trim(),
     title: isNumberScrape
       ? ''
       : (entry.guess_clean_title || entry.source_name.replace(/\.[^.]+$/, '')).trim(),
-    suffix: normalizeSuffixChip(entry.guess_suffix),
+    suffix: guessParts.base,
+    extra_suffix: guessParts.extra,
   };
 }
 
@@ -423,7 +426,10 @@ export function InboxPage({
         (customDraft.type !== defaultDraft.type ||
           customDraft.number.trim() !== defaultDraft.number.trim() ||
           customDraft.title.trim() !== defaultDraft.title.trim() ||
-          (customDraft.suffix ?? defaultDraft.suffix) !== defaultDraft.suffix),
+          combineSuffixParts(
+            customDraft.suffix ?? defaultDraft.suffix,
+            customDraft.extra_suffix ?? defaultDraft.extra_suffix,
+          ) !== combineSuffixParts(defaultDraft.suffix, defaultDraft.extra_suffix)),
     );
   };
 
@@ -437,12 +443,38 @@ export function InboxPage({
     const isUnclassified = !effectiveType;
     const isNumberScrape = !isUnclassified && isNumberScrapeCategory(catMeta);
     const isCleanOrArchive = !isUnclassified && catMeta.pipeline !== 'scrape';
-    const suffix = draft.suffix ?? normalizeSuffixChip(fallbackSuffix);
-    const baseNum = (override?.number ?? draft.number)
-      .trim()
-      .replace(/-(?:UC|CU|U|C)$/i, '');
-    const effectiveNum =
-      isNumberScrape && baseNum && suffix ? `${baseNum}${suffix}` : baseNum;
+    const fallbackParts = splitSuffixParts(fallbackSuffix);
+    const fullSuffix = combineSuffixParts(
+      draft.suffix ?? fallbackParts.base,
+      draft.extra_suffix ?? fallbackParts.extra,
+    );
+    const rawNum = (override?.number ?? draft.number).trim();
+    let effectiveNum = rawNum;
+    if (isNumberScrape && rawNum) {
+      // If user explicitly typed extra trailing tags in the number field (e.g. "sone-666-C-4K-LTX"),
+      // preserve their input and only append missing suffix tokens without duplicating them.
+      const baseNum = rawNum.replace(/-(?:UC|CU|U|C)$/i, '');
+      const hasExplicitExtras =
+        /-(?:8K|4K|2K|1080P|720P|480P|[A-Z0-9]{2,})(?:$|-)/i.test(
+          baseNum.replace(/^[A-Za-z0-9]+[-_ ]?\d+/, ''),
+        );
+      if (hasExplicitExtras) {
+        const extraParts = fullSuffix
+          .replace(/^-+/, '')
+          .split('-')
+          .filter(Boolean);
+        let merged = rawNum;
+        for (const tok of extraParts) {
+          const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          if (!new RegExp(`(?:^|[-_\\s])${esc}(?:$|[-_\\s])`, 'i').test(merged)) {
+            merged = `${merged}-${tok}`;
+          }
+        }
+        effectiveNum = merged;
+      } else {
+        effectiveNum = fullSuffix ? `${baseNum}${fullSuffix}` : baseNum;
+      }
+    }
     const manualTitle = (override?.title ?? draft.title).trim();
     const scrapeUrl = (override?.url ?? draft.url ?? '').trim();
     const providers = (override?.providers ?? draft.providers ?? [])

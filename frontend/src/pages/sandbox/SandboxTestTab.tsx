@@ -10,6 +10,7 @@ import '../../styles/stitch-media-sandbox.css';
 
 const SAMPLE_LINES = [
   'SSIS-816-C.mp4',
+  'SONE-666-C-4K-LTX.mp4',
   'IPZZ-123-UC_CD1.mkv',
   'FC2-PPV-3456789 1080p.mp4',
   '200GANA-2890 中文字幕.mp4',
@@ -30,9 +31,10 @@ interface QuickChip {
 const QUICK_CHIPS: ReadonlyArray<QuickChip> = [
   { label: '填入全部示例', value: SAMPLE_INPUTS, replace: true },
   { label: 'SSIS-816-C', value: SAMPLE_LINES[0] },
-  { label: 'IPZZ-123-UC_CD1', value: SAMPLE_LINES[1] },
-  { label: 'FC2-PPV', value: SAMPLE_LINES[2] },
-  { label: '中文片名', value: SAMPLE_LINES[4] },
+  { label: 'SONE-666-C-4K-LTX', value: SAMPLE_LINES[1] },
+  { label: 'IPZZ-123-UC_CD1', value: SAMPLE_LINES[2] },
+  { label: 'FC2-PPV', value: SAMPLE_LINES[3] },
+  { label: '中文片名', value: SAMPLE_LINES[5] },
 ];
 
 interface SandboxTestController {
@@ -307,8 +309,10 @@ function SandboxResultsCard({
                 const catMeta = getMeta(mediaType);
                 const num = r.number || r.jav_number || '';
                 const suffixUpper = (r.suffix || '').toUpperCase();
-                const hasChineseSub = Boolean(r.has_chinese_sub) || suffixUpper.includes('C');
-                const isUncensored = Boolean(r.is_uncensored) || suffixUpper.includes('U');
+                const hasChineseSub = Boolean(r.has_chinese_sub) || /(?:^|-)U?C(?:$|-)/.test(suffixUpper);
+                const isUncensored = Boolean(r.is_uncensored) || /(?:^|-)UC?(?:$|-)/.test(suffixUpper);
+                const resolutionTag = (r.resolution_tag || '').trim().toUpperCase();
+                const customSuffixes = (r.custom_suffixes ?? []).filter(Boolean);
                 const part = r.part || r.part_label || '';
                 const scrapedTitle = r.scraped_title || r.movie?.title || '';
                 const translatedTitle = r.translated_title || r.movie?.translated_title || '';
@@ -344,9 +348,20 @@ function SandboxResultsCard({
                       <div className="stitch-sandbox-tags">
                         {hasChineseSub ? <span className="badge b-ok">中字</span> : null}
                         {isUncensored ? <span className="badge b-warn">无码</span> : null}
+                        {resolutionTag ? <span className="badge b-accent">{resolutionTag}</span> : null}
+                        {customSuffixes.map((tag) => (
+                          <span key={tag} className="badge b-accent mono">
+                            {tag}
+                          </span>
+                        ))}
                         {part ? <span className="badge">分片 {part}</span> : null}
                         {provider ? <span className="badge b-accent">{provider}</span> : null}
-                        {!hasChineseSub && !isUncensored && !part && !provider ? (
+                        {!hasChineseSub &&
+                        !isUncensored &&
+                        !resolutionTag &&
+                        customSuffixes.length === 0 &&
+                        !part &&
+                        !provider ? (
                           <span className="t-meta">—</span>
                         ) : null}
                       </div>

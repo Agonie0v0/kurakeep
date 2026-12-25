@@ -24,6 +24,7 @@ export interface DraftEdit {
   title: string;
   type: string;
   suffix?: SuffixValue;
+  extra_suffix?: string;
   url?: string;
   providers?: string[];
   locked_fields?: string[];
@@ -227,15 +228,77 @@ export function routeBadgeVariant(routeHint: string): 'coral' | 'brand' | 'neutr
   return 'neutral';
 }
 
+export function normalizeExtraSuffix(raw?: string | null): string {
+  const parts = (raw || '')
+    .trim()
+    .split(/[-_\s]+/)
+    .map((p) => p.replace(/[\\/:*?"<>|]/g, '').trim())
+    .filter(Boolean);
+  if (parts.length === 0) return '';
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const p of parts) {
+    const up = p.toUpperCase();
+    if (up === 'C' || up === 'U' || up === 'UC' || up === 'CU') continue;
+    const key = up;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out.length > 0 ? `-${out.join('-')}` : '';
+}
+
+export function splitSuffixParts(raw?: string | null): {
+  base: SuffixValue;
+  extra: string;
+} {
+  const tokens = (raw || '')
+    .trim()
+    .replace(/^-+/, '')
+    .split('-')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  let hasU = false;
+  let hasC = false;
+  const extras: string[] = [];
+  const seenExtra = new Set<string>();
+  for (const tok of tokens) {
+    const up = tok.toUpperCase();
+    if (up === 'UC' || up === 'CU') {
+      hasU = true;
+      hasC = true;
+      continue;
+    }
+    if (up === 'U') {
+      hasU = true;
+      continue;
+    }
+    if (up === 'C') {
+      hasC = true;
+      continue;
+    }
+    if (!seenExtra.has(up)) {
+      seenExtra.add(up);
+      extras.push(tok);
+    }
+  }
+  const base: SuffixValue =
+    hasU && hasC ? '-UC' : hasU ? '-U' : hasC ? '-C' : '';
+  const extra = extras.length > 0 ? `-${extras.join('-')}` : '';
+  return { base, extra };
+}
+
+export function combineSuffixParts(
+  base?: SuffixValue | string | null,
+  extra?: string | null,
+): string {
+  const normBase = normalizeSuffixChip(base);
+  const normExtra = normalizeExtraSuffix(extra);
+  return `${normBase}${normExtra}`;
+}
+
 export function normalizeSuffixChip(raw?: string | null): SuffixValue {
-  const upper = (raw || '').trim().toUpperCase();
-  if (!upper) return '';
-  const hasU = upper.includes('U');
-  const hasC = upper.includes('C');
-  if (hasU && hasC) return '-UC';
-  if (hasU) return '-U';
-  if (hasC) return '-C';
-  return '';
+  return splitSuffixParts(raw).base;
 }
 
 export interface ReviewConfidenceInfo {
@@ -295,13 +358,15 @@ export function getDefaultDraftForReview(
     isUnclassified ||
     isNumberScrape ||
     (!categoryKnown && (number !== '' || hasScrapedMovie));
+  const suffixParts = splitSuffixParts(item.jav_suffix);
   return {
     number,
     title: suppressAutoCnTitle
       ? (item.manual_title || '').trim()
       : (item.manual_title || '').trim() || defaultCnTitleFromReview(item),
     type,
-    suffix: normalizeSuffixChip(item.jav_suffix),
+    suffix: suffixParts.base,
+    extra_suffix: suffixParts.extra,
     url: '',
     providers: [],
     locked_fields: extras.lockedFields,
@@ -343,8 +408,12 @@ export function hasPendingReviewEdits(
   const catMeta = getCategoryMeta(categories, draft.type);
   const isUnclassified = !draft.type.trim();
   const isNumberScrape = !isUnclassified && isNumberScrapeCategory(catMeta);
-  const draftSuffix = isNumberScrape ? (draft.suffix ?? baseline.suffix ?? '') : '';
-  const baseSuffix = isNumberScrape ? (baseline.suffix ?? '') : '';
+  const draftSuffix = isNumberScrape
+    ? combineSuffixParts(draft.suffix ?? baseline.suffix, draft.extra_suffix ?? baseline.extra_suffix)
+    : '';
+  const baseSuffix = isNumberScrape
+    ? combineSuffixParts(baseline.suffix, baseline.extra_suffix)
+    : '';
 
   if (draft.type !== baseline.type) return true;
   if ((draft.url ?? '').trim() !== '') return true;

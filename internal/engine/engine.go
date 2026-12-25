@@ -122,6 +122,8 @@ type SandboxResultItem struct {
 	Part            string                     `json:"part,omitempty"`
 	HasChineseSub   bool                       `json:"has_chinese_sub,omitempty"`
 	IsUncensored    bool                       `json:"is_uncensored,omitempty"`
+	ResolutionTag   string                     `json:"resolution_tag,omitempty"`
+	CustomSuffixes  []string                   `json:"custom_suffixes,omitempty"`
 	Confidence      string                     `json:"confidence,omitempty"`
 	CleanTitle      string                     `json:"clean_title,omitempty"`
 	ScrapedTitle    string                     `json:"scraped_title,omitempty"`
@@ -3657,13 +3659,17 @@ func (e *Engine) RescrapeReviewItemDetailed(
 			if number == "" {
 				return nil, errors.New("请输入有效的日区番号")
 			}
+			scrapeNum := number
+			if np := jav.ParseName(number); np.IsJAV && np.Number != "" {
+				scrapeNum = np.Number
+			}
 			if cfg.Scraper.Enabled || len(opts.Providers) > 0 {
 				if len(scOpts.Providers) == 0 && len(catCfg.ScraperProviders) > 0 {
 					scOpts.Providers = catCfg.ScraperProviders
 				}
-				res, scrapeErr := scraperEng.ScrapeByNumber(ctx, number, scOpts)
+				res, scrapeErr := scraperEng.ScrapeByNumber(ctx, scrapeNum, scOpts)
 				if scrapeErr != nil {
-					return nil, fmt.Errorf("刮削番号 %s 失败: %w", number, scrapeErr)
+					return nil, fmt.Errorf("刮削番号 %s 失败: %w", scrapeNum, scrapeErr)
 				}
 				m := res.Movie
 				selectedMovie = &m
@@ -3671,7 +3677,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 				if res.Conflict {
 					conflictNote = res.ConflictReason
 				}
-			} else if existingMovie != nil && metadata.SameNumber(existingMovie.Number, number) {
+			} else if existingMovie != nil && metadata.SameNumber(existingMovie.Number, scrapeNum) {
 				cp := *existingMovie
 				selectedMovie = &cp
 			}
@@ -4591,6 +4597,10 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 
 			// Multi-source scraper sandbox path
 			parsed := ent.parsed
+			if dirParsed := jav.ParseName(ent.dirPart); dirParsed.ResolutionTag != "" {
+				parsed.ResolutionTag = jav.MergeResolutionTag(parsed.ResolutionTag, dirParsed.ResolutionTag)
+			}
+			parsed.CustomSuffixes = jav.MatchCustomSuffixes(cfg.Jav.CustomSuffixTokens, ent.raw, ent.baseName, ent.dirPart)
 			partNum := parsed.Part
 			if cfg.Jav.KeepMultiParts {
 				groupKey := parsed.Number
@@ -4611,6 +4621,8 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 			resItem.Part = partStr
 			resItem.HasChineseSub = parsed.HasChineseSub
 			resItem.IsUncensored = parsed.IsUncensored
+			resItem.ResolutionTag = parsed.ResolutionTag
+			resItem.CustomSuffixes = parsed.CustomSuffixes
 			resItem.Confidence = parsed.Confidence
 
 			var movie *metadata.Movie
@@ -4675,6 +4687,7 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 			}
 
 			meta := buildJavMeta(parsed.Number, suffix, movie)
+			meta.Resolution = parsed.ResolutionTag
 			meta.Part = partStr
 			dirTpl := strings.TrimSpace(cat.DirTemplate)
 			if dirTpl == "" {

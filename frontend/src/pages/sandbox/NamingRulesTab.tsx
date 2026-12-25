@@ -46,6 +46,7 @@ const TEMPLATE_TOKENS = [
   ['{studio}', '片商'],
   ['{maker}', '制作商'],
   ['{series}', '系列'],
+  ['{resolution}', '分辨率'],
   ['{suffix}', '后缀'],
   ['{part}', '分片'],
 ] as const;
@@ -95,9 +96,20 @@ const PARAM_FIELDS = [
 const TOGGLE_FIELDS = [
   ['keep_chinese_suffix', '保留中字 (-C)'],
   ['keep_uncensored_suffix', '保留无码 (-U/-UC)'],
+  ['keep_resolution_suffix', '保留分辨率后缀 (-4K/-8K/-1080P)'],
   ['keep_multi_parts', '保留分片 (-CD1)'],
   ['keep_subtitles', '保留字幕 (.srt/.ass)'],
 ] as const;
+
+const CUSTOM_SUFFIX_PRESETS = ['LTX', 'HDR', 'VR', '60FPS', 'AI'] as const;
+
+function normalizeCustomSuffixToken(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^[-_]+/, '')
+    .replace(/[\\/:*?"<>|]/g, '')
+    .trim();
+}
 
 type WordArrayKey = 'ad_words' | 'tech_tokens' | 'bracket_hints';
 
@@ -197,7 +209,22 @@ function renderPreview(
   );
   const wantC = jav.keep_chinese_suffix && opts.hasChinese;
   const wantU = jav.keep_uncensored_suffix && opts.isUncensored;
-  const suffix = wantU && wantC ? '-UC' : wantU ? '-U' : wantC ? '-C' : '';
+  const baseSuffix = wantU && wantC ? 'UC' : wantU ? 'U' : wantC ? 'C' : '';
+  const suffixParts: string[] = [];
+  if (baseSuffix) suffixParts.push(baseSuffix);
+  if (jav.keep_resolution_suffix && !tpl.includes('{resolution}')) {
+    suffixParts.push('4K');
+  }
+  for (const tok of jav.custom_suffix_tokens ?? []) {
+    const clean = normalizeCustomSuffixToken(tok);
+    if (
+      clean &&
+      !suffixParts.some((p) => p.toLowerCase() === clean.toLowerCase())
+    ) {
+      suffixParts.push(clean);
+    }
+  }
+  const suffix = suffixParts.length > 0 ? `-${suffixParts.join('-')}` : '';
   const part = opts.hasPart && jav.keep_multi_parts ? '-CD1' : '';
   const map: Record<string, string> = {
     '{actor}': '林夏',
@@ -209,6 +236,7 @@ function renderPreview(
     '{studio}': '光影',
     '{maker}': '光影制作',
     '{series}': '四季',
+    '{resolution}': '4K',
     '{suffix}': suffix,
     '{part}': part,
   };
@@ -561,6 +589,33 @@ function NamingTemplatePanel({
   onChangeJav,
   onChangeNfoFileMode,
 }: NamingTemplateCardsProps) {
+  const [customSuffixInput, setCustomSuffixInput] = useState('');
+  const customSuffixes = jav.custom_suffix_tokens ?? [];
+
+  const addCustomSuffixTokens = (raw: string) => {
+    const incoming = raw
+      .split(/[\n,，\s]+/)
+      .map(normalizeCustomSuffixToken)
+      .filter(Boolean);
+    if (incoming.length === 0) return;
+    const seen = new Set(customSuffixes.map((s) => s.toLowerCase()));
+    const next = [...customSuffixes];
+    for (const tok of incoming) {
+      if (seen.has(tok.toLowerCase())) continue;
+      seen.add(tok.toLowerCase());
+      next.push(tok);
+    }
+    onChangeJav({ ...jav, custom_suffix_tokens: next });
+  };
+
+  const togglePresetSuffix = (preset: string) => {
+    const exists = customSuffixes.some((s) => s.toLowerCase() === preset.toLowerCase());
+    const next = exists
+      ? customSuffixes.filter((s) => s.toLowerCase() !== preset.toLowerCase())
+      : [...customSuffixes, preset];
+    onChangeJav({ ...jav, custom_suffix_tokens: next });
+  };
+
   return (
     <Panel
       title="日区命名模板"
@@ -670,7 +725,7 @@ function NamingTemplatePanel({
                 type="button"
                 className="switch"
                 role="switch"
-                aria-checked={jav[key]}
+                aria-checked={Boolean(jav[key])}
                 aria-label={label}
                 onClick={() => onChangeJav({ ...jav, [key]: !jav[key] })}
               >
@@ -678,6 +733,81 @@ function NamingTemplatePanel({
               </button>
             </div>
           ))}
+        </div>
+        <div className="u-grid u-gap-2" data-testid="jav-custom-suffixes">
+          <span className="t-label">自定义保留后缀（如 LTX）</span>
+          <Cluster gap="2" aria-label="常用保留后缀快捷切换">
+            {CUSTOM_SUFFIX_PRESETS.map((preset) => {
+              const active = customSuffixes.some(
+                (s) => s.toLowerCase() === preset.toLowerCase(),
+              );
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`chip mono${active ? ' on' : ''}`}
+                  aria-pressed={active}
+                  onClick={() => togglePresetSuffix(preset)}
+                >
+                  -{preset}
+                </button>
+              );
+            })}
+          </Cluster>
+          <div className="kk-input-row">
+            <input
+              id="jav-custom-suffix-input"
+              type="text"
+              value={customSuffixInput}
+              onChange={(e) => setCustomSuffixInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  addCustomSuffixTokens(customSuffixInput);
+                  setCustomSuffixInput('');
+                }
+              }}
+              placeholder="输入要保留的后缀词（支持逗号分隔，如 LTX, AI）"
+              aria-label="自定义保留后缀"
+              className="input mono u-w-full"
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!customSuffixInput.trim()}
+              onClick={() => {
+                addCustomSuffixTokens(customSuffixInput);
+                setCustomSuffixInput('');
+              }}
+            >
+              <Plus size={13} aria-hidden="true" />
+              添加
+            </Button>
+          </div>
+          {customSuffixes.length > 0 ? (
+            <Cluster gap="2" aria-label="已启用自定义后缀">
+              {customSuffixes.map((tok) => (
+                <span key={tok} className="chip mono">
+                  -{tok}
+                  <button
+                    type="button"
+                    aria-label={`移除后缀 ${tok}`}
+                    onClick={() =>
+                      onChangeJav({
+                        ...jav,
+                        custom_suffix_tokens: customSuffixes.filter((s) => s !== tok),
+                      })
+                    }
+                  >
+                    <X size={11} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </Cluster>
+          ) : null}
+          <span className="t-meta">
+            整理重命名或规则测试时，若原文件名/目录名包含上述独立词元（不区分大小写），将自动保留对应后缀；在整理预览中手动输入如 SONE-666-C-4K-LTX 也会直接保留。
+          </span>
         </div>
         <label htmlFor="jav-nfo-file-mode" className="u-grid u-gap-1">
           <span className="t-label">NFO 文件命名</span>

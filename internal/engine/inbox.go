@@ -180,6 +180,8 @@ func inboxCacheSignature(cfg config.AppConfig) string {
 		JavMaxTitleLen          int                  `json:"jav_max_title_len"`
 		JavKeepChineseSuffix    bool                 `json:"jav_keep_chinese_suffix"`
 		JavKeepUncensoredSuffix bool                 `json:"jav_keep_uncensored_suffix"`
+		JavKeepResolutionSuffix bool                 `json:"jav_keep_resolution_suffix"`
+		JavCustomSuffixTokens   []string             `json:"jav_custom_suffix_tokens,omitempty"`
 		EngineMinVideoMB        int                  `json:"engine_min_video_mb"`
 	}{
 		Backend:                 strings.TrimSpace(cfg.Backend),
@@ -195,6 +197,8 @@ func inboxCacheSignature(cfg config.AppConfig) string {
 		JavMaxTitleLen:          cfg.Jav.MaxTitleLen,
 		JavKeepChineseSuffix:    cfg.Jav.KeepChineseSuffix,
 		JavKeepUncensoredSuffix: cfg.Jav.KeepUncensoredSuffix,
+		JavKeepResolutionSuffix: cfg.Jav.KeepResolutionSuffix,
+		JavCustomSuffixTokens:   cfg.Jav.CustomSuffixTokens,
 		EngineMinVideoMB:        cfg.Engine.MinVideoMB,
 	}
 	raw, _ := json.Marshal(snap)
@@ -1699,7 +1703,9 @@ func inboxEntryGuess(name string, clf ClassificationResult, cfg config.AppConfig
 			})
 			return clf.CategoryID, "", "", cleaned
 		}
-		return clf.CategoryID, clf.ParsedJAV.Number, jav.BuildSuffix(clf.ParsedJAV, cfg.Jav), ""
+		parsedWithCustom := clf.ParsedJAV
+		parsedWithCustom.CustomSuffixes = jav.MatchCustomSuffixes(cfg.Jav.CustomSuffixTokens, name)
+		return clf.CategoryID, parsedWithCustom.Number, jav.BuildSuffix(parsedWithCustom, cfg.Jav), ""
 	case config.PipelineArchive:
 		return clf.CategoryID, "", "", cleanArchiveName(name, cfg.Words, maxLen)
 	default:

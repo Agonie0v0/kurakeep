@@ -830,3 +830,46 @@ func TestGroupFilesByWorkMultiWorkDirectory(t *testing.T) {
 		t.Fatalf("single-work unnumbered subtitle attachment failed: %+v", single)
 	}
 }
+
+func TestResolutionAndCustomSuffixMatchingAndRendering(t *testing.T) {
+	raw := "sone-666-C-4K-LTX.mp4"
+	parsed := ParseName(raw)
+	if !parsed.IsJAV || parsed.Number != "SONE-666" || !parsed.HasChineseSub || parsed.ResolutionTag != "4K" {
+		t.Fatalf("unexpected ParseName(%q) = %+v", raw, parsed)
+	}
+
+	matched := MatchCustomSuffixes([]string{"LTX", "HDR", "AI"}, raw)
+	if !slices.Equal(matched, []string{"LTX"}) {
+		t.Fatalf("MatchCustomSuffixes = %v, want [LTX]", matched)
+	}
+	if noMatch := MatchCustomSuffixes([]string{"LTX"}, "SONE-666-myLTXfoo.mp4"); len(noMatch) != 0 {
+		t.Fatalf("expected word boundary to reject myLTXfoo, got %v", noMatch)
+	}
+
+	parsed.CustomSuffixes = matched
+	cfg := config.DefaultConfig().Jav
+	cfg.KeepResolutionSuffix = true
+	cfg.CustomSuffixTokens = []string{"LTX"}
+
+	if got := BuildSuffix(parsed, cfg); got != "-C-4K-LTX" {
+		t.Fatalf("BuildSuffix = %q, want -C-4K-LTX", got)
+	}
+
+	meta := Meta{
+		Number:     parsed.Number,
+		Title:      "示例标题",
+		Resolution: parsed.ResolutionTag,
+		Suffix:     BuildSuffix(parsed, cfg),
+	}
+	if got := RenderFile("{number}{suffix}{part}", meta, ".mp4", cfg); got != "SONE-666-C-4K-LTX.mp4" {
+		t.Fatalf("RenderFile default = %q, want SONE-666-C-4K-LTX.mp4", got)
+	}
+	if got := RenderFile("{number}-{resolution}{suffix}{part}", meta, ".mp4", cfg); got != "SONE-666-4K-C-LTX.mp4" {
+		t.Fatalf("RenderFile with {resolution} dedup = %q, want SONE-666-4K-C-LTX.mp4", got)
+	}
+
+	expRes, expCustom := ExtractExplicitOverrideSuffixes("sone-666-C-4K-LTX")
+	if expRes != "4K" || !slices.Equal(expCustom, []string{"LTX"}) {
+		t.Fatalf("ExtractExplicitOverrideSuffixes = (%q, %v), want (4K, [LTX])", expRes, expCustom)
+	}
+}

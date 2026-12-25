@@ -141,16 +141,18 @@ type legacyScraperImport struct {
 
 // JavConfig configures JAV naming templates and organizer formatting rules.
 type JavConfig struct {
-	DirTemplate          string `json:"dir_template"`
-	FileTemplate         string `json:"file_template"`
-	MaxActors            int    `json:"max_actors"`
-	MultiActorLabel      string `json:"multi_actor_label"`
-	UnknownActorLabel    string `json:"unknown_actor_label"`
-	MaxTitleLen          int    `json:"max_title_len"`
-	KeepMultiParts       bool   `json:"keep_multi_parts"`
-	KeepSubtitles        bool   `json:"keep_subtitles"`
-	KeepChineseSuffix    bool   `json:"keep_chinese_suffix"`
-	KeepUncensoredSuffix bool   `json:"keep_uncensored_suffix"`
+	DirTemplate          string   `json:"dir_template"`
+	FileTemplate         string   `json:"file_template"`
+	MaxActors            int      `json:"max_actors"`
+	MultiActorLabel      string   `json:"multi_actor_label"`
+	UnknownActorLabel    string   `json:"unknown_actor_label"`
+	MaxTitleLen          int      `json:"max_title_len"`
+	KeepMultiParts       bool     `json:"keep_multi_parts"`
+	KeepSubtitles        bool     `json:"keep_subtitles"`
+	KeepChineseSuffix    bool     `json:"keep_chinese_suffix"`
+	KeepUncensoredSuffix bool     `json:"keep_uncensored_suffix"`
+	KeepResolutionSuffix bool     `json:"keep_resolution_suffix"`
+	CustomSuffixTokens   []string `json:"custom_suffix_tokens"`
 }
 
 // EngineConfig configures scan, rate-limiting, and scheduler behavior.
@@ -400,16 +402,18 @@ type TPDBConfigPatch struct {
 
 // JavConfigPatch represents a partial update payload for JavConfig.
 type JavConfigPatch struct {
-	DirTemplate          *string `json:"dir_template"`
-	FileTemplate         *string `json:"file_template"`
-	MaxActors            *int    `json:"max_actors"`
-	MultiActorLabel      *string `json:"multi_actor_label"`
-	UnknownActorLabel    *string `json:"unknown_actor_label"`
-	MaxTitleLen          *int    `json:"max_title_len"`
-	KeepMultiParts       *bool   `json:"keep_multi_parts"`
-	KeepSubtitles        *bool   `json:"keep_subtitles"`
-	KeepChineseSuffix    *bool   `json:"keep_chinese_suffix"`
-	KeepUncensoredSuffix *bool   `json:"keep_uncensored_suffix"`
+	DirTemplate          *string   `json:"dir_template"`
+	FileTemplate         *string   `json:"file_template"`
+	MaxActors            *int      `json:"max_actors"`
+	MultiActorLabel      *string   `json:"multi_actor_label"`
+	UnknownActorLabel    *string   `json:"unknown_actor_label"`
+	MaxTitleLen          *int      `json:"max_title_len"`
+	KeepMultiParts       *bool     `json:"keep_multi_parts"`
+	KeepSubtitles        *bool     `json:"keep_subtitles"`
+	KeepChineseSuffix    *bool     `json:"keep_chinese_suffix"`
+	KeepUncensoredSuffix *bool     `json:"keep_uncensored_suffix"`
+	KeepResolutionSuffix *bool     `json:"keep_resolution_suffix"`
+	CustomSuffixTokens   *[]string `json:"custom_suffix_tokens"`
 }
 
 // EngineConfigPatch represents a partial update payload for EngineConfig.
@@ -672,6 +676,8 @@ func DefaultConfig() AppConfig {
 			KeepSubtitles:        true,
 			KeepChineseSuffix:    true,
 			KeepUncensoredSuffix: true,
+			KeepResolutionSuffix: false,
+			CustomSuffixTokens:   []string{},
 		},
 		Engine: EngineConfig{
 			DryRun:               true,
@@ -981,6 +987,7 @@ func (c *AppConfig) normalize(runLegacyMigration bool) {
 	if c.Jav.MaxTitleLen <= 0 {
 		c.Jav.MaxTitleLen = 60
 	}
+	c.Jav.CustomSuffixTokens = normalizeCustomSuffixTokens(c.Jav.CustomSuffixTokens)
 
 	if c.Engine.PollSeconds <= 0 {
 		c.Engine.PollSeconds = 1800
@@ -1506,6 +1513,32 @@ func (c *AppConfig) applyJavPatch(p JavConfigPatch) {
 	if p.KeepUncensoredSuffix != nil {
 		c.Jav.KeepUncensoredSuffix = *p.KeepUncensoredSuffix
 	}
+	if p.KeepResolutionSuffix != nil {
+		c.Jav.KeepResolutionSuffix = *p.KeepResolutionSuffix
+	}
+	if p.CustomSuffixTokens != nil {
+		c.Jav.CustomSuffixTokens = normalizeCustomSuffixTokens(*p.CustomSuffixTokens)
+	}
+}
+
+func normalizeCustomSuffixTokens(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, tok := range raw {
+		s := strings.TrimSpace(tok)
+		s = strings.TrimLeft(s, "-_")
+		s = strings.TrimSpace(s)
+		if s == "" || strings.ContainsAny(s, `/\:*?"<>|`) {
+			continue
+		}
+		key := strings.ToLower(s)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, s)
+	}
+	return out
 }
 
 func (c *AppConfig) applyEnginePatch(p EngineConfigPatch) {

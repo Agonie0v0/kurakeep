@@ -20,6 +20,7 @@ type Meta struct {
 	Label       string   `json:"label"`
 	Series      string   `json:"series"`
 	Suffix      string   `json:"suffix"`
+	Resolution  string   `json:"resolution,omitempty"`
 	Part        string   `json:"part"`
 }
 
@@ -119,7 +120,11 @@ func applyTemplate(tpl string, meta Meta, cfg config.JavConfig) string {
 	}
 	label := sanitizeSegmentValue(meta.Label)
 	series := sanitizeSegmentValue(meta.Series)
+	resolution := sanitizeSegmentValue(strings.ToUpper(strings.TrimSpace(meta.Resolution)))
 	suffix := sanitizeSegmentValue(meta.Suffix)
+	if resolution != "" && strings.Contains(tpl, "{resolution}") && suffix != "" {
+		suffix = stripResolutionTokenFromSuffix(suffix, resolution)
+	}
 	part := sanitizeSegmentValue(meta.Part)
 
 	replacer := strings.NewReplacer(
@@ -133,10 +138,32 @@ func applyTemplate(tpl string, meta Meta, cfg config.JavConfig) string {
 		"{maker}", maker,
 		"{label}", label,
 		"{series}", series,
+		"{resolution}", resolution,
 		"{suffix}", suffix,
 		"{part}", part,
 	)
 	return replacer.Replace(tpl)
+}
+
+func stripResolutionTokenFromSuffix(suffix, resolution string) string {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(suffix), "-")
+	if trimmed == "" || resolution == "" {
+		return suffix
+	}
+	parts := strings.Split(trimmed, "-")
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if strings.EqualFold(strings.TrimSpace(p), resolution) {
+			continue
+		}
+		if strings.TrimSpace(p) != "" {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) == 0 {
+		return ""
+	}
+	return "-" + strings.Join(kept, "-")
 }
 
 // RenderDir renders a directory template into cleaned slash-delimited relative path segments.

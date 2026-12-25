@@ -240,6 +240,7 @@ func buildResourcePlan(
 			return plan, nil
 		}
 		clf := ClassifyEntryWithRelDirs(ctx, entry.Name, files, effectiveRelDirs, routeHint, opts.OverrideType, cfg, advisor, false)
+		clf.ParsedJAV.CustomSuffixes = jav.MatchCustomSuffixes(cfg.Jav.CustomSuffixTokens, entry.Name)
 		plan.Parsed = clf.ParsedJAV
 		plan.Number = clf.ParsedJAV.Number
 		plan.Suffix = jav.BuildSuffix(clf.ParsedJAV, cfg.Jav)
@@ -1004,7 +1005,11 @@ func buildScraperPlan(
 	if entryParsed.IsUncensored {
 		parsed.IsUncensored = true
 	}
+	parsed.ResolutionTag = jav.MergeResolutionTag(parsed.ResolutionTag, entryParsed.ResolutionTag)
+	customMatchInputs := make([]string, 0, 1+len(keptVideos))
+	customMatchInputs = append(customMatchInputs, entry.Name)
 	for _, kv := range keptVideos {
+		customMatchInputs = append(customMatchInputs, kv.entry.Name)
 		vp := jav.ParseName(kv.entry.Name)
 		if vp.HasChineseSub && !(kv.part == 3 && vp.Part == 0) {
 			parsed.HasChineseSub = true
@@ -1012,16 +1017,20 @@ func buildScraperPlan(
 		if vp.IsUncensored {
 			parsed.IsUncensored = true
 		}
+		parsed.ResolutionTag = jav.MergeResolutionTag(parsed.ResolutionTag, vp.ResolutionTag)
 		if parsed.Number == "" && vp.IsJAV && vp.Number != "" {
 			parsed.IsJAV = true
 			parsed.Number = vp.Number
 			parsed.Confidence = vp.Confidence
 		}
 	}
+	parsed.CustomSuffixes = jav.MatchCustomSuffixes(cfg.Jav.CustomSuffixTokens, customMatchInputs...)
 
+	explicitOverrideRes := false
 	number := strings.TrimSpace(opts.OverrideNumber)
 	if number != "" {
-		if np := jav.ParseName(number); np.IsJAV && np.Number != "" {
+		rawOverride := number
+		if np := jav.ParseName(rawOverride); np.IsJAV && np.Number != "" {
 			number = np.Number
 			if np.HasChineseSub {
 				parsed.HasChineseSub = true
@@ -1029,8 +1038,16 @@ func buildScraperPlan(
 			if np.IsUncensored {
 				parsed.IsUncensored = true
 			}
+			expRes, expCustom := jav.ExtractExplicitOverrideSuffixes(rawOverride)
+			if expRes != "" {
+				parsed.ResolutionTag = expRes
+				explicitOverrideRes = true
+			}
+			if len(expCustom) > 0 {
+				parsed.CustomSuffixes = mergeUniqueStringsCI(parsed.CustomSuffixes, expCustom)
+			}
 		} else {
-			number = strings.ToUpper(number)
+			number = strings.ToUpper(rawOverride)
 		}
 		parsed.IsJAV = true
 		parsed.Number = number
@@ -1082,7 +1099,11 @@ func buildScraperPlan(
 		}
 	}
 
-	suffix := jav.BuildSuffix(parsed, cfg.Jav)
+	suffixCfg := cfg.Jav
+	if explicitOverrideRes {
+		suffixCfg.KeepResolutionSuffix = true
+	}
+	suffix := jav.BuildSuffix(parsed, suffixCfg)
 	plan.Parsed = parsed
 	plan.Number = number
 	plan.Suffix = suffix
@@ -1184,6 +1205,7 @@ func buildScraperPlan(
 	}
 
 	meta := buildJavMeta(number, suffix, plan.Movie)
+	meta.Resolution = parsed.ResolutionTag
 	if overrideTitle != "" {
 		meta.Title = overrideTitle
 	} else if strings.TrimSpace(meta.Title) == "" && fallbackTitle != "" {
@@ -3538,6 +3560,26 @@ func applyOverrideTitleToMovie(m *metadata.Movie, overrideTitle string) {
 	}
 	m.Title = overrideTitle
 	m.TranslatedTitle = ""
+}
+
+func mergeUniqueStringsCI(base, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	for _, list := range [][]string{base, extra} {
+		for _, item := range list {
+			s := strings.TrimSpace(item)
+			if s == "" {
+				continue
+			}
+			key := strings.ToLower(s)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func buildJavMeta(number, suffix string, movie *metadata.Movie) jav.Meta {

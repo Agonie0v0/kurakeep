@@ -24,6 +24,7 @@ type ParseResult struct {
 	HasChineseSub  bool     `json:"has_chinese_sub"`
 	IsUncensored   bool     `json:"is_uncensored"`
 	ResolutionTag  string   `json:"resolution_tag,omitempty"`
+	CustomSuffixes []string `json:"custom_suffixes,omitempty"`
 	IsVR           bool     `json:"is_vr"`
 	IsHDR          bool     `json:"is_hdr"`
 	Suffix         string   `json:"suffix"`
@@ -713,20 +714,214 @@ func DetectFolderParts(fileNames []string) map[string]int {
 	return result
 }
 
-// BuildSuffix constructs the canonical file suffix ("", "-C", "-U", or "-UC") based on config toggles.
+// MergeResolutionTag returns the higher-ranked resolution tag between a and b.
+func MergeResolutionTag(a, b string) string {
+	if resolutionRank(b) > resolutionRank(a) {
+		return strings.ToUpper(strings.TrimSpace(b))
+	}
+	return strings.ToUpper(strings.TrimSpace(a))
+}
+
+func isASCIIAlphaNumRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+func containsSuffixToken(text, token string) bool {
+	tok := strings.TrimSpace(token)
+	if tok == "" || strings.TrimSpace(text) == "" {
+		return false
+	}
+	lowText := strings.ToLower(text)
+	lowTok := strings.ToLower(tok)
+	isASCIIWord := true
+	for _, r := range lowTok {
+		if !isASCIIAlphaNumRune(r) && r != '-' && r != '_' && r != '.' && r != '+' {
+			isASCIIWord = false
+			break
+		}
+	}
+	if !isASCIIWord {
+		return strings.Contains(lowText, lowTok)
+	}
+	searchFrom := 0
+	for {
+		idx := strings.Index(lowText[searchFrom:], lowTok)
+		if idx < 0 {
+			return false
+		}
+		absStart := searchFrom + idx
+		absEnd := absStart + len(lowTok)
+		leftOK := true
+		if absStart > 0 {
+			prev := rune(lowText[absStart-1])
+			if isASCIIAlphaNumRune(prev) {
+				leftOK = false
+			}
+		}
+		rightOK := true
+		if absEnd < len(lowText) {
+			next := rune(lowText[absEnd])
+			if isASCIIAlphaNumRune(next) {
+				rightOK = false
+			}
+		}
+		if leftOK && rightOK {
+			return true
+		}
+		searchFrom = absStart + 1
+		if searchFrom >= len(lowText) {
+			return false
+		}
+	}
+}
+
+// MatchCustomSuffixes returns configured custom suffix tokens matched across the given filenames/paths
+// in the configured order, deduplicated case-insensitively.
+func MatchCustomSuffixes(tokens []string, texts ...string) []string {
+	if len(tokens) == 0 || len(texts) == 0 {
+		return nil
+	}
+	cleanedTexts := make([]string, 0, len(texts))
+	for _, raw := range texts {
+		if s := preprocessWithoutTech(raw); s != "" {
+			cleanedTexts = append(cleanedTexts, s)
+		}
+	}
+	if len(cleanedTexts) == 0 {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]struct{}, len(tokens))
+	for _, rawTok := range tokens {
+		tok := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(rawTok), "-_"))
+		if tok == "" || strings.ContainsAny(tok, `/\:*?"<>|`) {
+			continue
+		}
+		key := strings.ToLower(tok)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		matched := false
+		for _, text := range cleanedTexts {
+			if containsSuffixToken(text, tok) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			seen[key] = struct{}{}
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+// ExtractExplicitOverrideSuffixes extracts explicit resolution and trailing custom suffix tokens
+// from a manually entered JAV number override string (e.g. "sone-666-C-4K-LTX" -> "4K", ["LTX"]).
+func ExtractExplicitOverrideSuffixes(raw string) (resTag string, customTokens []string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	np := ParseName(trimmed)
+	if !np.IsJAV || np.Number == "" {
+		return "", nil
+	}
+	resTag = strings.ToUpper(strings.TrimSpace(np.ResolutionTag))
+
+	withoutTech := preprocessWithoutTech(trimmed)
+	low := strings.ToLower(withoutTech)
+	rawMatch := strings.ToLower(strings.TrimSpace(np.RawMatch))
+	tail := ""
+	if rawMatch != "" {
+		if idx := strings.Index(low, rawMatch); idx >= 0 {
+			tail = withoutTech[idx+len(rawMatch):]
+		}
+	}
+	if tail == "" {
+		numLow := strings.ToLower(np.Number)
+		if idx := strings.Index(low, numLow); idx >= 0 {
+			tail = withoutTech[idx+len(numLow):]
+		}
+	}
+	if strings.TrimSpace(tail) == "" {
+		return resTag, nil
+	}
+
+	parts := strings.FieldsFunc(tail, func(r rune) bool {
+		return r == '-' || r == '_' || r == ' ' || r == '.' || r == '[' || r == ']' || r == '(' || r == ')' || r == '【' || r == '】'
+	})
+	seen := make(map[string]struct{}, len(parts))
+	for _, part := range parts {
+		tok := strings.TrimSpace(part)
+		if tok == "" || strings.ContainsAny(tok, `/\:*?"<>|`) {
+			continue
+		}
+		up := strings.ToUpper(tok)
+		switch up {
+		case "C", "U", "UC", "CU", "CH", "CHS", "CHT":
+			continue
+		}
+		if resTag != "" && up == resTag {
+			continue
+		}
+		switch up {
+		case "8K", "4320P", "4320I", "4K", "2160P", "2160I", "UHD", "2K", "1440P", "1440I", "1080P", "1080I", "FHD", "720P", "720I", "480P", "480I":
+			continue
+		}
+		if cdPartRe.MatchString(tok) {
+			continue
+		}
+		key := strings.ToLower(tok)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		customTokens = append(customTokens, tok)
+	}
+	return resTag, customTokens
+}
+
+// BuildSuffix constructs the canonical file suffix (e.g. "-C", "-UC", "-C-4K-LTX") based on config toggles.
 func BuildSuffix(res ParseResult, cfg config.JavConfig) string {
+	var parts []string
+	seen := make(map[string]struct{}, 4)
+	addPart := func(tok string) {
+		clean := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(tok), "-_"))
+		if clean == "" {
+			return
+		}
+		key := strings.ToLower(clean)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		parts = append(parts, clean)
+	}
+
 	hasSub := res.HasChineseSub && cfg.KeepChineseSuffix
 	hasUncen := res.IsUncensored && cfg.KeepUncensoredSuffix
 	switch {
 	case hasUncen && hasSub:
-		return "-UC"
+		addPart("UC")
 	case hasUncen:
-		return "-U"
+		addPart("U")
 	case hasSub:
-		return "-C"
-	default:
+		addPart("C")
+	}
+
+	if cfg.KeepResolutionSuffix && strings.TrimSpace(res.ResolutionTag) != "" {
+		addPart(strings.ToUpper(strings.TrimSpace(res.ResolutionTag)))
+	}
+
+	for _, tok := range res.CustomSuffixes {
+		addPart(tok)
+	}
+
+	if len(parts) == 0 {
 		return ""
 	}
+	return "-" + strings.Join(parts, "-")
 }
 
 // FormatPart formats a multi-part index into a label (e.g. "-CD1") according to config.

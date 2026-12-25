@@ -620,6 +620,8 @@ export interface SandboxResultItem {
   part_label?: string;
   has_chinese_sub?: boolean;
   is_uncensored?: boolean;
+  resolution_tag?: string;
+  custom_suffixes?: string[];
   confidence?: string;
   clean_title?: string;
   title?: string;
@@ -1277,6 +1279,8 @@ export interface JavConfig {
   keep_subtitles: boolean;
   keep_chinese_suffix: boolean;
   keep_uncensored_suffix: boolean;
+  keep_resolution_suffix?: boolean;
+  custom_suffix_tokens?: string[];
 }
 
 export interface EngineConfig {
