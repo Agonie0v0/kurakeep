@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -371,5 +372,153 @@ func TestActorBatchDeleteMaleCandidateAndDefaultProvidersAPI(t *testing.T) {
 	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/actors/%d", male.ID), nil)
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("deleted male actor should remain 404 after sync, got %d body=%s", resp.StatusCode, raw)
+	}
+}
+
+func TestActorDeleteAndBatchDeleteBlacklistAndSingleScrapePushToEmbyAPI(t *testing.T) {
+	testJPG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0xFF, 0xD9}
+
+	var embyUploadHits atomic.Int32
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/Persons/"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"Id":   "ep-push-1",
+				"Name": "三上悠亜",
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/Items/ep-push-1/Images/Primary":
+			embyUploadHits.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(embySrv.Close)
+
+	avatarSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Filetree.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Content":{"S1":{"三上悠亜.jpg":"AI-Fix-三上悠亜.jpg?t=10"}}}`))
+		case "/Content/S1/AI-Fix-三上悠亜.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(testJPG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(avatarSrv.Close)
+
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+	configureStorage(t, env, map[string]any{
+		"emby": map[string]any{
+			"enabled":  true,
+			"base_url": embySrv.URL,
+			"api_key":  "emby-push-key",
+		},
+	})
+	env.srv.actors.SetAvatarScraperEndpoints(actor.AvatarScraperEndpoints{
+		GfriendsTreeURL:    avatarSrv.URL + "/Filetree.json",
+		GfriendsContentURL: avatarSrv.URL + "/Content",
+		AllowLoopback:      true,
+	})
+
+	ctx := context.Background()
+	yua, err := env.srv.actors.UpsertActor(ctx, actor.ActorInput{Name: "三上悠亜"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	singleDel, err := env.srv.actors.UpsertActor(ctx, actor.ActorInput{Name: "单删拉黑演员"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchDel, err := env.srv.actors.UpsertActor(ctx, actor.ActorInput{Name: "批删拉黑演员"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainDel, err := env.srv.actors.UpsertActor(ctx, actor.ActorInput{Name: "普通删除演员"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	item := &db.MediaItem{
+		ItemKey: "test:api-del-bl-001",
+		Number:  "SSIS-902",
+		Title:   "Delete Blacklist Movie",
+		Actors:  []string{"三上悠亜", "单删拉黑演员", "批删拉黑演员"},
+	}
+	if err := env.db.UpsertMediaItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.SetMediaActors(ctx, item.ID, []db.MediaActorLink{
+		{ActorID: yua.ID, Name: "三上悠亜", SortOrder: 0},
+		{ActorID: singleDel.ID, Name: "单删拉黑演员", SortOrder: 1},
+		{ActorID: batchDel.ID, Name: "批删拉黑演员", SortOrder: 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. POST /api/actors/{id}/scrape-avatar with push_to_emby=true pushes scraped portrait to Emby.
+	resp, raw := env.doJSON(t, http.MethodPost, fmt.Sprintf("/api/actors/%d/scrape-avatar", yua.ID), map[string]any{
+		"providers":    []string{"gfriends"},
+		"push_to_emby": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("scrape-avatar push_to_emby status=%d body=%s", resp.StatusCode, raw)
+	}
+	scrapeRes := decodeMap(t, raw)
+	if scrapeRes["matched"] != true || scrapeRes["emby_pushed"] != true || embyUploadHits.Load() != 1 {
+		t.Fatalf("expected matched=true emby_pushed=true uploadHits=1, body=%s hits=%d", raw, embyUploadHits.Load())
+	}
+
+	// 2. DELETE /api/actors/{id}?remove_from_media=1&add_to_blacklist=1
+	resp, raw = env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/actors/%d?remove_from_media=1&add_to_blacklist=1", singleDel.ID), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("single delete with blacklist status=%d body=%s", resp.StatusCode, raw)
+	}
+	delSingle := decodeMap(t, raw)
+	if delSingle["ok"] != true || int(delSingle["deleted"].(float64)) != 1 || int(delSingle["affected_movies"].(float64)) != 1 || int(delSingle["blacklisted"].(float64)) != 1 {
+		t.Fatalf("unexpected single delete with blacklist response: %s", raw)
+	}
+
+	// 3. POST /api/actors/batch-delete with add_to_blacklist=true
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/actors/batch-delete", map[string]any{
+		"ids":               []int64{batchDel.ID},
+		"remove_from_media": true,
+		"add_to_blacklist":  true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch-delete with blacklist status=%d body=%s", resp.StatusCode, raw)
+	}
+	delBatch := decodeMap(t, raw)
+	if int(delBatch["deleted"].(float64)) != 1 || int(delBatch["blacklisted"].(float64)) != 1 {
+		t.Fatalf("unexpected batch-delete with blacklist response: %s", raw)
+	}
+
+	// 4. Plain DELETE /api/actors/{id} keeps legacy behavior (does not add to blacklist).
+	resp, raw = env.doJSON(t, http.MethodDelete, fmt.Sprintf("/api/actors/%d", plainDel.ID), nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true {
+		t.Fatalf("plain delete status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// Verify persisted blacklist & media item actors.
+	cfg, err := env.db.LoadConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cfg.Scraper.ActorBlacklist, "单删拉黑演员") || !slices.Contains(cfg.Scraper.ActorBlacklist, "批删拉黑演员") {
+		t.Fatalf("expected both blacklisted actors persisted, got %v", cfg.Scraper.ActorBlacklist)
+	}
+	if slices.Contains(cfg.Scraper.ActorBlacklist, "普通删除演员") {
+		t.Fatalf("plain DELETE must not add to blacklist: %v", cfg.Scraper.ActorBlacklist)
+	}
+	reloaded, err := env.db.GetMediaItem(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reloaded.Actors, []string{"三上悠亜"}) {
+		t.Fatalf("expected remaining actors [三上悠亜], got %v", reloaded.Actors)
 	}
 }

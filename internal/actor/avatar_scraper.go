@@ -92,6 +92,7 @@ type ActorAvatarScrapeOptions struct {
 	Limit       int      `json:"limit,omitempty"`
 	Providers   []string `json:"providers,omitempty"` // 默认 ["gfriends", "avbase", "javbus"]
 	ActorIDs    []int64  `json:"actor_ids,omitempty"`
+	PushToEmby  bool     `json:"push_to_emby,omitempty"`
 }
 
 // ActorAvatarScrapeStatus reports live progress and results of the batch actor avatar scrape worker.
@@ -102,6 +103,7 @@ type ActorAvatarScrapeStatus struct {
 	Scraped    int      `json:"scraped"`
 	NotFound   int      `json:"not_found"`
 	Failed     int      `json:"failed"`
+	EmbyPushed int      `json:"emby_pushed"`
 	Errors     []string `json:"errors"`
 	StartedAt  int64    `json:"started_at"`
 	FinishedAt int64    `json:"finished_at"`
@@ -111,12 +113,13 @@ type ActorAvatarScrapeStatus struct {
 
 // ActorAvatarScrapeResult reports the outcome of scraping a single actor's avatar.
 type ActorAvatarScrapeResult struct {
-	OK        bool         `json:"ok"`
-	Matched   bool         `json:"matched"`
-	Provider  string       `json:"provider,omitempty"`
-	AvatarURL string       `json:"avatar_url,omitempty"`
-	Message   string       `json:"message,omitempty"`
-	Actor     *ActorDetail `json:"actor,omitempty"`
+	OK         bool         `json:"ok"`
+	Matched    bool         `json:"matched"`
+	Provider   string       `json:"provider,omitempty"`
+	AvatarURL  string       `json:"avatar_url,omitempty"`
+	EmbyPushed bool         `json:"emby_pushed,omitempty"`
+	Message    string       `json:"message,omitempty"`
+	Actor      *ActorDetail `json:"actor,omitempty"`
 }
 
 // SetAvatarScraperEndpoints overrides upstream endpoints used by the avatar scraper (mainly for tests).
@@ -248,9 +251,48 @@ func avatarProviderDisplayName(prov string) string {
 	}
 }
 
+func (s *Service) tryPushLocalAvatarToEmby(ctx context.Context, cfg config.AppConfig, a db.Actor, overwrite bool) bool {
+	if s == nil || s.embyFactory == nil || s.db == nil {
+		return false
+	}
+	client := s.embyFactory(cfg)
+	if client == nil || !client.Configured() {
+		return false
+	}
+	if !s.hasLocalAvatar(a.ID, a.AvatarCache) {
+		return false
+	}
+	person, err := s.lookupEmbyPerson(ctx, client, a)
+	if err != nil || person == nil || strings.TrimSpace(person.ID) == "" {
+		return false
+	}
+	if !overwrite && person.HasPrimaryImage {
+		return false
+	}
+	data, err := os.ReadFile(s.actorAvatarAbsPath(a.ID, a.AvatarCache))
+	if err != nil || len(data) == 0 {
+		return false
+	}
+	ct := http.DetectContentType(data)
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		ct = "image/jpeg"
+	}
+	if err := client.UploadPersonImage(ctx, person.ID, "Primary", data, ct); err != nil {
+		return false
+	}
+	_ = s.db.UpdateActorEmbySync(ctx, a.ID, person.ID, "synced")
+	return true
+}
+
 // ScrapeActorAvatar immediately scrapes a single actor's portrait across the specified providers,
 // downloads & caches it locally, updates the DB record, and returns the detailed result.
 func (s *Service) ScrapeActorAvatar(ctx context.Context, actorID int64, providers []string, force bool) (*ActorAvatarScrapeResult, error) {
+	return s.ScrapeActorAvatarWithOptions(ctx, actorID, providers, force, false)
+}
+
+// ScrapeActorAvatarWithOptions immediately scrapes a single actor's portrait across the specified providers,
+// downloads & caches it locally, optionally pushes the cached portrait to Emby, and returns the detailed result.
+func (s *Service) ScrapeActorAvatarWithOptions(ctx context.Context, actorID int64, providers []string, force bool, pushToEmby bool) (*ActorAvatarScrapeResult, error) {
 	if err := s.ensureDB(); err != nil {
 		return nil, err
 	}
@@ -272,18 +314,25 @@ func (s *Service) ScrapeActorAvatar(ctx context.Context, actorID int64, provider
 		}, nil
 	}
 
+	cfg := s.loadAppConfig(ctx)
 	if !force && s.hasLocalAvatar(a.ID, a.AvatarCache) && strings.TrimSpace(a.AvatarURL) != "" {
+		embyPushed := false
+		if pushToEmby {
+			pushCtx, pushCancel := context.WithTimeout(ctx, singleScrapeTimeout)
+			embyPushed = s.tryPushLocalAvatarToEmby(pushCtx, cfg, *a, false)
+			pushCancel()
+		}
 		detail, _ := s.GetActor(ctx, a.ID)
 		return &ActorAvatarScrapeResult{
-			OK:        true,
-			Matched:   true,
-			AvatarURL: a.AvatarURL,
-			Message:   "已有本地头像缓存",
-			Actor:     detail,
+			OK:         true,
+			Matched:    true,
+			AvatarURL:  a.AvatarURL,
+			EmbyPushed: embyPushed,
+			Message:    "已有本地头像缓存",
+			Actor:      detail,
 		}, nil
 	}
 
-	cfg := s.loadAppConfig(ctx)
 	provList := normalizeAvatarProviders(providers)
 	scrapeCtx, cancel := context.WithTimeout(ctx, singleScrapeTimeout)
 	defer cancel()
@@ -293,14 +342,21 @@ func (s *Service) ScrapeActorAvatar(ctx context.Context, actorID int64, provider
 		if err := s.saveScrapedActorAvatar(ctx, a, matchedURL, imgData); err != nil {
 			return nil, err
 		}
+		embyPushed := false
+		if pushToEmby {
+			pushCtx, pushCancel := context.WithTimeout(ctx, singleScrapeTimeout)
+			embyPushed = s.tryPushLocalAvatarToEmby(pushCtx, cfg, *a, force)
+			pushCancel()
+		}
 		detail, _ := s.GetActor(ctx, a.ID)
 		return &ActorAvatarScrapeResult{
-			OK:        true,
-			Matched:   true,
-			Provider:  matchedProv,
-			AvatarURL: matchedURL,
-			Message:   fmt.Sprintf("已从 %s 获取头像", matchedProv),
-			Actor:     detail,
+			OK:         true,
+			Matched:    true,
+			Provider:   matchedProv,
+			AvatarURL:  matchedURL,
+			EmbyPushed: embyPushed,
+			Message:    fmt.Sprintf("已从 %s 获取头像", matchedProv),
+			Actor:      detail,
 		}, nil
 	}
 
@@ -367,6 +423,7 @@ func (s *Service) StartAvatarScrape(ctx context.Context, opts ActorAvatarScrapeO
 	}
 
 	cfg := s.loadAppConfig(ctx)
+	blacklistSet := s.actorBlacklistSet(ctx)
 	var actors []db.Actor
 	if len(opts.ActorIDs) > 0 {
 		seen := make(map[int64]struct{}, len(opts.ActorIDs))
@@ -397,7 +454,7 @@ func (s *Service) StartAvatarScrape(ctx context.Context, opts ActorAvatarScrapeO
 
 	queue := make([]db.Actor, 0, len(actors))
 	for _, a := range actors {
-		if isMaleActorRecord(a) {
+		if isMaleActorRecord(a) || metadata.IsActorBlacklisted(a.Name, blacklistSet) {
 			continue
 		}
 		if onlyMissing && s.hasLocalAvatar(a.ID, a.AvatarCache) {
@@ -422,7 +479,7 @@ func (s *Service) StartAvatarScrape(ctx context.Context, opts ActorAvatarScrapeO
 	snap := s.copyAvatarStatusLocked()
 	s.avatarMu.Unlock()
 
-	go s.runAvatarScrape(runCtx, cancel, doneCh, cfg, queue, providers)
+	go s.runAvatarScrape(runCtx, cancel, doneCh, cfg, queue, providers, opts.PushToEmby, onlyMissing)
 	return snap, nil
 }
 
@@ -481,6 +538,8 @@ func (s *Service) runAvatarScrape(
 	cfg config.AppConfig,
 	queue []db.Actor,
 	providers []string,
+	pushToEmby bool,
+	onlyMissing bool,
 ) {
 	defer func() {
 		cancel()
@@ -540,10 +599,11 @@ func (s *Service) runAvatarScrape(
 		}
 
 		var (
-			scraped  bool
-			notFound bool
-			failed   bool
-			errMsg   string
+			scraped    bool
+			notFound   bool
+			failed     bool
+			embyPushed bool
+			errMsg     string
 		)
 		if matchedURL != "" && len(imgData) > 0 {
 			if err := s.saveScrapedActorAvatar(ctx, &a, matchedURL, imgData); err != nil {
@@ -551,6 +611,11 @@ func (s *Service) runAvatarScrape(
 				errMsg = fmt.Sprintf("%s: %v", a.Name, err)
 			} else {
 				scraped = true
+				if pushToEmby && ctx.Err() == nil {
+					pushCtx, pushCancel := context.WithTimeout(ctx, singleScrapeTimeout)
+					embyPushed = s.tryPushLocalAvatarToEmby(pushCtx, cfg, a, !onlyMissing)
+					pushCancel()
+				}
 			}
 		} else if cleanMiss {
 			notFound = true
@@ -570,6 +635,9 @@ func (s *Service) runAvatarScrape(
 		switch {
 		case scraped:
 			s.avatarStatus.Scraped++
+			if embyPushed {
+				s.avatarStatus.EmbyPushed++
+			}
 		case notFound:
 			s.avatarStatus.NotFound++
 		case failed:
@@ -612,11 +680,12 @@ func (s *Service) EnsureActorsAvatars(ctx context.Context, names []string, hints
 	defer totalCancel()
 
 	cfg := s.loadAppConfig(totalCtx)
+	blacklistSet := s.actorBlacklistSet(totalCtx)
 	cleanNames := cleanUniqueActorNames(names)
 	out := make(map[string]string, len(cleanNames))
 
 	for _, name := range cleanNames {
-		if metadata.IsKnownJAVMaleActor(name) {
+		if metadata.IsKnownJAVMaleActor(name) || metadata.IsActorBlacklisted(name, blacklistSet) {
 			continue
 		}
 		normName := db.NormalizeActorName(name)
@@ -678,6 +747,11 @@ func (s *Service) EnsureActorsAvatars(ctx context.Context, names []string, hints
 		actorCancel()
 
 		if savedURL != "" {
+			if totalCtx.Err() == nil {
+				pushCtx, pushCancel := context.WithTimeout(totalCtx, 3*time.Second)
+				_ = s.tryPushLocalAvatarToEmby(pushCtx, cfg, *a, false)
+				pushCancel()
+			}
 			out[normName] = savedURL
 		} else if existingURL != "" {
 			out[normName] = existingURL
@@ -721,6 +795,7 @@ func (s *Service) EnsureActorsAvatarsAsync(bgCtx, reqCtx context.Context, names 
 	}
 
 	cfg := s.loadAppConfig(reqCtx)
+	blacklistSet := s.actorBlacklistSet(reqCtx)
 	mirrors := s.resolveGfriendsEndpoints(cfg)
 	cachedIdx := s.getCachedGfriendsIndex(gfriendsMirrorsKey(mirrors))
 	defaultContentBase := ""
@@ -733,7 +808,7 @@ func (s *Service) EnsureActorsAvatarsAsync(bgCtx, reqCtx context.Context, names 
 	missing := make([]string, 0, len(cleanNames))
 
 	for _, name := range cleanNames {
-		if metadata.IsKnownJAVMaleActor(name) {
+		if metadata.IsKnownJAVMaleActor(name) || metadata.IsActorBlacklisted(name, blacklistSet) {
 			continue
 		}
 		normName := db.NormalizeActorName(name)
@@ -842,6 +917,46 @@ func matchGfriendsCandidates(a db.Actor, idx *gfriendsIndex) []gfriendsCandidate
 		}
 	}
 	return out
+}
+
+// IsKnownActressInCache reports whether name matches an entry in the locally cached
+// Gfriends Filetree index without making any network requests. Known male actors always return false.
+func (s *Service) IsKnownActressInCache(name string) bool {
+	if s == nil {
+		return false
+	}
+	if metadata.IsKnownJAVMaleActor(name) {
+		return false
+	}
+	nk := db.NormalizeActorName(name)
+	ck := compactActorKey(name)
+	if nk == "" && ck == "" {
+		return false
+	}
+	cfg := s.loadAppConfig(context.Background())
+	mirrors := s.resolveGfriendsEndpoints(cfg)
+	idx := s.getCachedGfriendsIndex(gfriendsMirrorsKey(mirrors))
+	if idx == nil {
+		s.gfriendsMu.Lock()
+		if s.gfriendsCache != nil && time.Since(s.gfriendsFetched) < gfriendsIndexTTL {
+			idx = s.gfriendsCache
+		}
+		s.gfriendsMu.Unlock()
+	}
+	if idx == nil {
+		return false
+	}
+	if nk != "" {
+		if list, ok := idx.byNorm[nk]; ok && len(list) > 0 {
+			return true
+		}
+	}
+	if ck != "" {
+		if list, ok := idx.byCompact[ck]; ok && len(list) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) getCachedGfriendsIndex(treeURL string) *gfriendsIndex {

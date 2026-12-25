@@ -118,6 +118,7 @@ export const DEFAULT_SCRAPER_CONFIG: PublicScraperConfig = {
   actor_alias_map: {},
   tag_alias_map: {},
   tag_blacklist: [],
+  actor_blacklist: [],
 };
 
 export const DEFAULT_TRANSLATOR_CONFIG: PublicTranslatorConfig = {
@@ -582,6 +583,7 @@ export function buildScraperDraftPatch(
     actor_alias_map: scraper.actor_alias_map,
     tag_alias_map: scraper.tag_alias_map,
     tag_blacklist: scraper.tag_blacklist,
+    actor_blacklist: scraper.actor_blacklist ?? [],
   };
 }
 
@@ -656,6 +658,7 @@ export function ScrapeSection({
     actor_alias_map: config.scraper?.actor_alias_map ?? {},
     tag_alias_map: config.scraper?.tag_alias_map ?? {},
     tag_blacklist: config.scraper?.tag_blacklist ?? [],
+    actor_blacklist: config.scraper?.actor_blacklist ?? [],
   };
 
   const translator: PublicTranslatorConfig = {
@@ -1707,6 +1710,23 @@ export function ScrapeSection({
                 value={scraper.tag_blacklist ?? []}
                 onChange={(tag_blacklist) => updateScraper({ tag_blacklist })}
                 placeholder="例如：サンプル動画, 限定セール, DMM獨家"
+              />
+            </Field>
+          </div>
+
+          <div className="field-span-2">
+            <Field
+              label="演员黑名单（逗号或换行分隔）"
+              htmlFor="cfg-scr-actor-blacklist"
+              hint="命中列表中的演员将在刮削合并、入库与演员同步时永久忽略（在演员管理页删除男优时也会自动追加到此列表）"
+            >
+              <TagListInput
+                id="cfg-scr-actor-blacklist"
+                multiline
+                rows={2}
+                value={scraper.actor_blacklist ?? []}
+                onChange={(actor_blacklist) => updateScraper({ actor_blacklist })}
+                placeholder="输入要忽略的演员姓名"
               />
             </Field>
           </div>

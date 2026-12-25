@@ -30,6 +30,13 @@ var knownJAVMaleActorNames = []string{
 	"くりぼ", "クリボ",
 	"堀尾",
 	"園田", "园田",
+	"杉浦ボッ樹", "杉浦ボッキ",
+	"ナルシス小林",
+	"優生", "优生",
+	"辻隼人",
+	"松山伸也",
+	"えりぐち",
+	"吉野篤史", "吉野笃史",
 
 	// 业界超高频日区男优
 	"しみけん", "清水健", "清水けん",
@@ -119,6 +126,42 @@ func normalizeMaleActorKey(raw string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// NormalizeActorMatchKey performs NFKC normalization, trims whitespace,
+// strips spaces and common punctuation/symbols, and lowercases the result.
+func NormalizeActorMatchKey(raw string) string {
+	return normalizeMaleActorKey(raw)
+}
+
+// BuildActorBlacklistSet builds a normalized lookup set from a user-configured actor blacklist.
+func BuildActorBlacklistSet(blacklist []string) map[string]struct{} {
+	if len(blacklist) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(blacklist))
+	for _, raw := range blacklist {
+		if k := normalizeMaleActorKey(raw); k != "" {
+			set[k] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	return set
+}
+
+// IsActorBlacklisted reports whether name matches a normalized entry in blacklistSet.
+func IsActorBlacklisted(name string, blacklistSet map[string]struct{}) bool {
+	if len(blacklistSet) == 0 {
+		return false
+	}
+	key := normalizeMaleActorKey(name)
+	if key == "" {
+		return false
+	}
+	_, ok := blacklistSet[key]
+	return ok
 }
 
 // IsKnownJAVMaleActor reports whether name matches a known Japanese AV male actor.

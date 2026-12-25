@@ -190,6 +190,7 @@ type ActorView struct {
 type BatchDeleteResult struct {
 	Deleted        int      `json:"deleted"`
 	AffectedMovies int      `json:"affected_movies"`
+	Blacklisted    int      `json:"blacklisted,omitempty"`
 	NFOSynced      int      `json:"nfo_synced,omitempty"`
 	NFOWarnings    []string `json:"nfo_warnings,omitempty"`
 }
@@ -233,6 +234,24 @@ func (s *Service) ensureDB() error {
 	return nil
 }
 
+func (s *Service) actorBlacklistSet(ctx context.Context) map[string]struct{} {
+	if s == nil {
+		return nil
+	}
+	var combined []string
+	if s.loadConfig != nil {
+		if cfg, err := s.loadConfig(ctx); err == nil && len(cfg.Scraper.ActorBlacklist) > 0 {
+			combined = append(combined, cfg.Scraper.ActorBlacklist...)
+		}
+	}
+	if s.db != nil {
+		if cfg, err := s.db.LoadConfig(ctx); err == nil && len(cfg.Scraper.ActorBlacklist) > 0 {
+			combined = append(combined, cfg.Scraper.ActorBlacklist...)
+		}
+	}
+	return metadata.BuildActorBlacklistSet(combined)
+}
+
 // SyncFromLibrary pages all media_items and ensures actors + media_actors links match
 // MediaItem.Actors (updating only items with missing links or differing normalized actor names).
 func (s *Service) SyncFromLibrary(ctx context.Context) (SyncResult, error) {
@@ -240,6 +259,7 @@ func (s *Service) SyncFromLibrary(ctx context.Context) (SyncResult, error) {
 		return SyncResult{}, err
 	}
 
+	blacklistSet := s.actorBlacklistSet(ctx)
 	var res SyncResult
 	page := 1
 	for {
@@ -261,7 +281,17 @@ func (s *Service) SyncFromLibrary(ctx context.Context) (SyncResult, error) {
 				return res, err
 			}
 			res.MediaScanned++
-			wantNames := metadata.FilterKnownJAVMaleActors(cleanUniqueActorNames(m.Actors))
+			filtered := metadata.FilterKnownJAVMaleActors(cleanUniqueActorNames(m.Actors))
+			wantNames := filtered
+			if len(blacklistSet) > 0 && len(filtered) > 0 {
+				wantNames = make([]string, 0, len(filtered))
+				for _, name := range filtered {
+					if metadata.IsActorBlacklisted(name, blacklistSet) {
+						continue
+					}
+					wantNames = append(wantNames, name)
+				}
+			}
 			links, err := s.db.ListMediaActors(ctx, m.ID)
 			if err != nil {
 				return res, err
@@ -493,6 +523,13 @@ func (s *Service) DeleteActor(ctx context.Context, id int64) error {
 // BatchDeleteActors deletes multiple actor records and optionally removes them from
 // affected media_items.actors_json and movie.nfo files so they won't be resurrected on sync.
 func (s *Service) BatchDeleteActors(ctx context.Context, ids []int64, removeFromMedia bool) (*BatchDeleteResult, error) {
+	return s.BatchDeleteActorsWithOptions(ctx, ids, removeFromMedia, false)
+}
+
+// BatchDeleteActorsWithOptions deletes multiple actor records, optionally removes them from
+// affected media_items.actors_json and movie.nfo files, and optionally appends their names
+// to cfg.Scraper.ActorBlacklist so future syncs/scrapes permanently skip them.
+func (s *Service) BatchDeleteActorsWithOptions(ctx context.Context, ids []int64, removeFromMedia bool, addToBlacklist bool) (*BatchDeleteResult, error) {
 	if err := s.ensureDB(); err != nil {
 		return nil, err
 	}
@@ -515,6 +552,7 @@ func (s *Service) BatchDeleteActors(ctx context.Context, ids []int64, removeFrom
 
 	removedNorms := make(map[string]struct{}, len(cleanIDs)*2)
 	affectedSet := make(map[int64]struct{})
+	deletedNames := make([]string, 0, len(cleanIDs))
 
 	for _, id := range cleanIDs {
 		if err := ctx.Err(); err != nil {
@@ -553,6 +591,39 @@ func (s *Service) BatchDeleteActors(ctx context.Context, ids []int64, removeFrom
 			return res, err
 		}
 		res.Deleted++
+		if cleanName := strings.TrimSpace(a.Name); cleanName != "" {
+			deletedNames = append(deletedNames, cleanName)
+		}
+	}
+
+	if addToBlacklist && res.Deleted > 0 && len(deletedNames) > 0 {
+		cfg, cfgErr := s.db.LoadConfig(ctx)
+		if cfgErr != nil {
+			return res, cfgErr
+		}
+		existing := metadata.BuildActorBlacklistSet(cfg.Scraper.ActorBlacklist)
+		if existing == nil {
+			existing = make(map[string]struct{}, len(deletedNames))
+		}
+		added := 0
+		for _, name := range deletedNames {
+			key := metadata.NormalizeActorMatchKey(name)
+			if key == "" {
+				continue
+			}
+			if _, dup := existing[key]; dup {
+				continue
+			}
+			existing[key] = struct{}{}
+			cfg.Scraper.ActorBlacklist = append(cfg.Scraper.ActorBlacklist, name)
+			added++
+		}
+		if added > 0 {
+			if saveErr := s.db.SaveConfig(ctx, cfg); saveErr != nil {
+				return res, saveErr
+			}
+			res.Blacklisted = added
+		}
 	}
 
 	if removeFromMedia && len(affectedSet) > 0 {

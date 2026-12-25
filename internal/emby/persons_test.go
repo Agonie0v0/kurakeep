@@ -195,6 +195,81 @@ func TestGetAndFindPersonByName(t *testing.T) {
 	}
 }
 
+func TestFindPersonByNameFallbackSearchTermAndExactMatch(t *testing.T) {
+	const apiKey = "emby-fallback-key"
+	var searchTerms []string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != apiKey {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/Persons/") {
+			// Simulate Emby returning 404 on path-based /Persons/{name} lookup (e.g. Japanese names / reverse proxies).
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Path == "/Persons" {
+			term := r.URL.Query().Get("SearchTerm")
+			searchTerms = append(searchTerms, term)
+			switch term {
+			case "三上悠亜":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 2,
+					"Items": []map[string]any{
+						{"Id": "p-partial", "Name": "三上悠亜（旧）"},
+						{"Id": "p-jp-exact", "Name": "三上悠亜", "ImageTags": map[string]string{"Primary": "tag-jp"}},
+					},
+				})
+			case "Yua Mikami":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 2,
+					"Items": []map[string]any{
+						{"Id": "p-sub", "Name": "Yua Mikami Official"},
+						{"Id": "p-ci-exact", "Name": "  yua   mikami "},
+					},
+				})
+			case "三上":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 1,
+					"Items": []map[string]any{
+						{"Id": "p-jp-exact", "Name": "三上悠亜"},
+					},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"TotalRecordCount": 0, "Items": []any{}})
+			}
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+
+	// 1. Japanese name 404 on /Persons/{name} falls back to SearchTerm and picks exact match (not substring).
+	jp, err := c.FindPersonByName(context.Background(), "三上悠亜")
+	if err != nil || jp == nil || jp.ID != "p-jp-exact" || !jp.HasPrimaryImage {
+		t.Fatalf("expected Japanese fallback exact match p-jp-exact, got person=%+v err=%v", jp, err)
+	}
+
+	// 2. Normalized whitespace / case-insensitive exact match works.
+	ci, err := c.FindPersonByName(context.Background(), "Yua Mikami")
+	if err != nil || ci == nil || ci.ID != "p-ci-exact" {
+		t.Fatalf("expected case-insensitive normalized exact match p-ci-exact, got person=%+v err=%v", ci, err)
+	}
+
+	// 3. Partial substring result MUST NOT be treated as an exact match.
+	partial, err := c.FindPersonByName(context.Background(), "三上")
+	if err != nil || partial != nil {
+		t.Fatalf("expected partial substring to return (nil, nil), got person=%+v err=%v", partial, err)
+	}
+
+	if len(searchTerms) != 3 {
+		t.Fatalf("expected 3 fallback SearchTerm calls, got %v", searchTerms)
+	}
+}
+
 func TestUpdatePersonMetadataPreservesUnknownFields(t *testing.T) {
 	const apiKey = "emby-update-key"
 	var postedBody map[string]any

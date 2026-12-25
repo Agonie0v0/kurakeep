@@ -24,7 +24,7 @@ var stashErrNoKey = errors.New("StashDB API Key 未配置")
 const stashSceneFields = `id title details date release_date duration director code
 urls { url }
 studio { id name parent { id name } }
-performers { performer { id name disambiguation aliases } }
+performers { performer { id name disambiguation gender aliases } }
 tags { id name }
 images { id url width height }`
 
@@ -98,6 +98,7 @@ type stashScene struct {
 			ID             string   `json:"id"`
 			Name           string   `json:"name"`
 			Disambiguation string   `json:"disambiguation"`
+			Gender         string   `json:"gender"`
 			Aliases        []string `json:"aliases"`
 		} `json:"performer"`
 	} `json:"performers"`
@@ -326,11 +327,18 @@ func (p *StashDB) stashMovie(s stashScene) metadata.Movie {
 		}
 	}
 	for _, pf := range s.Performers {
+		switch strings.ToUpper(strings.TrimSpace(pf.Performer.Gender)) {
+		case "MALE", "TRANSGENDER_MALE", "INTERSEX":
+			continue
+		}
 		if n := strings.TrimSpace(pf.Performer.Name); n != "" {
 			m.Actors = append(m.Actors, n)
 		}
 	}
-	m.Actors = metadata.UniqueStrings(m.Actors)
+	m.Actors = metadata.FilterKnownJAVMaleActors(metadata.UniqueStrings(m.Actors))
+	if m.Actors == nil {
+		m.Actors = []string{}
+	}
 	for _, t := range s.Tags {
 		if n := strings.TrimSpace(t.Name); n != "" {
 			m.Genres = append(m.Genres, n)

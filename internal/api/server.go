@@ -236,6 +236,7 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 		return s.actors.EnsureActorsAvatarsAsync(s.shutdownCtx, ctx, names, hints)
 	}
 	eng.SetActorAvatarHook(avatarHook)
+	eng.SetActressChecker(s.actors.IsKnownActressInCache)
 	s.library.SetActorAvatarHook(avatarHook)
 
 	am, err := NewAuthManagerWithUsername(database, s.initialUsername, s.initialPassword)

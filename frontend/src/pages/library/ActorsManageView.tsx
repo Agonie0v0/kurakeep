@@ -179,6 +179,43 @@ export interface ActorsManageViewProps {
   onCountTextChange?: (text: string) => void;
 }
 
+function ActorDeleteOptions({
+  busy,
+  removeFromMedia,
+  addToBlacklist,
+  onRemoveFromMediaChange,
+  onAddToBlacklistChange,
+}: {
+  busy: boolean;
+  removeFromMedia: boolean;
+  addToBlacklist: boolean;
+  onRemoveFromMediaChange: (checked: boolean) => void;
+  onAddToBlacklistChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="u-grid u-gap-2">
+      <label className="media-check-label">
+        <input
+          type="checkbox"
+          checked={removeFromMedia}
+          disabled={busy}
+          onChange={(e) => onRemoveFromMediaChange(e.target.checked)}
+        />
+        同时从关联影片的演员列表与 movie.nfo 中移除（避免重新同步时复活）
+      </label>
+      <label className="media-check-label">
+        <input
+          type="checkbox"
+          checked={addToBlacklist}
+          disabled={busy}
+          onChange={(e) => onAddToBlacklistChange(e.target.checked)}
+        />
+        同时加入演员黑名单（以后刮削与同步永久忽略）
+      </label>
+    </div>
+  );
+}
+
 export function ActorsManageView({
   onSelectActorForLibrary,
   onCountTextChange,
@@ -204,11 +241,12 @@ export function ActorsManageView({
     'javbus',
   ]);
   const [avatarScrapeOnlyMissing, setAvatarScrapeOnlyMissing] = useState(true);
+  const [avatarScrapePushToEmby, setAvatarScrapePushToEmby] = useState(true);
   const [startingAvatarScrape, setStartingAvatarScrape] = useState(false);
   const [embyDrawerOpen, setEmbyDrawerOpen] = useState(false);
   const [embyStatus, setEmbyStatus] = useState<EmbySyncStatus | null>(null);
   const [embyOnlyMissing, setEmbyOnlyMissing] = useState(true);
-  const [embyPush, setEmbyPush] = useState(false);
+  const [embyPush, setEmbyPush] = useState(true);
   const [startingEmby, setStartingEmby] = useState(false);
 
   // 冲突与多选合并
@@ -237,9 +275,12 @@ export function ActorsManageView({
   const [formPhotos, setFormPhotos] = useState('');
   const [savingActor, setSavingActor] = useState(false);
   const [deleteConfirmActor, setDeleteConfirmActor] = useState<ActorView | null>(null);
+  const [deleteSingleRemoveFromMedia, setDeleteSingleRemoveFromMedia] = useState(true);
+  const [deleteSingleAddToBlacklist, setDeleteSingleAddToBlacklist] = useState(true);
   const [deletingActor, setDeletingActor] = useState(false);
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchDeleteRemoveFromMedia, setBatchDeleteRemoveFromMedia] = useState(true);
+  const [batchDeleteAddToBlacklist, setBatchDeleteAddToBlacklist] = useState(true);
   const [batchDeleting, setBatchDeleting] = useState(false);
 
   const loadActorsSeqRef = useRef(0);
@@ -359,29 +400,29 @@ export function ActorsManageView({
     void pollAvatarScrapeStatus();
   }, [pollAvatarScrapeStatus]);
 
+  const finishAvatarScrape = useCallback((status: ActorAvatarScrapeStatus) => {
+    const details = [`未匹配 ${status.not_found}`];
+    if (status.failed > 0) details.push(`失败 ${status.failed}`);
+    if ((status.emby_pushed ?? 0) > 0) details.push(`已推送 Emby ${status.emby_pushed}`);
+    const summary = `成功 ${status.scraped} / ${status.total}`;
+    if (status.failed > 0) {
+      toast.warning(`演员头像刮削结束：${summary}`, details.join(' · '));
+    } else {
+      toast.success(`演员头像刮削完成：${summary}`, details.join(' · '));
+    }
+    setAvatarBust((b) => b + 1);
+    void loadActors();
+  }, [loadActors, toast]);
+
   useEffect(() => {
     if (!avatarScrapeStatus?.running) return;
     const timer = window.setInterval(() => {
       void pollAvatarScrapeStatus().then((next) => {
-        if (next && !next.running) {
-          if (next.failed > 0) {
-            toast.warning(
-              `演员头像刮削结束：成功 ${next.scraped} / ${next.total}`,
-              `未匹配 ${next.not_found} · 失败 ${next.failed}`,
-            );
-          } else {
-            toast.success(
-              `演员头像刮削完成：成功 ${next.scraped} / ${next.total}`,
-              `未匹配 ${next.not_found}`,
-            );
-          }
-          setAvatarBust((b) => b + 1);
-          void loadActors();
-        }
+        if (next && !next.running) finishAvatarScrape(next);
       });
     }, 1500);
     return () => window.clearInterval(timer);
-  }, [avatarScrapeStatus?.running, pollAvatarScrapeStatus, loadActors, toast]);
+  }, [avatarScrapeStatus?.running, pollAvatarScrapeStatus, finishAvatarScrape]);
 
   const handleSyncFromLibrary = async () => {
     setSyncingLib(true);
@@ -493,6 +534,7 @@ export function ActorsManageView({
     try {
       const st = await api.startActorAvatarScrape({
         only_missing: avatarScrapeOnlyMissing,
+        push_to_emby: avatarScrapePushToEmby,
         providers: avatarScrapeProviders,
       });
       setAvatarScrapeStatus(st);
@@ -501,12 +543,7 @@ export function ActorsManageView({
       } else if (st.total === 0) {
         toast.info('当前没有需要刮削头像的演员');
       } else {
-        toast.success(
-          `演员头像刮削完成：成功 ${st.scraped} / ${st.total}`,
-          `未匹配 ${st.not_found}`,
-        );
-        setAvatarBust((b) => b + 1);
-        void loadActors();
+        finishAvatarScrape(st);
       }
     } catch (err) {
       toast.error('启动演员头像刮削失败', err instanceof Error ? err.message : undefined);
@@ -531,7 +568,7 @@ export function ActorsManageView({
     const seq = editDetailSeqRef.current;
     setScrapingSingleAvatar(true);
     try {
-      const res = await api.scrapeActorAvatar(targetId, { force: true });
+      const res = await api.scrapeActorAvatar(targetId, { force: true, push_to_emby: true });
       if (seq !== editDetailSeqRef.current) return;
       if (res.matched) {
         const nextUrl = res.avatar_url ?? res.actor?.avatar_url ?? '';
@@ -546,10 +583,10 @@ export function ActorsManageView({
           setEditingAvatarCache((prev) => prev || 'cached');
         }
         setAvatarBust((b) => b + 1);
-        toast.success(
-          '已刮削并缓存演员头像',
-          res.provider ? `来源：${res.provider}` : undefined,
-        );
+        const details = [];
+        if (res.provider) details.push(`来源：${res.provider}`);
+        if (res.emby_pushed) details.push('并已同步推送至 Emby');
+        toast.success('已刮削并缓存演员头像', details.join(' · ') || undefined);
         void loadActors();
       } else {
         toast.info(
@@ -693,8 +730,14 @@ export function ActorsManageView({
     if (!deleteConfirmActor) return;
     setDeletingActor(true);
     try {
-      await api.deleteActor(deleteConfirmActor.id);
-      toast.success(`已移除演员索引「${deleteConfirmActor.name}」`);
+      const res = await api.deleteActor(deleteConfirmActor.id, {
+        removeFromMedia: deleteSingleRemoveFromMedia,
+        addToBlacklist: deleteSingleAddToBlacklist,
+      });
+      toast.success(
+        `已移除演员索引「${deleteConfirmActor.name}」`,
+        (res.blacklisted ?? 0) > 0 ? `已加入演员黑名单 ${res.blacklisted} 条` : undefined,
+      );
       setDeleteConfirmActor(null);
       setEditorOpen(false);
       await loadActors();
@@ -718,6 +761,8 @@ export function ActorsManageView({
     () => filteredActors.filter((a) => selectedIds.has(a.id)),
     [filteredActors, selectedIds],
   );
+  const allVisibleSelected =
+    filteredActors.length > 0 && visibleSelectedActors.length === filteredActors.length;
 
   const handleSelectMaleCandidates = () => {
     if (maleCandidateActors.length === 0) return;
@@ -733,6 +778,7 @@ export function ActorsManageView({
   const handleOpenBatchDelete = () => {
     if (visibleSelectedActors.length === 0) return;
     setBatchDeleteRemoveFromMedia(true);
+    setBatchDeleteAddToBlacklist(true);
     setBatchDeleteOpen(true);
   };
 
@@ -741,11 +787,14 @@ export function ActorsManageView({
     if (ids.length === 0) return;
     setBatchDeleting(true);
     try {
-      const res = await api.batchDeleteActors(ids, batchDeleteRemoveFromMedia);
-      const summary =
-        res.affected_movies > 0
-          ? `已删除 ${res.deleted} 位演员，同步清理 ${res.affected_movies} 部关联影片`
-          : `已删除 ${res.deleted} 位演员`;
+      const res = await api.batchDeleteActors(
+        ids,
+        batchDeleteRemoveFromMedia,
+        batchDeleteAddToBlacklist,
+      );
+      let summary = `已删除 ${res.deleted} 位演员`;
+      if (res.affected_movies > 0) summary += `，同步清理 ${res.affected_movies} 部关联影片`;
+      if ((res.blacklisted ?? 0) > 0) summary += `，已加入演员黑名单 ${res.blacklisted} 条`;
       if (res.nfo_warnings && res.nfo_warnings.length > 0) {
         toast.warning(summary, `部分 NFO 写入有警告：${res.nfo_warnings.slice(0, 2).join('；')}`);
       } else if (res.nfo_synced && res.nfo_synced > 0) {
@@ -835,6 +884,19 @@ export function ActorsManageView({
               <Badge variant="brand">运行中</Badge>
             ) : null}
           </Button>
+          {filteredActors.length > 0 ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                setSelectedIds(allVisibleSelected ? new Set() : new Set(filteredActors.map((a) => a.id)))
+              }
+              data-testid="media-actors-select-all-btn"
+            >
+              <Check size={13} aria-hidden="true" />
+              {allVisibleSelected ? '取消全选' : `全选当前 (${filteredActors.length})`}
+            </Button>
+          ) : null}
           {maleCandidateActors.length > 0 ? (
             <Button
               size="sm"
@@ -956,7 +1018,7 @@ export function ActorsManageView({
             </div>
 
             <div className="t-meta">
-              仅刮削日区女优头像（自动跳过已知男优），按 Gfriends（jsDelivr / GitHub Raw 双镜像）→ JAVBUS 顺序匹配并缓存到本地，刮削完成后可在「Emby 头像回填」中开启反向推送同步至 Emby；影片入库与重刮时也会自动过滤男优并补齐缺失女优头像。
+              仅刮削日区女优头像，自动跳过已知男优。按所选刮削源顺序匹配头像并缓存到本地。影片入库与重刮时也会自动过滤男优并补齐缺失女优头像。
             </div>
 
             <InlineRow gap="3" wrap>
@@ -984,6 +1046,15 @@ export function ActorsManageView({
                 />
                 仅补齐缺失头像（不覆盖已有）
               </label>
+              <label className="media-check-label">
+                <input
+                  type="checkbox"
+                  checked={avatarScrapePushToEmby}
+                  disabled={Boolean(avatarScrapeStatus?.running)}
+                  onChange={(e) => setAvatarScrapePushToEmby(e.target.checked)}
+                />
+                刮削完成后自动推送至 Emby（已配置 Emby 时生效）
+              </label>
             </InlineRow>
 
             {avatarScrapeProviders.length === 0 ? (
@@ -1006,6 +1077,9 @@ export function ActorsManageView({
                   进度 {avatarScrapeStatus.done} / {avatarScrapeStatus.total}
                 </span>
                 <span>成功刮削 {avatarScrapeStatus.scraped}</span>
+                {(avatarScrapeStatus.emby_pushed ?? 0) > 0 ? (
+                  <span>已推送 Emby {avatarScrapeStatus.emby_pushed}</span>
+                ) : null}
                 <span>未匹配 {avatarScrapeStatus.not_found}</span>
                 <span>失败 {avatarScrapeStatus.failed}</span>
                 {avatarScrapeStatus.current ? (
@@ -1333,7 +1407,10 @@ export function ActorsManageView({
                 variant="danger"
                 onClick={() => {
                   const hit = actors.find((a) => a.id === editingId);
-                  if (hit) setDeleteConfirmActor(hit);
+                  if (!hit) return;
+                  setDeleteSingleRemoveFromMedia(true);
+                  setDeleteSingleAddToBlacklist(true);
+                  setDeleteConfirmActor(hit);
                 }}
               >
                 <Trash2 size={13} aria-hidden="true" />
@@ -1592,6 +1669,15 @@ export function ActorsManageView({
         title="删除演员索引？"
         tone="danger"
         description={`确定从演员目录删除「${deleteConfirmActor?.name ?? ''}」吗？不会删除任何媒体文件。`}
+        detail={
+          <ActorDeleteOptions
+            busy={deletingActor}
+            removeFromMedia={deleteSingleRemoveFromMedia}
+            addToBlacklist={deleteSingleAddToBlacklist}
+            onRemoveFromMediaChange={setDeleteSingleRemoveFromMedia}
+            onAddToBlacklistChange={setDeleteSingleAddToBlacklist}
+          />
+        }
         confirmLabel="确认删除"
         busy={deletingActor}
         onCancel={() => setDeleteConfirmActor(null)}
@@ -1611,15 +1697,13 @@ export function ActorsManageView({
           </div>
         }
         detail={
-          <label className="media-check-label">
-            <input
-              type="checkbox"
-              checked={batchDeleteRemoveFromMedia}
-              disabled={batchDeleting}
-              onChange={(e) => setBatchDeleteRemoveFromMedia(e.target.checked)}
-            />
-            同时从关联影片的演员列表与 movie.nfo 中移除（避免重新同步时复活）
-          </label>
+          <ActorDeleteOptions
+            busy={batchDeleting}
+            removeFromMedia={batchDeleteRemoveFromMedia}
+            addToBlacklist={batchDeleteAddToBlacklist}
+            onRemoveFromMediaChange={setBatchDeleteRemoveFromMedia}
+            onAddToBlacklistChange={setBatchDeleteAddToBlacklist}
+          />
         }
         confirmLabel="确认批量删除"
         busy={batchDeleting}

@@ -142,6 +142,7 @@ type ScraperConfig struct {
 	Providers        map[string]ProviderConfig `json:"providers"`
 	CustomPlugins    []CustomPluginConfig      `json:"custom_plugins"`
 	ActorAliasMap    map[string]string         `json:"actor_alias_map"`
+	ActorBlacklist   []string                  `json:"actor_blacklist"`
 	TagAliasMap      map[string]string         `json:"tag_alias_map"`
 	TagBlacklist     []string                  `json:"tag_blacklist"`
 }
@@ -161,6 +162,7 @@ type PublicScraperConfig struct {
 	Providers        map[string]PublicProviderConfig `json:"providers"`
 	CustomPlugins    []CustomPluginConfig            `json:"custom_plugins"`
 	ActorAliasMap    map[string]string               `json:"actor_alias_map"`
+	ActorBlacklist   []string                        `json:"actor_blacklist"`
 	TagAliasMap      map[string]string               `json:"tag_alias_map"`
 	TagBlacklist     []string                        `json:"tag_blacklist"`
 }
@@ -180,6 +182,7 @@ type ScraperConfigPatch struct {
 	Providers        *map[string]ProviderConfigPatch `json:"providers"`
 	CustomPlugins    *[]CustomPluginConfig           `json:"custom_plugins"`
 	ActorAliasMap    *map[string]string              `json:"actor_alias_map"`
+	ActorBlacklist   *[]string                       `json:"actor_blacklist"`
 	TagAliasMap      *map[string]string              `json:"tag_alias_map"`
 	TagBlacklist     *[]string                       `json:"tag_blacklist"`
 }
@@ -480,6 +483,7 @@ func DefaultScraperConfig() ScraperConfig {
 		Providers:        DefaultBuiltinProviders(),
 		CustomPlugins:    []CustomPluginConfig{},
 		ActorAliasMap:    map[string]string{},
+		ActorBlacklist:   []string{},
 		TagAliasMap:      map[string]string{},
 		TagBlacklist:     []string{},
 	}
@@ -611,6 +615,9 @@ func (s ScraperConfig) clone() ScraperConfig {
 	if s.ActorAliasMap != nil {
 		out.ActorAliasMap = maps.Clone(s.ActorAliasMap)
 	}
+	if s.ActorBlacklist != nil {
+		out.ActorBlacklist = slices.Clone(s.ActorBlacklist)
+	}
 	if s.TagAliasMap != nil {
 		out.TagAliasMap = maps.Clone(s.TagAliasMap)
 	}
@@ -671,6 +678,7 @@ func (s ScraperConfig) toPublic() PublicScraperConfig {
 		Providers:        pubProviders,
 		CustomPlugins:    pubPlugins,
 		ActorAliasMap:    nonNilStringMap(s.ActorAliasMap),
+		ActorBlacklist:   nonNilStringSlice(s.ActorBlacklist),
 		TagAliasMap:      nonNilStringMap(s.TagAliasMap),
 		TagBlacklist:     nonNilStringSlice(s.TagBlacklist),
 	}
@@ -803,6 +811,11 @@ func (s *ScraperConfig) normalize() {
 	}
 
 	s.ActorAliasMap = cleanStringMapNonNil(s.ActorAliasMap)
+	if s.ActorBlacklist == nil {
+		s.ActorBlacklist = []string{}
+	} else {
+		s.ActorBlacklist = cleanStringSlice(s.ActorBlacklist)
+	}
 	s.TagAliasMap = cleanStringMapNonNil(s.TagAliasMap)
 	if s.TagBlacklist == nil {
 		s.TagBlacklist = []string{}
@@ -894,6 +907,9 @@ func (s *ScraperConfig) applyPatch(p ScraperConfigPatch) {
 	}
 	if p.ActorAliasMap != nil {
 		s.ActorAliasMap = maps.Clone(*p.ActorAliasMap)
+	}
+	if p.ActorBlacklist != nil {
+		s.ActorBlacklist = cleanStringSlice(*p.ActorBlacklist)
 	}
 	if p.TagAliasMap != nil {
 		s.TagAliasMap = maps.Clone(*p.TagAliasMap)

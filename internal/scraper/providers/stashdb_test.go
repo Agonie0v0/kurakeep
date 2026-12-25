@@ -231,3 +231,39 @@ func TestStashDBRegistered(t *testing.T) {
 		t.Fatalf("registry: %v %v", p, ok)
 	}
 }
+
+func TestStashDBPerformerGenderFilter(t *testing.T) {
+	const genderScene = `{"id":"scene-gender","title":"Gender Filter Scene","date":"2024-05-01","code":"GF-001",
+"performers":[
+  {"performer":{"id":"p1","name":"Alice","gender":"FEMALE"}},
+  {"performer":{"id":"p2","name":"Bob","gender":"MALE"}},
+  {"performer":{"id":"p3","name":"Charlie","gender":"transgender_male"}},
+  {"performer":{"id":"p4","name":"Dana","gender":"INTERSEX"}},
+  {"performer":{"id":"p5","name":"Eva","gender":"TRANSGENDER_FEMALE"}},
+  {"performer":{"id":"p6","name":"Fay","gender":""}},
+  {"performer":{"id":"p7","name":"貞松大輔","gender":""}}
+]}`
+	var gotQuery string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req stashTestRequest
+		_ = json.Unmarshal(b, &req)
+		gotQuery = req.Query
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":{"findScene":` + genderScene + `}}`))
+	}))
+	defer srv.Close()
+
+	p := NewStashDB(Options{BaseURL: srv.URL, APIKey: "k"})
+	m, err := p.GetMovie(context.Background(), "scene-gender")
+	if err != nil {
+		t.Fatalf("GetMovie failed: %v", err)
+	}
+	if !strings.Contains(gotQuery, "gender") {
+		t.Fatalf("GraphQL query must request performer gender, got: %s", gotQuery)
+	}
+	want := "Alice,Eva,Fay"
+	if got := strings.Join(m.Actors, ","); got != want {
+		t.Fatalf("Actors = %v, want [%s]", m.Actors, want)
+	}
+}

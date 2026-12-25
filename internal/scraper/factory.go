@@ -212,6 +212,7 @@ func BuildEngineFromConfig(cfg config.AppConfig, extra ...Option) (*Engine, erro
 		Providers:        extractProviderSettings(cfg),
 		CustomPlugins:    mapCustomPluginsFromConfig(sc.CustomPlugins),
 		ActorAliasMap:    maps.Clone(sc.ActorAliasMap),
+		ActorBlacklist:   slices.Clone(sc.ActorBlacklist),
 		TagAliasMap:      maps.Clone(sc.TagAliasMap),
 		TagBlacklist:     slices.Clone(sc.TagBlacklist),
 	}
@@ -488,6 +489,7 @@ func hashScraperFactoryConfig(cfg config.AppConfig) string {
 		Providers        map[string]ProviderSettings `json:"providers,omitempty"`
 		CustomPlugins    []plugins.Config            `json:"custom_plugins,omitempty"`
 		ActorAliasMap    map[string]string           `json:"actor_alias_map,omitempty"`
+		ActorBlacklist   []string                    `json:"actor_blacklist,omitempty"`
 		TagAliasMap      map[string]string           `json:"tag_alias_map,omitempty"`
 		TagBlacklist     []string                    `json:"tag_blacklist,omitempty"`
 		TranslatorHash   string                      `json:"translator_hash"`
@@ -503,6 +505,7 @@ func hashScraperFactoryConfig(cfg config.AppConfig) string {
 		Providers:        extractProviderSettings(cfg),
 		CustomPlugins:    mapCustomPluginsFromConfig(sc.CustomPlugins),
 		ActorAliasMap:    normMap(sc.ActorAliasMap),
+		ActorBlacklist:   normSlice(sc.ActorBlacklist),
 		TagAliasMap:      normMap(sc.TagAliasMap),
 		TagBlacklist:     normSlice(sc.TagBlacklist),
 		TranslatorHash:   hashTranslatorFactoryConfig(cfg),

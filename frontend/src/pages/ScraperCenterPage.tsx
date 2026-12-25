@@ -104,6 +104,7 @@ function normalizeScraperConfig(rawCfg: PublicAppConfig): PublicAppConfig {
       actor_alias_map: rawCfg.scraper?.actor_alias_map ?? {},
       tag_alias_map: rawCfg.scraper?.tag_alias_map ?? {},
       tag_blacklist: rawCfg.scraper?.tag_blacklist ?? [],
+      actor_blacklist: rawCfg.scraper?.actor_blacklist ?? [],
     },
     translator: {
       ...DEFAULT_TRANSLATOR_CONFIG,

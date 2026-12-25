@@ -1382,12 +1382,31 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  deleteActor: (id: number) =>
-    request<{ ok: boolean }>(`/api/actors/${id}`, { method: 'DELETE' }),
-  batchDeleteActors: (ids: number[], removeFromMedia = true) =>
+  deleteActor: (
+    id: number,
+    opts?: { removeFromMedia?: boolean; addToBlacklist?: boolean },
+  ) => {
+    const sp = new URLSearchParams();
+    if (opts?.removeFromMedia) sp.set('remove_from_media', '1');
+    if (opts?.addToBlacklist) sp.set('add_to_blacklist', '1');
+    const qs = sp.toString();
+    return request<{ ok: boolean; blacklisted?: number }>(
+      qs ? `/api/actors/${id}?${qs}` : `/api/actors/${id}`,
+      { method: 'DELETE' },
+    );
+  },
+  batchDeleteActors: (
+    ids: number[],
+    removeFromMedia = true,
+    addToBlacklist = false,
+  ) =>
     request<ActorBatchDeleteResult>('/api/actors/batch-delete', {
       method: 'POST',
-      body: JSON.stringify({ ids, remove_from_media: removeFromMedia }),
+      body: JSON.stringify({
+        ids,
+        remove_from_media: removeFromMedia,
+        add_to_blacklist: addToBlacklist,
+      }),
     }),
   listActorConflicts: () => request<{ items: ActorConflict[] }>('/api/actors/conflicts'),
   previewActorMerge: (target_id: number, source_ids: number[]) =>
@@ -1412,7 +1431,7 @@ export const api = {
     }),
   scrapeActorAvatar: (
     id: number,
-    opts?: { providers?: ActorAvatarProvider[]; force?: boolean },
+    opts?: { providers?: ActorAvatarProvider[]; force?: boolean; push_to_emby?: boolean },
   ) =>
     request<ActorAvatarScrapeResult>(`/api/actors/${id}/scrape-avatar`, {
       method: 'POST',

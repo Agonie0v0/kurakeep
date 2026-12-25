@@ -158,10 +158,42 @@ func (s *Server) handlePatchActor(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
+func parseActorQueryBool(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleDeleteActor(w http.ResponseWriter, r *http.Request) {
 	id, err := parsePathInt64(r, "id")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	removeFromMedia := parseActorQueryBool(q.Get("remove_from_media"))
+	addToBlacklist := parseActorQueryBool(q.Get("add_to_blacklist"))
+	if removeFromMedia || addToBlacklist {
+		res, err := s.actors.BatchDeleteActorsWithOptions(r.Context(), []int64{id}, removeFromMedia, addToBlacklist)
+		if err != nil {
+			writeActorError(w, err)
+			return
+		}
+		if res.Deleted == 0 {
+			writeActorError(w, sql.ErrNoRows)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":              true,
+			"deleted":         res.Deleted,
+			"affected_movies": res.AffectedMovies,
+			"blacklisted":     res.Blacklisted,
+			"nfo_synced":      res.NFOSynced,
+			"nfo_warnings":    res.NFOWarnings,
+		})
 		return
 	}
 	if err := s.actors.DeleteActor(r.Context(), id); err != nil {
@@ -175,6 +207,7 @@ func (s *Server) handleBatchDeleteActors(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		IDs             []int64 `json:"ids"`
 		RemoveFromMedia *bool   `json:"remove_from_media"`
+		AddToBlacklist  bool    `json:"add_to_blacklist"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -195,7 +228,7 @@ func (s *Server) handleBatchDeleteActors(w http.ResponseWriter, r *http.Request)
 	if req.RemoveFromMedia != nil {
 		removeFromMedia = *req.RemoveFromMedia
 	}
-	res, err := s.actors.BatchDeleteActors(r.Context(), req.IDs, removeFromMedia)
+	res, err := s.actors.BatchDeleteActorsWithOptions(r.Context(), req.IDs, removeFromMedia, req.AddToBlacklist)
 	if err != nil {
 		writeActorError(w, err)
 		return
@@ -376,8 +409,9 @@ func (s *Server) handleScrapeSingleActorAvatar(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var req struct {
-		Providers []string `json:"providers,omitempty"`
-		Force     *bool    `json:"force,omitempty"`
+		Providers  []string `json:"providers,omitempty"`
+		Force      *bool    `json:"force,omitempty"`
+		PushToEmby bool     `json:"push_to_emby,omitempty"`
 	}
 	if err := readOptionalJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -387,7 +421,7 @@ func (s *Server) handleScrapeSingleActorAvatar(w http.ResponseWriter, r *http.Re
 	if req.Force != nil {
 		force = *req.Force
 	}
-	res, err := s.actors.ScrapeActorAvatar(r.Context(), id, req.Providers, force)
+	res, err := s.actors.ScrapeActorAvatarWithOptions(r.Context(), id, req.Providers, force, req.PushToEmby)
 	if err != nil {
 		writeActorError(w, err)
 		return

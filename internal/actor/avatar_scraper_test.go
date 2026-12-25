@@ -22,6 +22,7 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -907,5 +908,270 @@ func TestBatchDeleteActorsCleansMediaAndNFOWithoutResurrection(t *testing.T) {
 		if _, err := database.GetActorByName(ctx, maleName); !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("SyncFromLibrary resurrected male actor %q: err=%v", maleName, err)
 		}
+	}
+}
+
+func TestAvatarScrapeAutoPushToEmbyBatchSingleAndEnsure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/Filetree.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Content":{"S1":{
+				"PushBatchA.jpg":"AI-Fix-PushBatchA.jpg?t=10",
+				"PushBatchB.jpg":"AI-Fix-PushBatchB.jpg?t=10",
+				"PushSingle.jpg":"AI-Fix-PushSingle.jpg?t=10",
+				"PushEnsure.jpg":"AI-Fix-PushEnsure.jpg?t=10"
+			}}}`))
+		case "/Content/S1/AI-Fix-PushBatchA.jpg",
+			"/Content/S1/AI-Fix-PushBatchB.jpg",
+			"/Content/S1/AI-Fix-PushSingle.jpg",
+			"/Content/S1/AI-Fix-PushEnsure.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(testJPEGBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	fake := newFakeEmbyClient()
+	svc, _, _ := openTestService(t, fake)
+	svc.SetAvatarScraperEndpoints(AvatarScraperEndpoints{
+		GfriendsTreeURL:    srv.URL + "/Filetree.json",
+		GfriendsContentURL: srv.URL + "/Content",
+		AllowLoopback:      true,
+	})
+	ctx := context.Background()
+
+	// Seed actors: PushBatchA lacks Primary image in Emby; PushBatchB already has Primary image in Emby.
+	aBatchA, _ := svc.UpsertActor(ctx, ActorInput{Name: "PushBatchA"})
+	aBatchB, _ := svc.UpsertActor(ctx, ActorInput{Name: "PushBatchB"})
+	aSingle, _ := svc.UpsertActor(ctx, ActorInput{Name: "PushSingle"})
+
+	fake.personsByName["PushBatchA"] = &emby.Person{ID: "ep-ba", Name: "PushBatchA", HasPrimaryImage: false}
+	fake.personsByName["PushBatchB"] = &emby.Person{ID: "ep-bb", Name: "PushBatchB", HasPrimaryImage: true}
+	fake.personsByName["PushSingle"] = &emby.Person{ID: "ep-sg", Name: "PushSingle", HasPrimaryImage: false}
+	fake.personsByName["PushEnsure"] = &emby.Person{ID: "ep-en", Name: "PushEnsure", HasPrimaryImage: false}
+
+	// 1. Batch scrape with OnlyMissing=true & PushToEmby=true -> pushes PushBatchA only (PushBatchB already has image in Emby).
+	onlyMissing := true
+	if _, err := svc.StartAvatarScrape(ctx, ActorAvatarScrapeOptions{
+		OnlyMissing: &onlyMissing,
+		Providers:   []string{AvatarProviderGfriends},
+		ActorIDs:    []int64{aBatchA.ID, aBatchB.ID},
+		PushToEmby:  true,
+	}); err != nil {
+		t.Fatalf("StartAvatarScrape PushToEmby: %v", err)
+	}
+	if err := svc.WaitAvatarScrape(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st := svc.GetAvatarScrapeStatus()
+	if st.Scraped != 2 || st.EmbyPushed != 1 {
+		t.Fatalf("expected Scraped=2 EmbyPushed=1, got %+v", st)
+	}
+	if !slices.Equal(fake.uploadedImages["ep-ba"], testJPEGBytes) {
+		t.Fatalf("expected ep-ba uploaded to Emby")
+	}
+	if _, ok := fake.uploadedImages["ep-bb"]; ok {
+		t.Fatalf("OnlyMissing=true should not overwrite existing Emby image for ep-bb")
+	}
+
+	// 2. Batch scrape with OnlyMissing=false & PushToEmby=true -> force overwrites PushBatchB in Emby!
+	onlyMissingFalse := false
+	if _, err := svc.StartAvatarScrape(ctx, ActorAvatarScrapeOptions{
+		OnlyMissing: &onlyMissingFalse,
+		Providers:   []string{AvatarProviderGfriends},
+		ActorIDs:    []int64{aBatchB.ID},
+		PushToEmby:  true,
+	}); err != nil {
+		t.Fatalf("StartAvatarScrape force PushToEmby: %v", err)
+	}
+	if err := svc.WaitAvatarScrape(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st2 := svc.GetAvatarScrapeStatus()
+	if st2.Scraped != 1 || st2.EmbyPushed != 1 || !slices.Equal(fake.uploadedImages["ep-bb"], testJPEGBytes) {
+		t.Fatalf("expected force overwrite push for ep-bb, status=%+v", st2)
+	}
+
+	// 3. Single scrape with PushToEmby=true uploads and updates actor EmbySyncStatus.
+	resSingle, err := svc.ScrapeActorAvatarWithOptions(ctx, aSingle.ID, []string{AvatarProviderGfriends}, true, true)
+	if err != nil {
+		t.Fatalf("ScrapeActorAvatarWithOptions: %v", err)
+	}
+	if !resSingle.Matched || !resSingle.EmbyPushed || resSingle.Actor == nil || resSingle.Actor.EmbySyncStatus != "synced" || resSingle.Actor.EmbyPersonID != "ep-sg" {
+		t.Fatalf("unexpected single scrape push result: %+v", resSingle)
+	}
+	if !slices.Equal(fake.uploadedImages["ep-sg"], testJPEGBytes) {
+		t.Fatalf("expected ep-sg uploaded to Emby")
+	}
+
+	// 4. EnsureActorsAvatars best-effort pushes newly downloaded portrait to Emby.
+	thumbs := svc.EnsureActorsAvatars(ctx, []string{"PushEnsure"}, nil)
+	if len(thumbs) != 1 || !slices.Equal(fake.uploadedImages["ep-en"], testJPEGBytes) {
+		t.Fatalf("expected EnsureActorsAvatars to push newly cached avatar to Emby, thumbs=%+v uploaded=%d", thumbs, len(fake.uploadedImages["ep-en"]))
+	}
+}
+
+func TestBatchDeleteActorsBlacklistAndPermanentSkip(t *testing.T) {
+	var upstreamHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		if r.URL.Path == "/Filetree.json" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Content":{"S1":{"黑名单路人.jpg":"AI-Fix-黑名单路人.jpg?t=1","正常女优.jpg":"AI-Fix-正常女优.jpg?t=1"}}}`))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/Content/S1/") {
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(testJPEGBytes)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	svc, database, _ := openTestService(t, newFakeEmbyClient())
+	svc.SetAvatarScraperEndpoints(AvatarScraperEndpoints{
+		GfriendsTreeURL:    srv.URL + "/Filetree.json",
+		GfriendsContentURL: srv.URL + "/Content",
+		AllowLoopback:      true,
+	})
+	ctx := context.Background()
+
+	blacklistedActor, err := svc.UpsertActor(ctx, ActorInput{Name: "黑名单路人"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalActor, err := svc.UpsertActor(ctx, ActorInput{Name: "正常女优"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	item := &db.MediaItem{
+		ItemKey: "test:blacklist-001",
+		Number:  "SSIS-888",
+		Title:   "黑名单测试",
+		Actors:  []string{"正常女优", "黑名单路人"},
+	}
+	if err := database.UpsertMediaItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetMediaActors(ctx, item.ID, []db.MediaActorLink{
+		{ActorID: normalActor.ID, Name: "正常女优", SortOrder: 0},
+		{ActorID: blacklistedActor.ID, Name: "黑名单路人", SortOrder: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.BatchDeleteActorsWithOptions(ctx, []int64{blacklistedActor.ID}, true, true)
+	if err != nil {
+		t.Fatalf("BatchDeleteActorsWithOptions: %v", err)
+	}
+	if res.Deleted != 1 || res.Blacklisted != 1 || res.AffectedMovies != 1 {
+		t.Fatalf("unexpected BatchDeleteResult: %+v", res)
+	}
+
+	cfg, err := database.LoadConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(cfg.Scraper.ActorBlacklist, "黑名单路人") {
+		t.Fatalf("expected 黑名单路人 persisted in cfg.Scraper.ActorBlacklist, got %v", cfg.Scraper.ActorBlacklist)
+	}
+
+	// Even if another movie still lists "黑名单路人", SyncFromLibrary MUST skip it permanently.
+	stale := &db.MediaItem{
+		ItemKey: "test:blacklist-002",
+		Number:  "SSIS-889",
+		Title:   "历史残余",
+		Actors:  []string{"正常女优", "黑名单路人"},
+	}
+	if err := database.UpsertMediaItem(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SyncFromLibrary(ctx); err != nil {
+		t.Fatalf("SyncFromLibrary: %v", err)
+	}
+	if _, err := database.GetActorByName(ctx, "黑名单路人"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("SyncFromLibrary resurrected blacklisted actor: err=%v", err)
+	}
+
+	// EnsureActorsAvatars & EnsureActorsAvatarsAsync MUST skip blacklisted actor without creating DB row or hitting upstream.
+	if thumbs := svc.EnsureActorsAvatars(ctx, []string{"黑名单路人"}, map[string]string{"黑名单路人": srv.URL + "/hint.jpg"}); len(thumbs) != 0 {
+		t.Fatalf("expected empty thumbs for blacklisted actor, got %+v", thumbs)
+	}
+	if thumbsAsync := svc.EnsureActorsAvatarsAsync(context.Background(), ctx, []string{"黑名单路人"}, nil); len(thumbsAsync) != 0 {
+		t.Fatalf("expected empty async thumbs for blacklisted actor, got %+v", thumbsAsync)
+	}
+	svc.WaitBackgroundAvatars()
+	if _, err := database.GetActorByName(ctx, "黑名单路人"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("EnsureActorsAvatars created DB row for blacklisted actor: err=%v", err)
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("expected 0 upstream requests for blacklisted actor, got %d", upstreamHits.Load())
+	}
+
+	// Even if a blacklisted actor manually exists in DB, StartAvatarScrape MUST skip it.
+	readded, err := svc.UpsertActor(ctx, ActorInput{Name: "黑名单路人"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := svc.StartAvatarScrape(ctx, ActorAvatarScrapeOptions{
+		ActorIDs:  []int64{readded.ID, normalActor.ID},
+		Providers: []string{AvatarProviderGfriends},
+	})
+	if err != nil {
+		t.Fatalf("StartAvatarScrape: %v", err)
+	}
+	if st.Total != 1 {
+		t.Fatalf("expected StartAvatarScrape Total=1 (skipping blacklisted actor), got %+v", st)
+	}
+	if err := svc.WaitAvatarScrape(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIsKnownActressInCacheNoNetwork(t *testing.T) {
+	svc, _, dir := openTestService(t, newFakeEmbyClient())
+
+	var networkCalls atomic.Int32
+	svc.SetAvatarHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			networkCalls.Add(1)
+			return nil, errors.New("network access forbidden in IsKnownActressInCache")
+		}),
+	})
+
+	// Before any local gfriends_filetree.json exists -> returns false with 0 network calls.
+	if svc.IsKnownActressInCache("三上悠亜") {
+		t.Fatal("expected false when local gfriends cache does not exist")
+	}
+
+	// Seed local disk cache directly without any network fetch.
+	diskPath := filepath.Join(dir, "actors", "gfriends_filetree.json")
+	if err := os.MkdirAll(filepath.Dir(diskPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"Content":{"S1":{"三上悠亜.jpg":"AI-Fix-三上悠亜.jpg?t=100","河北 彩花.jpg":"AI-Fix-河北彩花.jpg?t=200","貞松大輔.jpg":"貞松大輔.jpg?t=1"}}}`
+	if err := os.WriteFile(diskPath, []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if !svc.IsKnownActressInCache("三上悠亜") {
+		t.Fatal("expected true for 三上悠亜 from local gfriends cache")
+	}
+	if !svc.IsKnownActressInCache("河北彩花") {
+		t.Fatal("expected true for compact-key match 河北彩花 from local gfriends cache")
+	}
+	if svc.IsKnownActressInCache("貞松大輔") {
+		t.Fatal("expected false for known JAV male actor 貞松大輔 even if present in cache file")
+	}
+	if svc.IsKnownActressInCache("未知路人XYZ") {
+		t.Fatal("expected false for unknown actress")
+	}
+	if networkCalls.Load() != 0 {
+		t.Fatalf("IsKnownActressInCache MUST NOT make any network requests, got %d", networkCalls.Load())
 	}
 }

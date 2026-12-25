@@ -207,6 +207,7 @@ type Engine struct {
 	artworkDownloader *artwork.Downloader
 	subtitleRegistry  *subtitle.Registry
 	actorAvatarHook   func(ctx context.Context, names []string, hints map[string]string) map[string]string
+	actressChecker    func(string) bool
 	nowFn             func() time.Time
 	delayOverride     bool
 	delayMin          time.Duration
@@ -342,6 +343,26 @@ func (e *Engine) getActorAvatarHook() func(ctx context.Context, names []string, 
 	}
 	e.stateMu.RLock()
 	fn := e.actorAvatarHook
+	e.stateMu.RUnlock()
+	return fn
+}
+
+// SetActressChecker registers an optional local actress whitelist checker passed into scraped merges.
+func (e *Engine) SetActressChecker(fn func(string) bool) {
+	if e == nil {
+		return
+	}
+	e.stateMu.Lock()
+	e.actressChecker = fn
+	e.stateMu.Unlock()
+}
+
+func (e *Engine) getActressChecker() func(string) bool {
+	if e == nil {
+		return nil
+	}
+	e.stateMu.RLock()
+	fn := e.actressChecker
 	e.stateMu.RUnlock()
 	return fn
 }

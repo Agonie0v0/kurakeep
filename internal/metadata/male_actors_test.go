@@ -27,6 +27,13 @@ func TestIsKnownJAVMaleActor(t *testing.T) {
 		"くりぼ",
 		"堀尾",
 		"園田",
+		"杉浦ボッ樹", "杉浦ボッキ",
+		"ナルシス小林",
+		"優生", "优生",
+		"辻隼人",
+		"松山伸也",
+		"えりぐち",
+		"吉野篤史", "吉野笃史",
 		// 业界超高频男优
 		"しみけん", "清水健",
 		"森林原人",
@@ -115,6 +122,14 @@ func TestIsKnownJAVMaleActor(t *testing.T) {
 		"河北彩花",
 		"園田みおん",
 		"宇佐木あいか",
+		"松島かえで",
+		"楓カレン",
+		"篠田ゆう",
+		"長谷川夕奈",
+		"流川莉央",
+		"乙アリス",
+		"尾崎えりか",
+		"櫻井まみ",
 		// 明确不收录的短姓/中性词
 		"大村",
 		"菊池",
@@ -143,5 +158,60 @@ func TestFilterKnownJAVMaleActors(t *testing.T) {
 	}
 	if gotAllMale := FilterKnownJAVMaleActors([]string{"貞松大輔", "しみけん"}); len(gotAllMale) != 0 {
 		t.Fatalf("expected empty when all male, got %v", gotAllMale)
+	}
+}
+
+func TestActorBlacklistSetAndMatch(t *testing.T) {
+	if set := BuildActorBlacklistSet(nil); set != nil {
+		t.Fatalf("BuildActorBlacklistSet(nil) = %v, want nil", set)
+	}
+	if set := BuildActorBlacklistSet([]string{"", "   ", "・・・"}); set != nil {
+		t.Fatalf("BuildActorBlacklistSet(blank) = %v, want nil", set)
+	}
+	if IsActorBlacklisted("John Doe", nil) {
+		t.Fatal("IsActorBlacklisted with nil set must return false")
+	}
+
+	if got := NormalizeActorMatchKey(" Ｊｏｈｎ・Ｄｏｅ　"); got != "johndoe" {
+		t.Fatalf("NormalizeActorMatchKey = %q, want johndoe", got)
+	}
+
+	set := BuildActorBlacklistSet([]string{
+		" Ｊｏｈｎ　Ｄｏｅ ",
+		"テスト・男優",
+		"Ｑべぇ",
+		"  ",
+	})
+	if len(set) != 3 {
+		t.Fatalf("expected 3 entries in blacklist set, got %d: %v", len(set), set)
+	}
+
+	shouldMatch := []string{
+		"John Doe",
+		"john doe",
+		"JOHN-DOE",
+		"ＪＯＨＮ　ＤＯＥ",
+		"テスト男優",
+		"テスト　男優",
+		"qべぇ",
+		"Qべぇ",
+	}
+	for _, name := range shouldMatch {
+		if !IsActorBlacklisted(name, set) {
+			t.Errorf("IsActorBlacklisted(%q) = false, want true", name)
+		}
+	}
+
+	shouldNotMatch := []string{
+		"",
+		"   ",
+		"Jane Doe",
+		"三上悠亜",
+		"松島かえで",
+	}
+	for _, name := range shouldNotMatch {
+		if IsActorBlacklisted(name, set) {
+			t.Errorf("IsActorBlacklisted(%q) = true, want false", name)
+		}
 	}
 }

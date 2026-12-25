@@ -30,6 +30,11 @@ type Config struct {
 	FieldPriorities map[string][]string
 	// ActorAliasMap maps an alias to the canonical actor name.
 	ActorAliasMap map[string]string
+	// ActorBlacklist removes matching actor names (normalized case/width/space/punctuation match).
+	ActorBlacklist []string
+	// ActressChecker is an optional local actress whitelist checker (no network I/O) used to
+	// cross-filter genderless sources (AVBASE / MGS / LOCAL_NFO).
+	ActressChecker func(name string) bool
 	// TagAliasMap maps a tag alias to its canonical tag.
 	TagAliasMap map[string]string
 	// TagBlacklist removes tags / genres (case-insensitive exact match).

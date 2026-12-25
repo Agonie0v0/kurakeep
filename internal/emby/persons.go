@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -235,7 +237,16 @@ func (c *Client) GetPerson(ctx context.Context, personID string) (Person, error)
 	return mapPerson(dto), nil
 }
 
-// FindPersonByName looks up GET /Persons/{name}; returns (nil, nil) when Emby reports 404.
+func normalizePersonExactName(raw string) string {
+	s := norm.NFKC.String(strings.TrimSpace(raw))
+	if s == "" {
+		return ""
+	}
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// FindPersonByName looks up GET /Persons/{name}, falling back to ListPersons(SearchTerm)
+// with exact normalized/case-insensitive name matching on 404; returns (nil, nil) if still not found.
 func (c *Client) FindPersonByName(ctx context.Context, name string) (*Person, error) {
 	clean := strings.TrimSpace(name)
 	if clean == "" {
@@ -248,10 +259,31 @@ func (c *Client) FindPersonByName(ctx context.Context, name string) (*Person, er
 	params.Set("Fields", personFieldsParam)
 	body, err := c.doGetJSON(ctx, c.opts.BaseURL+"/Persons/"+url.PathEscape(clean)+"?"+params.Encode())
 	if err != nil {
-		if isNotFoundStatusErr(err) {
-			return nil, nil
+		if !isNotFoundStatusErr(err) {
+			return nil, err
 		}
-		return nil, err
+		listRes, listErr := c.ListPersons(ctx, PersonQuery{
+			SearchTerm: clean,
+			Limit:      20,
+		})
+		if listErr != nil {
+			if isNotFoundStatusErr(listErr) {
+				return nil, nil
+			}
+			return nil, listErr
+		}
+		want := normalizePersonExactName(clean)
+		for i := range listRes.Items {
+			item := listRes.Items[i]
+			if item.ID == "" {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(item.Name), clean) || normalizePersonExactName(item.Name) == want {
+				matched := item
+				return &matched, nil
+			}
+		}
+		return nil, nil
 	}
 	var dto embyPersonDTO
 	if err := json.Unmarshal(body, &dto); err != nil {

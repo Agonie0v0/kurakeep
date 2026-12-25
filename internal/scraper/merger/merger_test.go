@@ -479,3 +479,143 @@ func TestMergeFiltersKnownMaleActorsBeforeAndAfterAlias(t *testing.T) {
 		t.Fatalf("expected fallback to JAVBUS female actor 北野未奈, got %v", resFallback.Movie.Actors)
 	}
 }
+
+func TestMergeActorBlacklistBeforeAndAfterAlias(t *testing.T) {
+	srcs := []Source{
+		src("AVBASE", metadata.Movie{
+			ID:          "ssis-600",
+			Number:      "SSIS-600",
+			Title:       "SSIS-600 Blacklist Test",
+			ReleaseDate: "2024-04-01",
+			Actors:      []string{"三上悠亜", "Ｂａｄ　Ａｃｔｏｒ", "RawBlocked", "AliasToBlocked"},
+			ActorAvatars: map[string]string{
+				"三上悠亜":           "https://avbase.example/yua.jpg",
+				"Ｂａｄ　Ａｃｔｏｒ":      "https://avbase.example/bad.jpg",
+				"RawBlocked":     "https://avbase.example/raw.jpg",
+				"AliasToBlocked": "https://avbase.example/alias.jpg",
+			},
+		}),
+	}
+	cfg := Config{
+		ProviderPriority: []string{"AVBASE"},
+		ActorAliasMap: map[string]string{
+			"RawBlocked":     "KeptIfNotBlockedBeforeAlias",
+			"AliasToBlocked": "Target Blacklisted",
+		},
+		ActorBlacklist: []string{
+			"bad actor",
+			"rawblocked",
+			"target-blacklisted",
+		},
+	}
+	res := Merge(context.Background(), cfg, Input{
+		Identity: metadata.NewIdentity("SSIS-600"),
+		Sources:  srcs,
+	})
+	if res.Conflict {
+		t.Fatalf("unexpected conflict: %s", res.ConflictReason)
+	}
+	if !slices.Equal(res.Movie.Actors, []string{"三上悠亜"}) {
+		t.Fatalf("expected only 三上悠亜 after blacklist, got %v", res.Movie.Actors)
+	}
+	if len(res.Movie.ActorAvatars) != 1 || res.Movie.ActorAvatars["三上悠亜"] != "https://avbase.example/yua.jpg" {
+		t.Fatalf("expected only 三上悠亜 in ActorAvatars, got %+v", res.Movie.ActorAvatars)
+	}
+}
+
+func TestMergeActressCheckerCrossFilter(t *testing.T) {
+	knownActresses := map[string]bool{
+		"三上悠亜":  true,
+		"白峰ミウ":  true,
+		"流川莉央":  true,
+	}
+	checker := func(name string) bool {
+		return knownActresses[name]
+	}
+
+	t.Run("genderless source drops unknown male co-star when at least one actress matches", func(t *testing.T) {
+		for _, prov := range []string{"AVBASE", "MGS", "LOCAL_NFO", "avbase"} {
+			res := Merge(context.Background(), Config{
+				ProviderPriority: []string{prov},
+				ActressChecker:   checker,
+			}, Input{
+				Identity: metadata.NewIdentity("SSIS-701"),
+				Sources: []Source{
+					src(prov, metadata.Movie{
+						ID:          "ssis-701",
+						Number:      "SSIS-701",
+						Title:       "SSIS-701 Test",
+						ReleaseDate: "2024-05-01",
+						Actors:      []string{"三上悠亜", "新人冷門男優A", "白峰ミウ", "新人冷門男優B"},
+					}),
+				},
+			})
+			if !slices.Equal(res.Movie.Actors, []string{"三上悠亜", "白峰ミウ"}) {
+				t.Fatalf("provider %s: Actors = %v, want [三上悠亜 白峰ミウ]", prov, res.Movie.Actors)
+			}
+		}
+	})
+
+	t.Run("genderless source keeps all actors when zero match checker", func(t *testing.T) {
+		res := Merge(context.Background(), Config{
+			ProviderPriority: []string{"AVBASE"},
+			ActressChecker:   checker,
+		}, Input{
+			Identity: metadata.NewIdentity("SSIS-702"),
+			Sources: []Source{
+				src("AVBASE", metadata.Movie{
+					ID:          "ssis-702",
+					Number:      "SSIS-702",
+					Title:       "SSIS-702 Rookie",
+					ReleaseDate: "2024-05-02",
+					Actors:      []string{"未知新人女优A", "未知新人女优B"},
+				}),
+			},
+		})
+		if !slices.Equal(res.Movie.Actors, []string{"未知新人女优A", "未知新人女优B"}) {
+			t.Fatalf("expected conservative keep when 0 matched, got %v", res.Movie.Actors)
+		}
+	})
+
+	t.Run("genderless source keeps single actor without filtering", func(t *testing.T) {
+		res := Merge(context.Background(), Config{
+			ProviderPriority: []string{"MGS"},
+			ActressChecker:   checker,
+		}, Input{
+			Identity: metadata.NewIdentity("SSIS-703"),
+			Sources: []Source{
+				src("MGS", metadata.Movie{
+					ID:          "ssis-703",
+					Number:      "SSIS-703",
+					Title:       "SSIS-703 Single",
+					ReleaseDate: "2024-05-03",
+					Actors:      []string{"未知新人女优C"},
+				}),
+			},
+		})
+		if !slices.Equal(res.Movie.Actors, []string{"未知新人女优C"}) {
+			t.Fatalf("expected single actor preserved, got %v", res.Movie.Actors)
+		}
+	})
+
+	t.Run("gendered or actress-only source like JAVBUS is not filtered by ActressChecker", func(t *testing.T) {
+		res := Merge(context.Background(), Config{
+			ProviderPriority: []string{"JAVBUS"},
+			ActressChecker:   checker,
+		}, Input{
+			Identity: metadata.NewIdentity("SSIS-704"),
+			Sources: []Source{
+				src("JAVBUS", metadata.Movie{
+					ID:          "SSIS-704",
+					Number:      "SSIS-704",
+					Title:       "SSIS-704 Javbus",
+					ReleaseDate: "2024-05-04",
+					Actors:      []string{"三上悠亜", "剛出道新人女優D"},
+				}),
+			},
+		})
+		if !slices.Equal(res.Movie.Actors, []string{"三上悠亜", "剛出道新人女優D"}) {
+			t.Fatalf("JAVBUS must not be filtered by ActressChecker, got %v", res.Movie.Actors)
+		}
+	})
+}

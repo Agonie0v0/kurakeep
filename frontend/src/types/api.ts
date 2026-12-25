@@ -1091,7 +1091,10 @@ export interface PublicScraperConfig {
   actor_alias_map: Record<string, string>;
   tag_alias_map: Record<string, string>;
   tag_blacklist: string[];
+  actor_blacklist?: string[];
 }
+
+export type ScraperConfig = PublicScraperConfig;
 
 export interface ScraperConfigPatch {
   enabled?: boolean;
@@ -1109,6 +1112,7 @@ export interface ScraperConfigPatch {
   actor_alias_map?: Record<string, string>;
   tag_alias_map?: Record<string, string>;
   tag_blacklist?: string[];
+  actor_blacklist?: string[];
 }
 
 export interface PublicTranslatorConfig {
@@ -2765,6 +2769,7 @@ export interface ActorView {
 
 export interface ActorBatchDeleteResult {
   deleted: number;
+  blacklisted?: number;
   affected_movies: number;
   nfo_synced?: number;
   nfo_warnings?: string[];
@@ -2842,6 +2847,7 @@ export type ActorAvatarProvider = 'gfriends' | 'avbase' | 'javbus';
 
 export interface ActorAvatarScrapeOptions {
   only_missing?: boolean;
+  push_to_emby?: boolean;
   limit?: number;
   providers?: ActorAvatarProvider[];
   actor_ids?: number[];
@@ -2852,6 +2858,7 @@ export interface ActorAvatarScrapeStatus {
   total: number;
   done: number;
   scraped: number;
+  emby_pushed?: number;
   not_found: number;
   failed: number;
   errors: string[];
@@ -2864,6 +2871,7 @@ export interface ActorAvatarScrapeStatus {
 export interface ActorAvatarScrapeResult {
   ok: boolean;
   matched: boolean;
+  emby_pushed?: boolean;
   provider?: string;
   avatar_url?: string;
   message?: string;

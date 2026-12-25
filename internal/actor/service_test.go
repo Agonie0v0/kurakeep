@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,30 +24,32 @@ import (
 type fakeEmbyClient struct {
 	configured bool
 
-	mu             sync.Mutex
-	personsByName  map[string]*emby.Person
-	personsByID    map[string]emby.Person
-	itemPeople     map[string][]emby.PersonRef
-	findErrByName  map[string]error
-	imagesByID     map[string][]byte
-	fetchImgErr    map[string]error
-	updatedMeta    map[string]emby.PersonMetadataUpdate
-	uploadedImages map[string][]byte
+	mu              sync.Mutex
+	personsByName   map[string]*emby.Person
+	personsByID     map[string]emby.Person
+	itemPeople      map[string][]emby.PersonRef
+	findErrByName   map[string]error
+	imagesByID      map[string][]byte
+	fetchImgErr     map[string]error
+	fetchImageCalls map[string]int
+	updatedMeta     map[string]emby.PersonMetadataUpdate
+	uploadedImages  map[string][]byte
 
 	onFind func(name string)
 }
 
 func newFakeEmbyClient() *fakeEmbyClient {
 	return &fakeEmbyClient{
-		configured:     true,
-		personsByName:  make(map[string]*emby.Person),
-		personsByID:    make(map[string]emby.Person),
-		itemPeople:     make(map[string][]emby.PersonRef),
-		findErrByName:  make(map[string]error),
-		imagesByID:     make(map[string][]byte),
-		fetchImgErr:    make(map[string]error),
-		updatedMeta:    make(map[string]emby.PersonMetadataUpdate),
-		uploadedImages: make(map[string][]byte),
+		configured:      true,
+		personsByName:   make(map[string]*emby.Person),
+		personsByID:     make(map[string]emby.Person),
+		itemPeople:      make(map[string][]emby.PersonRef),
+		findErrByName:   make(map[string]error),
+		imagesByID:      make(map[string][]byte),
+		fetchImgErr:     make(map[string]error),
+		fetchImageCalls: make(map[string]int),
+		updatedMeta:     make(map[string]emby.PersonMetadataUpdate),
+		uploadedImages:  make(map[string][]byte),
 	}
 }
 
@@ -104,6 +108,7 @@ func (f *fakeEmbyClient) FetchImageWithWidth(ctx context.Context, itemID, _ stri
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.fetchImageCalls[itemID]++
 	if err, ok := f.fetchImgErr[itemID]; ok {
 		return nil, "", err
 	}
@@ -757,5 +762,138 @@ func TestSetStorageFactory(t *testing.T) {
 	}
 	if view.NFOSynced != 1 {
 		t.Fatalf("expected NFOSynced=1, got %+v", view)
+	}
+}
+
+func TestEmbySyncSkipsFetchWithoutPrimaryImageDownloadsRemoteAndForceOverwrites(t *testing.T) {
+	remoteJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0xFF, 0xD9}
+	overrideJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x02, 0xFF, 0xD9}
+
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/remote-avatar.jpg", "/repair-avatar.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(remoteJPEG)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(imgSrv.Close)
+
+	fake := newFakeEmbyClient()
+	svc, database, dir := openTestService(t, fake)
+	svc.SetAvatarScraperEndpoints(AvatarScraperEndpoints{AllowLoopback: true})
+	ctx := context.Background()
+
+	// 1. Actor without Primary image in Emby and no local avatar -> MUST NOT call FetchImageWithWidth (prevents Emby HTTP 500).
+	noImgActor, err := svc.UpsertActor(ctx, ActorInput{Name: "NoPrimaryActor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.personsByName["NoPrimaryActor"] = &emby.Person{
+		ID:              "ep-noimg",
+		Name:            "NoPrimaryActor",
+		HasPrimaryImage: false,
+	}
+	fake.fetchImgErr["ep-noimg"] = errors.New("Emby 请求失败 (HTTP 500)")
+
+	// 2. Actor with remote AvatarURL but no local avatar_cache, Emby has no Primary image -> downloads remote avatar and pushes to Emby.
+	remoteActor, err := svc.UpsertActor(ctx, ActorInput{
+		Name:      "RemoteURLActor",
+		AvatarURL: imgSrv.URL + "/remote-avatar.jpg",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.personsByName["RemoteURLActor"] = &emby.Person{
+		ID:              "ep-remote",
+		Name:            "RemoteURLActor",
+		HasPrimaryImage: false,
+	}
+	fake.fetchImgErr["ep-remote"] = errors.New("Emby 请求失败 (HTTP 500)")
+
+	// 3. Actor whose Emby Primary image is corrupted (HasPrimaryImage=true but FetchImageWithWidth returns HTTP 500),
+	// while local has remote AvatarURL -> downloads remote avatar and overwrites/repairs Emby image without failing!
+	repairActor, err := svc.UpsertActor(ctx, ActorInput{
+		Name:      "CorruptedEmbyActor",
+		AvatarURL: imgSrv.URL + "/repair-avatar.jpg",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.personsByName["CorruptedEmbyActor"] = &emby.Person{
+		ID:              "ep-repair",
+		Name:            "CorruptedEmbyActor",
+		HasPrimaryImage: true,
+	}
+	fake.fetchImgErr["ep-repair"] = errors.New("Emby 请求失败 (HTTP 500)")
+
+	// 4. Actor with local cached avatar while Emby already has Primary image -> only overwritten when OnlyMissing=false.
+	overwriteActor, err := svc.UpsertActor(ctx, ActorInput{Name: "OverwriteActor"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.writeActorAvatar(overwriteActor.ID, overrideJPEG); err != nil {
+		t.Fatal(err)
+	}
+	owDB, _ := database.GetActor(ctx, overwriteActor.ID)
+	owDB.AvatarCache = svc.actorAvatarRelPath(overwriteActor.ID)
+	if err := database.UpsertActor(ctx, owDB); err != nil {
+		t.Fatal(err)
+	}
+	fake.personsByName["OverwriteActor"] = &emby.Person{
+		ID:              "ep-overwrite",
+		Name:            "OverwriteActor",
+		HasPrimaryImage: true,
+	}
+
+	// Run 1: OnlyMissing=true, PushToEmby=true
+	if _, err := svc.StartEmbyBackfill(ctx, EmbyBackfillOptions{
+		OnlyMissing: true,
+		PushToEmby:  true,
+	}); err != nil {
+		t.Fatalf("StartEmbyBackfill OnlyMissing=true: %v", err)
+	}
+	if err := svc.WaitEmbyBackfill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	st1 := svc.GetEmbySyncStatus()
+	if st1.Synced != 4 || st1.Failed != 0 {
+		t.Fatalf("expected all 4 synced with 0 failures, got %+v", st1)
+	}
+	if fake.fetchImageCalls["ep-noimg"] != 0 || fake.fetchImageCalls["ep-remote"] != 0 {
+		t.Fatalf("FetchImageWithWidth MUST NOT be called when HasPrimaryImage=false, got calls=%+v", fake.fetchImageCalls)
+	}
+	if !slices.Equal(fake.uploadedImages["ep-remote"], remoteJPEG) {
+		t.Fatalf("expected remote avatar downloaded and pushed for ep-remote, got %v", fake.uploadedImages["ep-remote"])
+	}
+	if _, err := os.Stat(filepath.Join(dir, "actors", fmt.Sprintf("%d.jpg", remoteActor.ID))); err != nil {
+		t.Fatalf("expected downloaded local avatar cache for RemoteURLActor: %v", err)
+	}
+	if !slices.Equal(fake.uploadedImages["ep-repair"], remoteJPEG) {
+		t.Fatalf("expected corrupted Emby image repaired via push for ep-repair, got %v", fake.uploadedImages["ep-repair"])
+	}
+	if _, uploaded := fake.uploadedImages["ep-overwrite"]; uploaded {
+		t.Fatalf("OnlyMissing=true must NOT overwrite existing Emby Primary image")
+	}
+	gotNoImg, _ := svc.GetActor(ctx, noImgActor.ID)
+	gotRepair, _ := svc.GetActor(ctx, repairActor.ID)
+	if gotNoImg.EmbySyncStatus != "synced" || gotRepair.EmbySyncStatus != "synced" {
+		t.Fatalf("unexpected sync statuses: noImg=%q repair=%q", gotNoImg.EmbySyncStatus, gotRepair.EmbySyncStatus)
+	}
+
+	// Run 2: OnlyMissing=false, PushToEmby=true -> MUST force-overwrite existing Emby Primary image!
+	if _, err := svc.StartEmbyBackfill(ctx, EmbyBackfillOptions{
+		OnlyMissing: false,
+		PushToEmby:  true,
+		ActorNames:  []string{"OverwriteActor"},
+	}); err != nil {
+		t.Fatalf("StartEmbyBackfill OnlyMissing=false: %v", err)
+	}
+	if err := svc.WaitEmbyBackfill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fake.uploadedImages["ep-overwrite"], overrideJPEG) {
+		t.Fatalf("OnlyMissing=false must force-overwrite Emby Primary image, got %v", fake.uploadedImages["ep-overwrite"])
 	}
 }

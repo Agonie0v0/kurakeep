@@ -998,11 +998,51 @@ func (s *tpdbSite) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+type tpdbItemExtras struct {
+	Gender string `json:"gender"`
+}
+
+func (e *tpdbItemExtras) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]")) {
+		*e = tpdbItemExtras{}
+		return nil
+	}
+	type alias tpdbItemExtras
+	var a alias
+	if err := json.Unmarshal(trimmed, &a); err != nil {
+		return err
+	}
+	*e = tpdbItemExtras(a)
+	return nil
+}
+
+type tpdbItemParent struct {
+	Name   string          `json:"name"`
+	Gender string          `json:"gender"`
+	Extras *tpdbItemExtras `json:"extras"`
+}
+
+func (p *tpdbItemParent) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]")) {
+		*p = tpdbItemParent{}
+		return nil
+	}
+	type alias tpdbItemParent
+	var a alias
+	if err := json.Unmarshal(trimmed, &a); err != nil {
+		return err
+	}
+	*p = tpdbItemParent(a)
+	return nil
+}
+
 type tpdbNamedItem struct {
-	Name   string `json:"name"`
-	Parent *struct {
-		Name string `json:"name"`
-	} `json:"parent"`
+	Name   string          `json:"name"`
+	Gender string          `json:"gender"`
+	Extras *tpdbItemExtras `json:"extras"`
+	Parent *tpdbItemParent `json:"parent"`
 }
 
 func (n *tpdbNamedItem) UnmarshalJSON(data []byte) error {
@@ -1036,6 +1076,38 @@ func (n tpdbNamedItem) resolvedName() string {
 		return strings.TrimSpace(n.Parent.Name)
 	}
 	return ""
+}
+
+func (n tpdbNamedItem) resolvedGender() string {
+	if g := strings.TrimSpace(n.Gender); g != "" {
+		return g
+	}
+	if n.Extras != nil {
+		if g := strings.TrimSpace(n.Extras.Gender); g != "" {
+			return g
+		}
+	}
+	if n.Parent != nil {
+		if g := strings.TrimSpace(n.Parent.Gender); g != "" {
+			return g
+		}
+		if n.Parent.Extras != nil {
+			if g := strings.TrimSpace(n.Parent.Extras.Gender); g != "" {
+				return g
+			}
+		}
+	}
+	return ""
+}
+
+func isTPDBMaleGender(gender string) bool {
+	g := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(gender))), " ")
+	switch g {
+	case "male", "m", "man", "transgender male", "trans male":
+		return true
+	default:
+		return false
+	}
 }
 
 type tpdbScene struct {
@@ -1133,7 +1205,24 @@ func (s tpdbScene) resolvedSiteName() string {
 }
 
 func (s tpdbScene) resolvedActors() []string {
-	return collectUniqueNames(s.Performers)
+	out := make([]string, 0, len(s.Performers))
+	seen := make(map[string]struct{}, len(s.Performers))
+	for _, it := range s.Performers {
+		if isTPDBMaleGender(it.resolvedGender()) {
+			continue
+		}
+		name := it.resolvedName()
+		if name == "" || metadata.IsKnownJAVMaleActor(name) {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, name)
+	}
+	return out
 }
 
 func (s tpdbScene) resolvedGenres() []string {

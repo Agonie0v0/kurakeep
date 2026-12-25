@@ -252,7 +252,7 @@ func (s *Service) StartEmbyBackfill(ctx context.Context, opts EmbyBackfillOption
 	snap := s.copySyncStatusLocked()
 	s.syncMu.Unlock()
 
-	go s.runEmbyBackfill(runCtx, cancel, doneCh, embyClient, queue, opts.PushToEmby, opts.OnlyMissing)
+	go s.runEmbyBackfill(runCtx, cancel, doneCh, cfg, embyClient, queue, opts.PushToEmby, opts.OnlyMissing)
 	return snap, nil
 }
 
@@ -303,6 +303,7 @@ func (s *Service) runEmbyBackfill(
 	ctx context.Context,
 	cancel context.CancelFunc,
 	doneCh chan struct{},
+	cfg config.AppConfig,
 	client EmbyClient,
 	queue []db.Actor,
 	pushToEmby bool,
@@ -328,7 +329,7 @@ func (s *Service) runEmbyBackfill(
 		s.syncStatus.Current = a.Name
 		s.syncMu.Unlock()
 
-		outcome, errMsg := s.syncSingleActorWithEmby(ctx, client, a, pushToEmby, onlyMissing)
+		outcome, errMsg := s.syncSingleActorWithEmby(ctx, cfg, client, a, pushToEmby, onlyMissing)
 		if ctx.Err() != nil && outcome == syncOutcomeCanceled {
 			return
 		}
@@ -359,7 +360,7 @@ const (
 	syncOutcomeCanceled
 )
 
-func (s *Service) syncSingleActorWithEmby(ctx context.Context, client EmbyClient, a db.Actor, pushToEmby, onlyMissing bool) (syncOutcome, string) {
+func (s *Service) syncSingleActorWithEmby(ctx context.Context, cfg config.AppConfig, client EmbyClient, a db.Actor, pushToEmby, onlyMissing bool) (syncOutcome, string) {
 	person, err := s.lookupEmbyPerson(ctx, client, a)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -378,8 +379,11 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, client EmbyClient
 	extra, _ := s.getActorExtra(ctx, a.ID)
 
 	var (
-		actorUpdated bool
-		extraUpdated bool
+		actorUpdated     bool
+		extraUpdated     bool
+		pulledEmbyAvatar bool
+		fetchImgErr      error
+		firstErr         error
 	)
 
 	if !hadLocalBio && strings.TrimSpace(person.Overview) != "" {
@@ -393,8 +397,7 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, client EmbyClient
 		}
 	}
 
-	var firstErr error
-	if !hadLocalAvatar {
+	if !hadLocalAvatar && person.HasPrimaryImage {
 		imgData, _, imgErr := client.FetchImageWithWidth(ctx, person.ID, "Primary", defaultAvatarMaxWidth)
 		if imgErr == nil && len(imgData) > 0 {
 			if saveErr := s.writeActorAvatar(a.ID, imgData); saveErr != nil {
@@ -402,12 +405,23 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, client EmbyClient
 			} else {
 				a.AvatarCache = s.actorAvatarRelPath(a.ID)
 				actorUpdated = true
+				pulledEmbyAvatar = true
 			}
 		} else if imgErr != nil && !errors.Is(imgErr, emby.ErrImageNotFound) {
 			if ctx.Err() != nil {
 				return syncOutcomeCanceled, ""
 			}
-			firstErr = imgErr
+			fetchImgErr = imgErr
+		}
+	}
+
+	if !hadLocalAvatar && !pulledEmbyAvatar && strings.TrimSpace(a.AvatarURL) != "" && pushToEmby {
+		if imgData, dlErr := s.downloadAvatarImage(ctx, cfg, a.AvatarURL); dlErr == nil && len(imgData) > 0 {
+			if saveErr := s.saveScrapedActorAvatar(ctx, &a, a.AvatarURL, imgData); saveErr == nil {
+				hadLocalAvatar = true
+			}
+		} else if ctx.Err() != nil {
+			return syncOutcomeCanceled, ""
 		}
 	}
 
@@ -423,12 +437,20 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, client EmbyClient
 	}
 
 	if pushToEmby && firstErr == nil {
-		if err := s.pushActorToEmby(ctx, client, a, extra, *person, hadLocalBio, hadLocalAvatar, onlyMissing); err != nil {
-			if ctx.Err() != nil {
-				return syncOutcomeCanceled, ""
+		if fetchImgErr == nil || hadLocalAvatar {
+			forceOverwriteImg := fetchImgErr != nil && hadLocalAvatar
+			if err := s.pushActorToEmby(ctx, client, a, extra, *person, hadLocalBio, hadLocalAvatar, onlyMissing, forceOverwriteImg); err != nil {
+				if ctx.Err() != nil {
+					return syncOutcomeCanceled, ""
+				}
+				firstErr = err
+			} else if forceOverwriteImg {
+				fetchImgErr = nil
 			}
-			firstErr = err
 		}
+	}
+	if firstErr == nil && fetchImgErr != nil {
+		firstErr = fetchImgErr
 	}
 
 	if firstErr != nil {
@@ -479,6 +501,7 @@ func (s *Service) pushActorToEmby(
 	hadLocalBio bool,
 	hadLocalAvatar bool,
 	onlyMissing bool,
+	forceImageOverwrite bool,
 ) error {
 	var (
 		upd          emby.PersonMetadataUpdate
@@ -501,7 +524,7 @@ func (s *Service) pushActorToEmby(
 		}
 	}
 
-	if hadLocalAvatar && !person.HasPrimaryImage {
+	if hadLocalAvatar && (!onlyMissing || !person.HasPrimaryImage || forceImageOverwrite) {
 		imgPath := s.actorAvatarAbsPath(a.ID, a.AvatarCache)
 		data, err := os.ReadFile(imgPath)
 		if err != nil {

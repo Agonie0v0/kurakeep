@@ -936,3 +936,41 @@ func TestTPDBAPITransportDisablesEnvProxy(t *testing.T) {
 		t.Fatal("tpdbImageTransport.Proxy must be nil to prevent HTTP_PROXY env bypass")
 	}
 }
+
+func TestTPDBPerformerGenderFilter(t *testing.T) {
+	payload := `{
+		"data": {
+			"id": "scene-gender-1",
+			"title": "Gender Filter Scene",
+			"slug": "site-gender-filter",
+			"date": "2024-07-01",
+			"performers": [
+				{"name": "Jane Female", "gender": "Female"},
+				{"name": "Top Male", "gender": "Male"},
+				{"name": "Extras Male", "extras": {"gender": "M"}},
+				{"name": "Parent Male", "parent": {"name": "Parent Male", "gender": "man"}},
+				{"name": "Parent Extras Trans Male", "parent": {"extras": {"gender": "Transgender Male"}}},
+				{"name": "Short Trans Male", "extras": {"gender": "trans male"}},
+				{"name": "Trans Female", "extras": {"gender": "Transgender Female"}},
+				{"name": "No Gender Legacy", "extras": []},
+				{"name": "Parent Empty Array", "parent": []},
+				{"name": "貞松大輔"}
+			]
+		}
+	}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(payload))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "key", 5*time.Second)
+	info, err := c.GetScene(context.Background(), "scene-gender-1")
+	if err != nil {
+		t.Fatalf("GetScene failed: %v", err)
+	}
+	want := []string{"Jane Female", "Trans Female", "No Gender Legacy", "Parent Empty Array"}
+	if !slices.Equal(info.Actors, want) {
+		t.Fatalf("Actors = %v, want %v", info.Actors, want)
+	}
+}

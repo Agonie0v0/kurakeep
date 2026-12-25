@@ -31,11 +31,43 @@ type searchOutcome struct {
 	cached bool
 }
 
+// SetActressChecker registers or updates an optional local actress whitelist checker on this engine.
+func (e *Engine) SetActressChecker(fn func(string) bool) {
+	if e == nil {
+		return
+	}
+	if e.cfg.actressSlot != nil {
+		e.cfg.actressSlot.set(fn)
+		return
+	}
+	e.mu.Lock()
+	e.cfg.ActressChecker = fn
+	e.mu.Unlock()
+}
+
+func (e *Engine) getActressChecker() func(string) bool {
+	if e == nil {
+		return nil
+	}
+	if e.cfg.actressSlot != nil {
+		if fn := e.cfg.actressSlot.get(); fn != nil {
+			return fn
+		}
+		return nil
+	}
+	e.mu.Lock()
+	fn := e.cfg.ActressChecker
+	e.mu.Unlock()
+	return fn
+}
+
 func (e *Engine) mergerConfig(names []string, opts ScrapeOptions) merger.Config {
 	return merger.Config{
 		ProviderPriority: names,
 		FieldPriorities:  upperKeys(e.cfg.FieldPriorities),
 		ActorAliasMap:    e.cfg.ActorAliasMap,
+		ActorBlacklist:   e.cfg.ActorBlacklist,
+		ActressChecker:   e.getActressChecker(),
 		TagAliasMap:      e.cfg.TagAliasMap,
 		TagBlacklist:     e.cfg.TagBlacklist,
 		LockedFields:     opts.LockedFields,

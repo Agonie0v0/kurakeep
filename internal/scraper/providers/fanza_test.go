@@ -312,3 +312,54 @@ func TestFanzaSearchRejectsErrorPageWithLinkAndErrorTitledCandidates(t *testing.
 		t.Fatalf("expected error-titled candidate to be discarded, got c=%+v err=%v", c, err)
 	}
 }
+
+func TestFanzaParseDetailFiltersMaleActorsAndSupportsActressLinks(t *testing.T) {
+	t.Run("prefers article=actress and /actress/ links over non-actress links and text", func(t *testing.T) {
+		html := `<html><body>
+<h1 id="title">SSIS-009 Actress Filter Test</h1>
+<table>
+<tr><td>出演者：</td><td><span id="performer">
+  <a href="/digital/videoa/-/list/=/article=actress/id=101/">三上悠亜</a>
+  <a href="/digital/videoa/-/list/=/ARTICLE=ACTRESS/id=102/">白峰ミウ</a>
+  <a href="/av/list/actress/103/">楓カレン</a>
+  <a href="/digital/videoa/-/list/=/article=actor/id=901/">無名男優A</a>
+  <a href="/digital/videoa/-/list/=/article=keyword/id=902/">▼すべて表示する</a>
+  無リンク男優B
+</span></td></tr>
+<tr><td>配信開始日：</td><td>2024/05/01</td></tr>
+<tr><td>品番：</td><td>ssis00009</td></tr>
+</table></body></html>`
+		s := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(html))
+		})
+		p := NewFanza(Options{BaseURL: s.URL})
+		m, err := p.GetMovie(context.Background(), "ssis00009")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(m.Actors, ","); got != "三上悠亜,白峰ミウ,楓カレン" {
+			t.Fatalf("Actors = %v, want [三上悠亜 白峰ミウ 楓カレン]", m.Actors)
+		}
+	})
+
+	t.Run("falls back to legacy links or plain text and filters known male actors", func(t *testing.T) {
+		html := `<html><body>
+<h1 id="title">SSIS-010 Legacy Actors</h1>
+<table>
+<tr><td>出演者：</td><td><span id="performer"><a href="/a/1">篠田ゆう</a><a href="/a/2">貞松大輔</a><a href="/a/3">杉浦ボッ樹</a></span></td></tr>
+<tr><td>配信開始日：</td><td>2024/05/02</td></tr>
+<tr><td>品番：</td><td>ssis00010</td></tr>
+</table></body></html>`
+		s := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(html))
+		})
+		p := NewFanza(Options{BaseURL: s.URL})
+		m, err := p.GetMovie(context.Background(), "ssis00010")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(m.Actors, ","); got != "篠田ゆう" {
+			t.Fatalf("Actors = %v, want [篠田ゆう]", m.Actors)
+		}
+	})
+}

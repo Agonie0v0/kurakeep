@@ -316,6 +316,30 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 		}
 		return v[0]
 	}
+	extractActors := func(n *html.Node) []string {
+		if n == nil {
+			return nil
+		}
+		var actressLinks []string
+		hasActressLink := false
+		for _, a := range FindAll(n, Tag("a")) {
+			href := strings.ToLower(strings.TrimSpace(Attr(a, "href")))
+			if !strings.Contains(href, "article=actress") && !strings.Contains(href, "/actress/") {
+				continue
+			}
+			hasActressLink = true
+			if t := Text(a); t != "" && t != "---" && t != "▼すべて表示する" {
+				actressLinks = append(actressLinks, t)
+			}
+		}
+		var raw []string
+		if hasActressLink {
+			raw = metadata.UniqueStrings(actressLinks)
+		} else {
+			raw = names(n)
+		}
+		return metadata.FilterKnownJAVMaleActors(raw)
+	}
 	rawNo := strings.TrimSpace(Text(get("品番")))
 	if rawNo == "-" || rawNo == "---" || rawNo == "----" {
 		rawNo = ""
@@ -324,7 +348,7 @@ func (p *Fanza) parseDetail(body []byte, cid string) (*metadata.Movie, error) {
 	genres := names(get("ジャンル"))
 	summary := FirstNonEmpty(Text(Find(doc, Tag("div"), Class("lh4"))), Text(Find(doc, Tag("p"), Class("mg-b20"))), Meta(doc, "og:description"), Meta(doc, "description"))
 	date := NormDate(Text(get("配信開始日", "商品発売日", "発売日")))
-	actors := names(get("出演者"))
+	actors := extractActors(get("出演者"))
 	maker := one(get("メーカー"))
 	label := one(get("レーベル"))
 	series := one(get("シリーズ"))

@@ -75,14 +75,28 @@ func buildTranslatorFromConfig(cfg config.AppConfig) *translator.Translator {
 // NewScraperEngine returns a shared cached *scraper.Engine from AppConfig, wired with
 // the SQLite scrape_cache and cached translator.Translator.
 func (e *Engine) NewScraperEngine(cfg config.AppConfig) (*scraper.Engine, error) {
+	var (
+		sc  *scraper.Engine
+		err error
+	)
 	if e != nil && e.scraperFactory != nil {
-		return e.scraperFactory(cfg)
+		sc, err = e.scraperFactory(cfg)
+	} else {
+		var cache scraper.CacheStore
+		if e != nil && e.db != nil && cfg.Scraper.CacheTTLHours > 0 {
+			cache = dbScrapeCache{db: e.db}
+		}
+		sc, err = scraper.SharedEngineForConfig(cfg, cache)
 	}
-	var cache scraper.CacheStore
-	if e != nil && e.db != nil && cfg.Scraper.CacheTTLHours > 0 {
-		cache = dbScrapeCache{db: e.db}
+	if err != nil {
+		return nil, err
 	}
-	return scraper.SharedEngineForConfig(cfg, cache)
+	if sc != nil {
+		if fn := e.getActressChecker(); fn != nil {
+			sc.SetActressChecker(fn)
+		}
+	}
+	return sc, nil
 }
 
 func countEnabledProviders(cfg config.AppConfig) int {

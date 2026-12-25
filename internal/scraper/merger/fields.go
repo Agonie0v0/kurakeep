@@ -106,18 +106,25 @@ func fieldString(name string, m *metadata.Movie) string {
 }
 
 type mergeState struct {
-	cfg           Config
-	in            Input
-	src           []Source
-	out           metadata.Movie
-	warnings      []string
-	used          []string
-	locked        map[string]bool
-	transDeadline time.Time
+	cfg               Config
+	in                Input
+	src               []Source
+	out               metadata.Movie
+	warnings          []string
+	used              []string
+	locked            map[string]bool
+	actorBlacklistSet map[string]struct{}
+	transDeadline     time.Time
 }
 
 func newMerge(ctx context.Context, cfg Config, in Input, src []Source) *mergeState {
-	m := &mergeState{cfg: cfg, in: in, src: src, locked: map[string]bool{}}
+	m := &mergeState{
+		cfg:               cfg,
+		in:                in,
+		src:               src,
+		locked:            map[string]bool{},
+		actorBlacklistSet: metadata.BuildActorBlacklistSet(cfg.ActorBlacklist),
+	}
 	if d, ok := ctx.Deadline(); ok {
 		rem := time.Until(d)
 		reserve := min(250*time.Millisecond, max(0, rem/4))
@@ -569,21 +576,51 @@ func (in Input) actorsHint(src []Source) []string {
 	return metadata.FilterKnownJAVMaleActors(metadata.UniqueStrings(out))
 }
 
+func (m *mergeState) isBlockedActor(name string) bool {
+	return metadata.IsKnownJAVMaleActor(name) || metadata.IsActorBlacklisted(name, m.actorBlacklistSet)
+}
+
+func isGenderlessActorProvider(provider string) bool {
+	switch strings.ToUpper(strings.TrimSpace(provider)) {
+	case "AVBASE", "MGS", "LOCAL_NFO":
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *mergeState) filterAndAliasActors(raw []string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, a := range raw {
-		if metadata.IsKnownJAVMaleActor(a) {
+		if m.isBlockedActor(a) {
 			continue
 		}
 		n := applyAlias(m.cfg.ActorAliasMap, a)
-		if n == "" || metadata.IsKnownJAVMaleActor(n) || seen[strings.ToLower(n)] {
+		if n == "" || m.isBlockedActor(n) || seen[strings.ToLower(n)] {
 			continue
 		}
 		seen[strings.ToLower(n)] = true
 		out = append(out, n)
 	}
 	return out
+}
+
+func (m *mergeState) filterActorsForProvider(provider string, raw []string) []string {
+	filtered := m.filterAndAliasActors(raw)
+	if m.cfg.ActressChecker == nil || len(filtered) < 2 || !isGenderlessActorProvider(provider) {
+		return filtered
+	}
+	matched := make([]string, 0, len(filtered))
+	for _, name := range filtered {
+		if m.cfg.ActressChecker(name) {
+			matched = append(matched, name)
+		}
+	}
+	if len(matched) == 0 {
+		return filtered
+	}
+	return matched
 }
 
 func (m *mergeState) mergeActors() {
@@ -595,7 +632,7 @@ func (m *mergeState) mergeActors() {
 	var chosenActors []string
 	for _, s := range m.ordered("actors") {
 		s := s
-		filtered := m.filterAndAliasActors(s.Movie.Actors)
+		filtered := m.filterActorsForProvider(s.Provider, s.Movie.Actors)
 		if len(filtered) == 0 {
 			continue
 		}
@@ -624,11 +661,11 @@ func (m *mergeState) mergeActorAvatars() {
 		if u == "" {
 			return
 		}
-		if metadata.IsKnownJAVMaleActor(rawName) {
+		if m.isBlockedActor(rawName) {
 			return
 		}
 		name := applyAlias(m.cfg.ActorAliasMap, rawName)
-		if name == "" || metadata.IsKnownJAVMaleActor(name) {
+		if name == "" || m.isBlockedActor(name) {
 			return
 		}
 		key := strings.ToLower(name)

@@ -65,9 +65,12 @@ type Config struct {
 	Providers        map[string]ProviderSettings
 	CustomPlugins    []plugins.Config
 
-	ActorAliasMap map[string]string
-	TagAliasMap   map[string]string
-	TagBlacklist  []string
+	ActorAliasMap  map[string]string
+	ActorBlacklist []string
+	TagAliasMap    map[string]string
+	TagBlacklist   []string
+	ActressChecker func(string) bool // optional local actress whitelist checker (no network I/O)
+	actressSlot    *actressCheckerSlot
 
 	Translator       merger.Translator // optional
 	TranslateTimeout time.Duration     // per translation call timeout inside merger (0 = merger default)
@@ -113,7 +116,26 @@ func (c Config) withDefaults() Config {
 	if len(c.ProviderPriority) == 0 {
 		c.ProviderPriority = append([]string(nil), DefaultProviderPriority...)
 	}
+	c.actressSlot = &actressCheckerSlot{fn: c.ActressChecker}
 	return c
+}
+
+type actressCheckerSlot struct {
+	mu sync.RWMutex
+	fn func(string) bool
+}
+
+func (s *actressCheckerSlot) set(fn func(string) bool) {
+	s.mu.Lock()
+	s.fn = fn
+	s.mu.Unlock()
+}
+
+func (s *actressCheckerSlot) get() func(string) bool {
+	s.mu.RLock()
+	fn := s.fn
+	s.mu.RUnlock()
+	return fn
 }
 
 func (c Config) settings(name string) (ProviderSettings, bool) {
