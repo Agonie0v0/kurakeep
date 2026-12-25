@@ -291,6 +291,7 @@ func (s *Server) handleListMediaItems(w http.ResponseWriter, r *http.Request) {
 		MissingAssetKind: strings.TrimSpace(q.Get("missing_asset_kind")),
 		MinRating:        minRating,
 		HasSubtitle:      hasSub,
+		Sort:             strings.TrimSpace(q.Get("sort")),
 	})
 	if err != nil {
 		writeLibraryError(w, err)

@@ -988,7 +988,6 @@ export function NamingRulesTab({
   onNavigate,
   registerDirtyGuard,
 }: NamingRulesTabProps = {}) {
-  const toast = useToast();
   const rules = useNamingRules(
     draftWords,
     onWordsDraftChange,
@@ -1009,7 +1008,7 @@ export function NamingRulesTab({
   }
 
   return (
-    <div className="stitch-naming-root">
+    <div className={`stitch-naming-root${rules.isDirty ? ' is-dirty' : ''}`}>
       <div
         className="field-grid u-items-start"
         role="tabpanel"
@@ -1042,41 +1041,6 @@ export function NamingRulesTab({
           />
         </div>
       </div>
-
-      <InlineRow
-        gap="2"
-        justify="end"
-        wrap
-        data-testid="rules-save-bar"
-      >
-        {onNavigate ? (
-          <Button
-            variant="secondary"
-            onClick={() => {
-              const switched = onNavigate('rules', 'replay');
-              if (
-                switched !== false &&
-                !onPendingWordCountChange &&
-                rules.pendingWordCount > 0
-              ) {
-                toast.info(
-                  `已将输入框中 ${rules.pendingWordCount} 个未提交词条纳入回放草稿`,
-                );
-              }
-            }}
-          >
-            历史对比
-          </Button>
-        ) : null}
-        <Button variant="secondary" disabled={rules.saving} onClick={() => void rules.loadRulesAndWords(true)}>
-          <RotateCcw size={14} aria-hidden="true" />
-          放弃修改
-        </Button>
-        <Button variant="primary" loading={rules.saving} onClick={() => void rules.handleSave()}>
-          <Save size={14} aria-hidden="true" />
-          保存
-        </Button>
-      </InlineRow>
 
       <FloatingSaveBar
         open={rules.isDirty}

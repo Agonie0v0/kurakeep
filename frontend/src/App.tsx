@@ -120,10 +120,7 @@ function parseHashRoute(): ResolvedNavRoute {
 
 const GUARD_LABELS: Record<string, string> = {
   settings: '系统设置',
-  'settings:storage': '存储与目录设置',
-  'settings:organize': '整理与自动化设置',
-  'settings:scraper': '刮削与元数据设置',
-  'settings:streaming': 'Emby、STRM 与字幕设置',
+  'settings:storage': '存储连接设置',
   'settings:notify': '消息通知设置',
   'settings:security': '对外 API 与安全设置',
   scraper: '刮削配置',
@@ -135,6 +132,7 @@ const GUARD_LABELS: Record<string, string> = {
   'rules:words': '识别词与命名规则',
   'rules:replay': '识别词与命名规则',
   'maintenance:replacement': '智能洗版策略',
+  'maintenance:emby': 'Emby 联动设置',
   'ops:backup': '数据库备份设置',
 };
 
@@ -148,13 +146,16 @@ function guardBlocksTransition(key: string, next: ResolvedNavRoute): boolean {
     return !(next.page === 'rules' && (next.tab === 'words' || next.tab === 'replay'));
   }
   if (key === 'scraper') {
-    return !(next.page === 'settings' && next.tab === 'scraper');
+    return next.page !== 'scraper';
   }
-  if (key === 'strm' || key === 'subtitles') {
-    return !(next.page === 'settings' && next.tab === 'streaming' && next.settingsSub === key);
+  if (key === 'strm') {
+    return next.page !== 'strm';
+  }
+  if (key === 'subtitles') {
+    return next.page !== 'subtitles';
   }
   if (key === 'organize:article') {
-    return !(next.page === 'settings' && next.tab === 'organize' && next.settingsSub === 'article');
+    return !(next.page === 'organize' && next.tab === 'article');
   }
   if (guardTab) {
     return !(next.page === guardPage && next.tab === guardTab);
@@ -852,7 +853,7 @@ function AppContent() {
 
       {route.page === 'scraper' ? (
         <ScraperCenterPage
-          activeTab={(route.tab as ScraperTabId) ?? 'search'}
+          activeTab={(route.tab as ScraperTabId) ?? 'sources'}
           onTabChange={(tab) => navigate('scraper', tab)}
           versionInfo={versionInfo}
           onNavigate={navigate}
@@ -995,7 +996,7 @@ function AppContent() {
 
       {route.page === 'rules' ? (
         <RulesHubPage
-          activeTab={(route.tab as RulesTabId) ?? 'sandbox'}
+          activeTab={(route.tab as RulesTabId) ?? 'words'}
           initialLearningView={route.rulesSubView}
           onTabChange={(tab) => navigate('rules', tab)}
           draftWords={draftWords}

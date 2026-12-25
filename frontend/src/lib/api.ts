@@ -733,6 +733,7 @@ export const api = {
     suspect_only?: boolean;
     min_rating?: number;
     tag?: string;
+    sort?: 'random' | '';
   }, signal?: AbortSignal) => {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));
@@ -752,6 +753,7 @@ export const api = {
       sp.set('min_rating', String(params.min_rating));
     }
     if (params.tag) sp.set('tag', params.tag);
+    if (params.sort) sp.set('sort', params.sort);
     sp.set('only_live', params.only_live ? 'true' : 'false');
     return request<HistoryQueryResponse>(`/api/history?${sp.toString()}`, { signal });
   },
@@ -1067,6 +1069,7 @@ export const api = {
     if (params.min_rating !== undefined && params.min_rating > 0) {
       sp.set('min_rating', String(params.min_rating));
     }
+    if (params.sort) sp.set('sort', params.sort);
     return request<MediaItemsResponse>(`/api/media/items?${sp.toString()}`, { signal });
   },
   getMediaItem: (id: number, signal?: AbortSignal) =>

@@ -84,52 +84,29 @@ function RewashFilesDetail({
     <Stack gap="2">
       <InlineRow justify="between" wrap gap="2">
         {showSearch ? (
-          <div
-            className="u-inline-flex u-items-center u-gap-2"
-            style={{ flex: '1 1 260px', maxWidth: 420, position: 'relative' }}
-          >
-            <Search
-              size={14}
-              aria-hidden="true"
-              style={{
-                position: 'absolute',
-                left: 10,
-                pointerEvents: 'none',
-                opacity: 0.6,
-              }}
-            />
+          <div className="rewash-search-wrap">
+            <Search size={14} aria-hidden="true" className="rewash-search-icon" />
             <input
               type="text"
-              className="input"
+              className={`input rewash-search-input${query ? ' has-value' : ''}`}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={`搜索「${dirLabel}」内的原文件名、新文件名或子目录…`}
               aria-label={`搜索 ${dirLabel} 内的待重命名文件`}
-              style={{
-                width: '100%',
-                paddingLeft: 30,
-                paddingRight: query ? 28 : 10,
-              }}
             />
             {query ? (
               <button
                 type="button"
-                className="btn btn-ghost btn-sm"
+                className="btn btn-ghost btn-sm rewash-search-clear"
                 aria-label="清除搜索"
                 onClick={() => setQuery('')}
-                style={{
-                  position: 'absolute',
-                  right: 2,
-                  padding: '2px 6px',
-                  minHeight: 0,
-                }}
               >
                 <X size={13} aria-hidden="true" />
               </button>
             ) : null}
           </div>
         ) : (
-          <span className="t-meta" style={{ fontWeight: 500 }}>
+          <span className="t-meta rewash-detail-label">
             待重命名文件明细
           </span>
         )}
@@ -141,57 +118,21 @@ function RewashFilesDetail({
       </InlineRow>
 
       {filteredFiles.length === 0 ? (
-        <div
-          className="t-meta"
-          style={{
-            padding: '14px 12px',
-            textAlign: 'center',
-            borderRadius: 'var(--r-sm)',
-            background: 'var(--surface-1, rgba(0,0,0,0.02))',
-          }}
-        >
+        <div className="t-meta rewash-empty-filter">
           未找到匹配「{query.trim()}」的文件
         </div>
       ) : (
-        <div
-          className="prism-code-panel"
-          style={{
-            maxHeight: 340,
-            overflowY: 'auto',
-            padding: 0,
-          }}
-        >
-          {groups.map(([subDir, groupFiles], groupIdx) => {
+        <div className="prism-code-panel rewash-files-box">
+          {groups.map(([subDir, groupFiles]) => {
             const showGroupHeader = hasSubDirs || groups.length > 1;
             return (
-              <div
-                key={subDir || '__root__'}
-                style={{
-                  borderTop:
-                    groupIdx > 0
-                      ? '1px solid var(--border, rgba(128,128,128,0.16))'
-                      : undefined,
-                }}
-              >
+              <div key={subDir || '__root__'} className="rewash-file-group">
                 {showGroupHeader ? (
-                  <div
-                    className="t-meta"
-                    style={{
-                      padding: '6px 10px',
-                      fontWeight: 600,
-                      background: 'var(--surface-2, rgba(128,128,128,0.06))',
-                      borderBottom:
-                        '1px solid var(--border, rgba(128,128,128,0.12))',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                    }}
-                  >
+                  <div className="t-meta rewash-file-group-head">
                     <span className="mono u-break-all">
                       {subDir ? `📁 ${subDir}` : '根目录'}
                     </span>
-                    <span className="tnum" style={{ fontWeight: 400, opacity: 0.8 }}>
+                    <span className="tnum rewash-file-group-count">
                       {groupFiles.length} 个文件
                     </span>
                   </div>
@@ -201,26 +142,12 @@ function RewashFilesDetail({
                   {groupFiles.map((file, idx) => (
                     <div
                       key={`${subDir}-${file.old_name}-${file.new_name}-${idx}`}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
-                        alignItems: 'baseline',
-                        gap: '6px 10px',
-                        padding: '6px 10px',
-                        borderTop:
-                          idx > 0
-                            ? '1px dashed var(--border, rgba(128,128,128,0.14))'
-                            : undefined,
-                      }}
+                      className="rewash-file-row"
                     >
                       <span className="mono t-meta u-break-all" title={file.old_name}>
                         {file.old_name}
                       </span>
-                      <span
-                        className="t-meta"
-                        aria-hidden="true"
-                        style={{ opacity: 0.55, userSelect: 'none' }}
-                      >
+                      <span className="t-meta rewash-file-arrow" aria-hidden="true">
                         →
                       </span>
                       <span
@@ -400,7 +327,10 @@ export function RewashTab() {
     actionableItems.every((it) => selectedIds.has(it.history_id));
 
   return (
-    <div className="stack" data-testid="gov-rewash-page">
+    <div
+      className={`stack${!preview ? ' prism-reading-shell' : ''}`}
+      data-testid="gov-rewash-page"
+    >
       <Panel title="目标目录" className="crystal-lens">
         <InlineTaskProgress
           task={bgTask.task}
@@ -423,10 +353,10 @@ export function RewashTab() {
           }
         />
 
-        <Cluster gap="2">
+        <div className="rewash-target-bar">
           <input
             type="text"
-            className="input mono u-flex-wrap-item"
+            className="input mono rewash-target-input"
             value={dirRef}
             disabled={previewing}
             onChange={(e) => changeDirectory(e.target.value)}
@@ -473,7 +403,7 @@ export function RewashTab() {
             <Sparkles size={14} aria-hidden="true" />
             预览重命名
           </Button>
-        </Cluster>
+        </div>
 
         {preview ? (
           <>
@@ -566,22 +496,14 @@ export function RewashTab() {
                               />
                             </td>
                             <td>
-                              <div className="u-inline-flex u-items-center u-gap-1" style={{ alignItems: 'flex-start' }}>
+                              <div className="rewash-cell-lead">
                                 {hasFiles ? (
                                   <button
                                     type="button"
-                                    className="btn btn-ghost btn-sm"
+                                    className="btn btn-ghost btn-sm rewash-expand-btn"
                                     aria-expanded={isExpanded}
                                     aria-label={isExpanded ? `收起 ${item.old_dir} 明细` : `展开 ${item.old_dir} 明细`}
                                     onClick={() => toggleExpanded(rowKey)}
-                                    style={{
-                                      padding: '2px 4px',
-                                      minHeight: 0,
-                                      flexShrink: 0,
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: 3,
-                                    }}
                                   >
                                     {isExpanded ? (
                                       <>
@@ -596,7 +518,7 @@ export function RewashTab() {
                                     )}
                                   </button>
                                 ) : null}
-                                <div style={{ minWidth: 0 }}>
+                                <div className="u-min-w-0">
                                   <div className="mono t-meta u-break-all">
                                     {item.old_dir}
                                   </div>
@@ -684,13 +606,7 @@ export function RewashTab() {
                           </tr>
                           {isExpanded ? (
                             <tr className="rewash-detail-row">
-                              <td
-                                colSpan={4}
-                                style={{
-                                  padding: '10px 14px',
-                                  background: 'var(--surface-2, rgba(128,128,128,0.04))',
-                                }}
-                              >
+                              <td colSpan={4} className="rewash-detail-cell">
                                 <RewashFilesDetail files={files} dirLabel={item.old_dir} />
                               </td>
                             </tr>

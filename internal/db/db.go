@@ -266,6 +266,7 @@ type HistoryFilter struct {
 	SuspectOnly bool   `json:"suspect_only"`
 	MinRating   int    `json:"min_rating"`
 	Tag         string `json:"tag"`
+	Sort        string `json:"sort,omitempty"`
 }
 
 // NameCount is a name with its occurrence count.
@@ -1087,7 +1088,8 @@ func (d *DB) QueryHistory(ctx context.Context, f HistoryFilter) ([]HistoryItem, 
 	}
 	var total int
 	// The default library view has one shared count across all pages.
-	f.Page, f.PageSize = 0, 0
+	sortOrder := strings.TrimSpace(f.Sort)
+	f.Page, f.PageSize, f.Sort = 0, 0, ""
 	if f == (HistoryFilter{OnlyLive: true, Action: "ingested"}) {
 		total, err = cached(ctx, tx, &d.ingested, count)
 	} else {
@@ -1101,8 +1103,12 @@ func (d *DB) QueryHistory(ctx context.Context, f HistoryFilter) ([]HistoryItem, 
 	}
 
 	offset := (page - 1) * pageSize
+	orderBy := ` ORDER BY ts DESC, id DESC`
+	if strings.EqualFold(sortOrder, "random") {
+		orderBy = ` ORDER BY CASE WHEN TRIM(COALESCE(cover_file, '')) <> '' OR TRIM(COALESCE(jav_number, '')) <> '' THEN 0 ELSE 1 END, RANDOM()`
+	}
 	selectQuery := `SELECT` + historySelectCols + `
-	FROM history ` + whereSQL + ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
+	FROM history ` + whereSQL + orderBy + ` LIMIT ? OFFSET ?`
 
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
 	items, err := scanHistoryRows(ctx, tx, selectQuery, queryArgs...)

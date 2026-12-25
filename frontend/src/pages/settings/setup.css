@@ -3,11 +3,12 @@
 }
 
 .setup-fold > summary {
-  padding-block: .35rem;
+  padding-block: .4rem;
   cursor: pointer;
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 640;
   font-size: var(--fs-item);
+  user-select: none;
 }
 
 .setup-fold > summary::marker {
@@ -17,23 +18,6 @@
 .setup-fold[open] > summary {
   margin-bottom: var(--sp-3);
 }
-
-.article-link {
-  display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr) auto;
-  gap: .75rem;
-  align-items: center;
-  width: 100%;
-  padding: .9rem 1rem;
-  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
-  color: var(--accent-ink);
-  font-size: var(--fs-item);
-  text-align: left;
-  border: 1px solid var(--accent-line);
-  border-radius: var(--r-ctl);
-}
-.article-link:hover { border-color: var(--accent); }
-.article-link span { font-size: var(--fs-meta); overflow-wrap: anywhere; color: var(--ink-2); }
 
 .setup-next,
 .setup-drive {

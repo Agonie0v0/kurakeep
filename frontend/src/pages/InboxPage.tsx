@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { FolderOpen, HardDrive, Inbox, RefreshCw, SlidersHorizontal } from 'lucide-react';
+import { FolderOpen, HardDrive, Inbox, RefreshCw } from 'lucide-react';
 import { InlineTaskProgress, useBgTask } from '../components/InlineTaskProgress';
 import { OrganizeProgressCard } from '../components/OrganizeProgressCard';
 import { useToast } from '../components/Toast';
@@ -926,19 +926,17 @@ export function InboxPage({
   );
 
   const manualWorkspaceTabsEl = (
-    <div className="ow-tabs-wrap">
-      <SectionTabs<InboxTabId>
-        id="inbox"
-        label="手动整理页签"
-        className="prism-seg-glass"
-        active={resolvedTab === 'manual' ? 'manual' : 'browse'}
-        onChange={handleTabChange}
-        tabs={[
-          { id: 'browse', label: '收件箱清单' },
-          { id: 'manual', label: '手动指定目录' },
-        ]}
-      />
-    </div>
+    <SectionTabs<InboxTabId>
+      id="inbox"
+      label="手动整理页签"
+      className="prism-seg-glass"
+      active={resolvedTab === 'manual' ? 'manual' : 'browse'}
+      onChange={handleTabChange}
+      tabs={[
+        { id: 'browse', label: '收件箱清单' },
+        { id: 'manual', label: '手动指定目录' },
+      ]}
+    />
   );
 
   if (resolvedTab === 'learn') {
@@ -1085,16 +1083,6 @@ export function InboxPage({
         />
         {resolvedTab === 'browse' && browse.inboxData ? (
           <span className="t-meta tnum">{inboxMetaText}</span>
-        ) : null}
-        {onNavigate ? (
-          <Button
-            size="sm"
-            variant={effectivePendingCount > 0 ? 'secondary' : 'ghost'}
-            data-testid="inbox-goto-review"
-            onClick={() => onNavigate('review')}
-          >
-            待确认{effectivePendingCount > 0 ? ` (${effectivePendingCount})` : ''}
-          </Button>
         ) : null}
       </div>
       {resolvedTab === 'browse' && browse.inboxData ? (
@@ -1267,7 +1255,7 @@ export function InboxPage({
                 availableProviders={scraperProviders}
                 onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
                 onRescrape={(override) => void handleRescrapeReview(item, override)}
-                onNavigateSettings={onNavigate ? () => onNavigate('settings', 'storage') : undefined}
+                onNavigateSettings={onNavigate ? () => onNavigate('organize', 'routes') : undefined}
                 onDryRun={() => void handleApproveReviewWithDraft(item, true)}
                 onLiveOrganize={(event) => {
                   captureApprovePoint(event);
@@ -1397,16 +1385,9 @@ export function InboxPage({
         {!embedded ? (
           <PageHeader
             title="手动整理"
-            actions={
-              effectivePendingCount > 0 ? (
-                <Button size="sm" onClick={() => onNavigate?.('review')}>
-                  待确认 ({effectivePendingCount})
-                </Button>
-              ) : undefined
-            }
+            views={manualWorkspaceTabsEl}
           />
-        ) : null}
-        {embedded ? embeddedModeBar : manualWorkspaceTabsEl}
+        ) : embeddedModeBar}
         <ManualDirTab
           backend={status?.backend || browse.inboxData?.backend}
           engineRunning={engineRunning}
@@ -1428,14 +1409,9 @@ export function InboxPage({
         {!embedded ? (
           <PageHeader
             title="手动整理"
-            actions={effectivePendingCount > 0 ? (
-              <Button size="sm" onClick={() => onNavigate?.('review')}>
-                待确认 ({effectivePendingCount})
-              </Button>
-            ) : undefined}
+            views={manualWorkspaceTabsEl}
           />
-        ) : null}
-        {embedded ? embeddedModeBar : manualWorkspaceTabsEl}
+        ) : embeddedModeBar}
         {progressCardEl}
         <section className="panel prism-glass-panel" data-testid="inbox-page" aria-busy={rescanBusy}>
           <EmptyState
@@ -1486,7 +1462,7 @@ export function InboxPage({
         availableProviders={scraperProviders}
         onDraftChange={(patch, fallback) => setDraft(entry.review!.id, patch, fallback)}
         onRescrape={(override) => void handleRescrapeReview(entry.review!, override, entry.source_key)}
-        onNavigateSettings={onNavigate ? () => onNavigate('settings', 'storage') : undefined}
+        onNavigateSettings={onNavigate ? () => onNavigate('organize', 'routes') : undefined}
         onDryRun={() =>
           void handleApproveReviewWithDraft(entry.review!, true, entry.source_key)
         }
@@ -1554,18 +1530,9 @@ export function InboxPage({
         <PageHeader
           title="手动整理"
           meta={inboxMetaText}
+          views={manualWorkspaceTabsEl}
           actions={
             <>
-              {onNavigate && effectivePendingCount > 0 ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  data-testid="inbox-goto-review"
-                  onClick={() => onNavigate('review')}
-                >
-                  待确认 ({effectivePendingCount})
-                </Button>
-              ) : null}
               <Button data-testid="inbox-refresh" loading={rescanBusy} disabled={bulkBusy} onClick={handleRescan}>
                 <RefreshCw size={14} aria-hidden="true" />
                 刷新收件箱
@@ -1585,31 +1552,9 @@ export function InboxPage({
             </>
           }
         />
-      ) : null}
-
-      {embedded ? embeddedModeBar : manualWorkspaceTabsEl}
+      ) : embeddedModeBar}
 
       {progressCardEl}
-
-      <section className="stitch-card crystal-lens stitch-card-pad" aria-label="本次执行选项">
-        <div className="u-flex u-items-center u-between u-gap-3 u-wrap">
-          <Toggle
-            checked={browseScrapeEnabled}
-            onChange={setBrowseScrapeEnabled}
-            disabled={engineRunning || bulkBusy}
-            ariaLabel="在线刮削"
-            label="在线刮削"
-          />
-          <Button
-            size="sm"
-            data-testid="inbox-goto-routes"
-            onClick={() => onNavigate?.('settings', 'storage&sub=routes')}
-          >
-            <SlidersHorizontal size={13} aria-hidden="true" />
-            目录与分类设置
-          </Button>
-        </div>
-      </section>
 
       <div
         className={`prism-inbox-grid${browse.inboxData?.configured ? '' : ' is-two-col'}`}
@@ -1627,25 +1572,36 @@ export function InboxPage({
         ) : null}
 
         <section className="panel prism-glass-panel">
-          <InboxToolbar
-            activeTab="browse"
-            routeFilter={browse.routeFilter}
-            routeCounts={browse.routeSummary.counts}
-            onRouteFilterChange={browse.setRouteFilter}
-            onClearRouteFilter={() => browse.setRouteFilter('all')}
-            typeFilter={typeFilter}
-            onTypeFilterChange={setTypeFilter}
-            showDismissed={browse.showDismissed}
-            onShowDismissedChange={browse.setShowDismissed}
-            dismissedCount={browse.dismissedBrowseCount}
-            queueStatus={queue.queueStatus}
-            onQueueStatusChange={queue.setQueueStatus}
-            queueScanning={queue.queueScanning}
-            onScanAll={() => void queue.handleScanAllReview()}
-            engineRunning={engineRunning}
-            query={browse.browseQuery}
-            onQueryChange={browse.setBrowseQuery}
-          />
+          <div className="stitch-browse-toolbar-row">
+            <InboxToolbar
+              activeTab="browse"
+              routeFilter={browse.routeFilter}
+              routeCounts={browse.routeSummary.counts}
+              onRouteFilterChange={browse.setRouteFilter}
+              onClearRouteFilter={() => browse.setRouteFilter('all')}
+              typeFilter={typeFilter}
+              onTypeFilterChange={setTypeFilter}
+              showDismissed={browse.showDismissed}
+              onShowDismissedChange={browse.setShowDismissed}
+              dismissedCount={browse.dismissedBrowseCount}
+              queueStatus={queue.queueStatus}
+              onQueueStatusChange={queue.setQueueStatus}
+              queueScanning={queue.queueScanning}
+              onScanAll={() => void queue.handleScanAllReview()}
+              engineRunning={engineRunning}
+              query={browse.browseQuery}
+              onQueryChange={browse.setBrowseQuery}
+            />
+            <div className="stitch-browse-scrape-toggle">
+              <Toggle
+                checked={browseScrapeEnabled}
+                onChange={setBrowseScrapeEnabled}
+                disabled={engineRunning || bulkBusy}
+                ariaLabel="在线刮削"
+                label="在线刮削"
+              />
+            </div>
+          </div>
 
           <div id="inbox-workspace-panel-browse" role="tabpanel">
             <InboxBrowseList

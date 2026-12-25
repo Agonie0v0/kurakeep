@@ -90,9 +90,9 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
               ? 'b-ok'
               : 'b-danger',
         meta: d.emby.message || '',
-        actionRoute: 'settings',
-        actionTab: 'notify',
-        actionLabel: 'Emby 设置',
+        actionRoute: 'maintenance',
+        actionTab: 'emby',
+        actionLabel: 'Emby 联动',
       }
     : {
         key: 'emby',
@@ -100,9 +100,9 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
         badge: '未开启',
         tone: '',
         meta: '',
-        actionRoute: 'settings',
-        actionTab: 'notify',
-        actionLabel: 'Emby 设置',
+        actionRoute: 'maintenance',
+        actionTab: 'emby',
+        actionLabel: 'Emby 联动',
       };
 
   const tpdbProbe: Probe | null = d.tpdb
@@ -192,9 +192,9 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
         d.openapi.allow_organize_submit ? '允许触发整理' : '仅元数据查询',
         d.openapi.webhook_configured ? '已配置回调' : '',
       ),
-      actionRoute: 'scraper',
-      actionTab: 'openapi',
-      actionLabel: 'Open API',
+      actionRoute: 'settings',
+      actionTab: 'security&sub=openapi',
+      actionLabel: '对外 API',
     },
     ...(tpdbProbe ? [tpdbProbe] : []),
     {
@@ -229,7 +229,7 @@ function buildProbes(d: DiagnosticsResponse): Probe[] {
         d.scheduler.next_run_at ? `下次 ${formatShortTime(d.scheduler.next_run_at)}` : '',
       ),
       actionRoute: 'organize',
-      actionTab: 'schedule',
+      actionTab: 'run',
       actionLabel: '定时计划',
     },
   ];
@@ -264,7 +264,11 @@ export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
   };
 
   return (
-    <div className="stack" data-testid="ops-health-page">
+    <div
+      className="stack"
+      style={{ maxWidth: 1320, width: '100%', marginInline: 'auto' }}
+      data-testid="ops-health-page"
+    >
       <div className="kk-bar">
         <span className="t-meta">
           {diagnostics ? `上次检查 ${formatShortTime(diagnostics.checked_at)}` : '暂无检查记录'}

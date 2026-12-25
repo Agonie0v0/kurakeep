@@ -5,7 +5,6 @@ import {
   Radar,
   RotateCcw,
   Save,
-  Settings2,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -15,7 +14,6 @@ import {
   Button,
   FloatingSaveBar,
   InlineRow,
-  PageHeader,
   Panel,
   Skeleton,
   Stack,
@@ -1008,32 +1006,11 @@ export function ScraperCenterPage({
         className="stack scraper-center-page prism-view-glide"
         data-testid="scraper-center-page"
       >
-        <PageHeader
-          title="番号查询"
-          actions={
-            <InlineRow gap="2" wrap>
-              {config && !config.scraper.enabled ? (
-                <Badge variant="warn">多源刮削已停用</Badge>
-              ) : null}
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => onNavigate('settings', 'scraper')}
-                data-testid="scraper-goto-settings-btn"
-              >
-                <Settings2 size={14} aria-hidden="true" />
-                刮削数据源
-              </Button>
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => onNavigate('settings', 'scraper&sub=media')}
-              >
-                文件输出与水印
-              </Button>
-            </InlineRow>
-          }
-        />
+        {config && !config.scraper.enabled ? (
+          <div style={{ display: 'flex', justifyContent: 'center' }}>
+            <Badge variant="warn">多源刮削已停用</Badge>
+          </div>
+        ) : null}
         <ScraperSearchLab onNavigate={onNavigate} />
       </div>
     );
@@ -1041,7 +1018,7 @@ export function ScraperCenterPage({
 
   return (
     <div
-      className={`stack scraper-center-page prism-view-glide${showDirtyBar ? ' is-dirty' : ''}`}
+      className={`stack scraper-center-page prism-reading-shell prism-view-glide${showDirtyBar ? ' is-dirty' : ''}`}
       data-testid="scraper-center-page"
     >
       {activeTab === 'sources' ? (

@@ -389,6 +389,42 @@ button.prism-crumb-pill:hover:not(:disabled) {
     grid-template-columns: clamp(14.5rem, 16%, 18rem) minmax(0, 1fr);
     gap: 1rem;
   }
+
+  .explorer-file-table {
+    table-layout: fixed;
+    width: 100%;
+  }
+
+  .explorer-file-table th:nth-child(1),
+  .explorer-file-table td:nth-child(1) {
+    width: 2.75rem;
+  }
+
+  .explorer-file-table th:nth-child(2),
+  .explorer-file-table td:nth-child(2) {
+    width: auto;
+    max-width: none;
+  }
+
+  .explorer-file-table th:nth-child(3),
+  .explorer-file-table td:nth-child(3) {
+    width: 6.5rem;
+  }
+
+  .explorer-file-table th:nth-child(4),
+  .explorer-file-table td:nth-child(4) {
+    width: 7.5rem;
+  }
+
+  .explorer-file-table th:nth-child(5),
+  .explorer-file-table td:nth-child(5) {
+    width: 11.5rem;
+  }
+
+  .explorer-file-table th:nth-child(6),
+  .explorer-file-table td:nth-child(6) {
+    width: 10.5rem;
+  }
 }
 
 @media (min-width: 1680px) {

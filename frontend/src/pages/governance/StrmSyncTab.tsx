@@ -20,7 +20,6 @@ import {
   ConfirmDialog,
   EmptyState,
   InlineRow,
-  KpiStrip,
   Panel,
   ProgressBar,
   Segmented,
@@ -88,6 +87,7 @@ function extractStrmSyncResult(snap: BgTaskSnapshot | null): StrmSyncResult | nu
 export interface StrmSyncTabProps {
   config?: PublicAppConfig | null;
   onNavigate?: (page: NavPage, subTab?: string) => void;
+  onOpenConfig?: () => void;
   status?: SystemStatus | null;
   liveProgress?: StrmSyncProgress | null;
   onCancelRun?: () => Promise<void>;
@@ -96,6 +96,7 @@ export interface StrmSyncTabProps {
 export function StrmSyncTab({
   config,
   onNavigate,
+  onOpenConfig,
   status,
   liveProgress,
   onCancelRun,
@@ -265,14 +266,17 @@ export function StrmSyncTab({
             title="原生 STRM 生成与 302 播放尚未启用"
             description="开启后可根据媒体库索引或云盘目录批量生成本地 .strm 文件，并自动同步伴生字幕与签名 302 播放地址。"
             actions={
-              onNavigate ? (
+              onOpenConfig || onNavigate ? (
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => onNavigate('settings', 'streaming&sub=strm')}
+                  onClick={() => {
+                    if (onOpenConfig) onOpenConfig();
+                    else onNavigate?.('strm', 'config');
+                  }}
                 >
                   <SettingsIcon size={14} aria-hidden="true" />
-                  打开 STRM 与直链设置
+                  前往 STRM 与 302 配置
                 </Button>
               ) : undefined
             }
@@ -292,7 +296,6 @@ export function StrmSyncTab({
     <div className="stack" data-testid="gov-strm-page">
       <div className="kk-bar">
         <InlineRow gap="2" wrap>
-          <Badge variant="ok">STRM 已启用</Badge>
           <Badge variant={statusData.output_root_writable ? 'ok' : 'danger'}>
             {statusData.output_root_writable ? '输出目录可写' : '输出目录不可写'}
           </Badge>
@@ -313,15 +316,6 @@ export function StrmSyncTab({
             <RefreshCw size={14} aria-hidden="true" />
             刷新状态
           </Button>
-          {onNavigate ? (
-            <Button
-              size="sm"
-              onClick={() => onNavigate('settings', 'streaming&sub=strm')}
-            >
-              <SettingsIcon size={14} aria-hidden="true" />
-              STRM 与直链设置
-            </Button>
-          ) : null}
         </div>
       </div>
 
@@ -333,77 +327,19 @@ export function StrmSyncTab({
         </Callout>
       ) : null}
 
-      <Panel className="crystal-lens" flush>
-        <KpiStrip
-          items={[
-            {
-              key: 'files',
-              label: '已管理 .strm 文件',
-              value: <span className="tnum">{statusData.strm_file_count}</span>,
-              foot: (
-                <span className="mono u-break-all" title={statusData.output_root}>
-                  {statusData.output_root || '未配置输出目录'}
-                </span>
-              ),
-            },
-            {
-              key: 'cache',
-              label: '302 直链缓存',
-              value: <span className="tnum">{statusData.cache_stats.size} 条</span>,
-              foot: (
-                <span className="tnum">
-                  命中 {statusData.cache_stats.hits} · 未命中 {statusData.cache_stats.misses}
-                </span>
-              ),
-            },
-            {
-              key: 'last-time',
-              label: '上次正式同步',
-              value: lastSync?.finished_at ? (
-                <span className="tnum">{formatShortTime(lastSync.finished_at)}</span>
-              ) : (
-                '尚无记录'
-              ),
-              foot: lastSync
-                ? `来源 ${lastSync.source === 'storage' ? '云端扫描' : '本地索引'} · 耗时 ${lastSync.duration_ms} ms`
-                : '可执行首次试运行预览或正式同步',
-            },
-            {
-              key: 'last-summary',
-              label: '上次同步摘要',
-              value: lastSync ? (
-                lastSync.error ? (
-                  <span className="u-danger">失败</span>
-                ) : lastSync.incomplete ? (
-                  <span className="u-warn">不完整</span>
-                ) : (
-                  <span className="u-ok">成功</span>
-                )
-              ) : (
-                '—'
-              ),
-              foot: lastSync
-                ? lastSync.error ||
-                  `新增 ${lastSync.created} · 更新 ${lastSync.updated} · 未变 ${lastSync.unchanged} · 清理 ${lastSync.removed}`
-                : '未执行过正式同步',
-            },
-          ]}
-        />
-      </Panel>
+      <div className="strm-sync-grid">
+        <Panel title="执行 STRM 同步" className="crystal-lens">
+          <Stack gap="3">
+            <InlineTaskProgress
+              task={mergedBgTask}
+              cancelling={strmTask.cancelling}
+              onCancel={() => void strmTask.cancel()}
+              onDismiss={() => void strmTask.dismiss()}
+              unitLabel="个目录"
+            />
 
-      <Panel title="执行 STRM 同步" className="crystal-lens">
-        <Stack gap="3">
-          <InlineTaskProgress
-            task={mergedBgTask}
-            cancelling={strmTask.cancelling}
-            onCancel={() => void strmTask.cancel()}
-            onDismiss={() => void strmTask.dismiss()}
-            unitLabel="个目录"
-          />
-
-          <Block>
-            <div className="field-grid">
-              <div className="field-span-2">
+            <Block>
+              <Stack gap="3">
                 <Field
                   label="同步模式"
                   hint={
@@ -420,9 +356,7 @@ export function StrmSyncTab({
                     onChange={setSource}
                   />
                 </Field>
-              </div>
 
-              <div className="field-span-2">
                 <Field
                   label={
                     source === 'storage'
@@ -441,7 +375,7 @@ export function StrmSyncTab({
                       <TextInput
                         id="strm-sync-target-dir"
                         mono
-                        style={{ flex: 1, minWidth: 220 }}
+                        className="strm-target-input"
                         value={targetDir}
                         disabled={isSyncActive}
                         onChange={(e) => setTargetDir(e.target.value)}
@@ -503,99 +437,154 @@ export function StrmSyncTab({
                     ) : null}
                   </Stack>
                 </Field>
-              </div>
-            </div>
-          </Block>
-
-          <label className="u-inline-flex u-items-center u-gap-2 t-item u-pointer">
-            <input
-              type="checkbox"
-              checked={cleanOrphans}
-              disabled={isSyncActive}
-              onChange={(e) => setCleanOrphans(e.target.checked)}
-            />
-            <span>同步完成后清理失效孤儿 .strm（仅删本地失效 .strm 与空目录，绝不删除云盘原件）</span>
-          </label>
-
-          {!hasBgTaskBanner && isBgStrmRunning ? (
-            <Callout
-              tone={isCancelling ? 'warn' : 'info'}
-              title={isCancelling ? '正在停止 STRM 同步…' : '正在执行 STRM 同步…'}
-              actions={
-                onCancelRun ? (
-                  <Button
-                    size="xs"
-                    variant="danger"
-                    loading={cancelling}
-                    disabled={isCancelling}
-                    data-testid="strm-sync-cancel-btn"
-                    onClick={() => void handleStopSync()}
-                  >
-                    <Square size={12} aria-hidden="true" />
-                    {isCancelling ? '正在停止…' : '停止同步'}
-                  </Button>
-                ) : undefined
-              }
-            >
-              <Stack gap="2">
-                <span className="t-meta">
-                  {liveProgress?.message || status?.detail || '正在扫描并对比本地 STRM 树，请稍候…'}
-                </span>
-                {liveProgress?.target ? (
-                  <span className="t-meta mono u-break-all">
-                    当前：{liveProgress.target}
-                  </span>
-                ) : null}
-                {liveProgress && liveProgress.total > 0 ? (
-                  <div className="prism-progress">
-                    <ProgressBar
-                      value={progressPct}
-                      minVisible
-                      ariaLabel="STRM 同步进度"
-                    />
-                  </div>
-                ) : null}
               </Stack>
-            </Callout>
-          ) : otherTaskBusy ? (
-            <Callout tone="warn" title={`当前正在执行 ${status?.active_task || '其他任务'}，暂不可启动同步`}>
-              <span className="t-meta">
-                {status?.detail || '请等待当前任务完成或中止后再执行 STRM 同步。'}
-              </span>
-            </Callout>
-          ) : null}
+            </Block>
 
-          <InlineRow gap="2" wrap>
-            <Button
-              size="sm"
-              loading={starting}
-              disabled={isSyncActive || otherTaskBusy}
-              data-testid="strm-sync-dryrun-btn"
-              onClick={() => void executeSync(true)}
-            >
-              <Eye size={14} aria-hidden="true" />
-              试运行预览（不改文件）
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={starting}
-              disabled={isSyncActive || otherTaskBusy}
-              data-testid="strm-sync-run-btn"
-              onClick={() => {
-                if (cleanOrphans) {
-                  setConfirmCleanOpen(true);
-                } else {
-                  void executeSync(false);
+            <label className="u-inline-flex u-items-center u-gap-2 t-item u-pointer">
+              <input
+                type="checkbox"
+                checked={cleanOrphans}
+                disabled={isSyncActive}
+                onChange={(e) => setCleanOrphans(e.target.checked)}
+              />
+              <span>同步完成后清理失效孤儿 .strm（仅删本地失效 .strm 与空目录，绝不删除云盘原件）</span>
+            </label>
+
+            {!hasBgTaskBanner && isBgStrmRunning ? (
+              <Callout
+                tone={isCancelling ? 'warn' : 'info'}
+                title={isCancelling ? '正在停止 STRM 同步…' : '正在执行 STRM 同步…'}
+                actions={
+                  onCancelRun ? (
+                    <Button
+                      size="xs"
+                      variant="danger"
+                      loading={cancelling}
+                      disabled={isCancelling}
+                      data-testid="strm-sync-cancel-btn"
+                      onClick={() => void handleStopSync()}
+                    >
+                      <Square size={12} aria-hidden="true" />
+                      {isCancelling ? '正在停止…' : '停止同步'}
+                    </Button>
+                  ) : undefined
                 }
-              }}
-            >
-              <Play size={14} aria-hidden="true" />
-              {isSyncActive ? '同步进行中…' : '开始同步'}
-            </Button>
-          </InlineRow>
-        </Stack>
-      </Panel>
+              >
+                <Stack gap="2">
+                  <span className="t-meta">
+                    {liveProgress?.message || status?.detail || '正在扫描并对比本地 STRM 树，请稍候…'}
+                  </span>
+                  {liveProgress?.target ? (
+                    <span className="t-meta mono u-break-all">
+                      当前：{liveProgress.target}
+                    </span>
+                  ) : null}
+                  {liveProgress && liveProgress.total > 0 ? (
+                    <div className="prism-progress">
+                      <ProgressBar
+                        value={progressPct}
+                        minVisible
+                        ariaLabel="STRM 同步进度"
+                      />
+                    </div>
+                  ) : null}
+                </Stack>
+              </Callout>
+            ) : otherTaskBusy ? (
+              <Callout tone="warn" title={`当前正在执行 ${status?.active_task || '其他任务'}，暂不可启动同步`}>
+                <span className="t-meta">
+                  {status?.detail || '请等待当前任务完成或中止后再执行 STRM 同步。'}
+                </span>
+              </Callout>
+            ) : null}
+
+            <InlineRow gap="2" wrap>
+              <Button
+                size="sm"
+                loading={starting}
+                disabled={isSyncActive || otherTaskBusy}
+                data-testid="strm-sync-dryrun-btn"
+                onClick={() => void executeSync(true)}
+              >
+                <Eye size={14} aria-hidden="true" />
+                试运行预览（不改文件）
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={starting}
+                disabled={isSyncActive || otherTaskBusy}
+                data-testid="strm-sync-run-btn"
+                onClick={() => {
+                  if (cleanOrphans) {
+                    setConfirmCleanOpen(true);
+                  } else {
+                    void executeSync(false);
+                  }
+                }}
+              >
+                <Play size={14} aria-hidden="true" />
+                {isSyncActive ? '同步进行中…' : '开始同步'}
+              </Button>
+            </InlineRow>
+          </Stack>
+        </Panel>
+
+        <Panel title="运行状态与直链缓存" className="crystal-lens">
+          <div className="strm-kpi-grid">
+            <div className="strm-kpi-card">
+              <span className="t-label">已管理 .strm 文件</span>
+              <div className="strm-kpi-val tnum">{statusData.strm_file_count}</div>
+              <span className="t-meta mono u-break-all" title={statusData.output_root}>
+                {statusData.output_root || '未配置输出目录'}
+              </span>
+            </div>
+
+            <div className="strm-kpi-card">
+              <span className="t-label">302 直链缓存</span>
+              <div className="strm-kpi-val tnum">{statusData.cache_stats.size} 条</div>
+              <span className="t-meta tnum">
+                命中 {statusData.cache_stats.hits} · 未命中 {statusData.cache_stats.misses}
+              </span>
+            </div>
+
+            <div className="strm-kpi-card">
+              <span className="t-label">上次正式同步</span>
+              <div className="strm-kpi-val tnum">
+                {lastSync?.finished_at ? formatShortTime(lastSync.finished_at) : '尚无记录'}
+              </div>
+              <span className="t-meta">
+                {lastSync
+                  ? `${lastSync.source === 'storage' ? '云端扫描' : '本地索引'} · ${lastSync.duration_ms} ms`
+                  : '可执行首次试运行预览或正式同步'}
+              </span>
+            </div>
+
+            <div className="strm-kpi-card">
+              <span className="t-label">上次同步摘要</span>
+              <div className="strm-kpi-val">
+                {lastSync ? (
+                  lastSync.error ? (
+                    <span className="u-danger">失败</span>
+                  ) : lastSync.incomplete ? (
+                    <span className="u-warn">不完整</span>
+                  ) : (
+                    <span className="u-ok">成功</span>
+                  )
+                ) : (
+                  '—'
+                )}
+              </div>
+              <span className="t-meta u-break-word">
+                {lastSync
+                  ? lastSync.error ||
+                    `新增 ${lastSync.created} · 更新 ${lastSync.updated} · 未变 ${lastSync.unchanged} · 清理 ${lastSync.removed}`
+                  : '未执行过正式同步'}
+              </span>
+            </div>
+          </div>
+        </Panel>
+      </div>
 
       {syncResult ? (
         <Panel

@@ -410,9 +410,9 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     };
   }, []);
 
-  const loadDirectory = async (nextStack: Crumb[], force = false) => {
+  const loadDirectory = async (nextStack: Crumb[], force = false, skipBusyCheck = false) => {
     const ref = nextStack.at(-1)?.ref;
-    if (!ref || listPending.current || operationBusy) return;
+    if (!ref || listPending.current || (!skipBusyCheck && operationBusy)) return;
     listPending.current = true;
     const requestId = ++listReqIdRef.current;
     resetTransient();
@@ -537,8 +537,8 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     setSelected(allSelected ? new Set() : new Set(items.map((e) => e.id)));
   const selectJunk = () => setSelected(new Set(junkItems.map((e) => e.id)));
 
-  const executeSearch = async (queryText: string, force = false) => {
-    if (searchBusy || loading || operationBusy) return;
+  const executeSearch = async (queryText: string, force = false, skipBusyCheck = false) => {
+    if (searchBusy || loading || (!skipBusyCheck && operationBusy)) return;
     const q = queryText.trim();
     if (!q) {
       searchReqIdRef.current += 1;
@@ -596,18 +596,28 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     }
   };
 
-  const handleSyncCloud = async () => {
-    const targetRef = resolvedCurrent || currentRef || '';
-    if (!targetRef || operationBusy) return;
-    setSyncBusy(true);
-    try {
-      await api.syncExplorer(targetRef);
-      toast.success('已同步云端变化');
-      setNeedsRefresh(true);
-    } catch (err) {
-      toast.error('同步失败', err instanceof Error ? err.message : undefined);
-    } finally {
-      setSyncBusy(false);
+  const handleForceSync = async () => {
+    if (loading || searchBusy || operationBusy) return;
+    setRowMenu(null);
+    if (canSyncFromCloud) {
+      const targetRef = resolvedCurrent || currentRef || '';
+      if (targetRef) {
+        setSyncBusy(true);
+        try {
+          await api.syncExplorer(targetRef);
+          toast.success('已同步云端变化');
+        } catch (err) {
+          toast.error('同步失败', err instanceof Error ? err.message : undefined);
+          setSyncBusy(false);
+          return;
+        }
+        setSyncBusy(false);
+      }
+    }
+    if (searchState) {
+      void executeSearch(searchState.query, true, true);
+    } else {
+      void loadDirectory(stack, true, true);
     }
   };
 
@@ -1060,7 +1070,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   } else {
     tableBody = (
       <TableWrap dimmed={loading || searchBusy} data-testid="explorer-table">
-        <table className="tbl">
+        <table className="tbl explorer-file-table">
           <thead>
             <tr>
               <th className="u-col-check">
@@ -1247,7 +1257,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   return (
     <div className="stack prism-view-glide" data-testid="explorer-page">
       <PageHeader
-        title="云盘文件"
+        title="云盘浏览"
         actions={data ? (
           <>
             <input
@@ -1439,7 +1449,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
               ) : null}
               <Button
                 size="sm"
-                variant="ghost"
+                variant="primary"
                 disabled={loading || searchBusy || operationBusy}
                 onClick={() => handleRefresh(false)}
                 aria-label="刷新"
@@ -1449,28 +1459,16 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
               </Button>
               <Button
                 size="sm"
-                variant="ghost"
+                variant="secondary"
+                loading={syncBusy}
                 disabled={loading || searchBusy || operationBusy}
                 data-testid="explorer-force-refresh"
-                onClick={() => handleRefresh(true)}
-                aria-label="强制刷新"
+                onClick={() => void handleForceSync()}
+                aria-label="强制同步"
               >
-                <RotateCw size={14} aria-hidden="true" />
-                强制刷新
+                {!syncBusy ? <RotateCw size={14} aria-hidden="true" /> : null}
+                强制同步
               </Button>
-              {canSyncFromCloud ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={syncBusy}
-                  disabled={loading || searchBusy || operationBusy}
-                  data-testid="explorer-sync-btn"
-                  onClick={() => void handleSyncCloud()}
-                >
-                  <RefreshCw size={14} aria-hidden="true" />
-                  同步云盘
-                </Button>
-              ) : null}
             </div>
           </div>
           ) : null}

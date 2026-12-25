@@ -10,6 +10,7 @@ import { ReplayTab } from './rules/ReplayTab';
 import { NamingRulesTab } from './sandbox/NamingRulesTab';
 import { SandboxTestTab } from './sandbox/SandboxTestTab';
 import '../styles/settings-anchor.css';
+import '../styles/stitch-media-sandbox.css';
 
 export interface RulesHubPageProps {
   activeTab?: RulesTabId;
@@ -203,7 +204,10 @@ export function RulesHubPage({
       {currentTab === 'sandbox' ? <SandboxTestTab /> : null}
 
       {currentTab === 'words' ? (
-        <div className="stack" data-testid="rules-words-page">
+        <div
+          className="stack prism-reading-shell rules-reading-shell"
+          data-testid="rules-words-page"
+        >
           <NamingRulesTab
             draftWords={draftWords}
             onWordsDraftChange={handleWordsDraftChange}
@@ -217,7 +221,7 @@ export function RulesHubPage({
 
       {currentTab === 'learning' ? (
         <div
-          className="stack"
+          className="stack prism-reading-shell rules-reading-shell"
           role="tabpanel"
           id="rules-panel-learning"
           aria-labelledby="rules-tab-learning"
@@ -246,10 +250,16 @@ export function RulesHubPage({
         </div>
       ) : null}
 
-      {currentTab === 'blacklist' ? <BlacklistView embedded /> : null}
+      {currentTab === 'blacklist' ? (
+        <div className="prism-reading-shell rules-reading-shell">
+          <BlacklistView embedded />
+        </div>
+      ) : null}
 
       {currentTab === 'replay' ? (
-        <ReplayTab draftWords={draftWords} onNavigate={handleInnerNavigate} />
+        <div className="prism-reading-shell rules-reading-shell">
+          <ReplayTab draftWords={draftWords} onNavigate={handleInnerNavigate} />
+        </div>
       ) : null}
     </div>
   );

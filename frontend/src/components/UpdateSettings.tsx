@@ -625,7 +625,7 @@ export function UpdateSettings({
           </div>
         </div>
 
-        <div className="update-kv-grid">
+        <div className="update-kv-grid update-stat-strip">
           <div className="kv">
             <div className="opt-row">
               <span className="t-label">当前版本</span>
@@ -826,32 +826,9 @@ export function UpdateSettings({
             ) : null}
           </div>
 
-          <div
-            className="kv"
-            style={{
-              padding: 0,
-              overflow: 'hidden',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: '0.5rem',
-                padding: '0.625rem 0.875rem',
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '0.375rem 0.5rem',
-                  minWidth: 0,
-                }}
-              >
+          <div className="kv update-release-card">
+            <div className="update-release-head">
+              <div className="update-release-tags">
                 <span className="mono t-item u-fw-semibold">
                   {latestRelease.tag_name}
                 </span>
@@ -874,12 +851,7 @@ export function UpdateSettings({
               </div>
             </div>
 
-            <div
-              style={{
-                borderTop: '1px solid var(--line-soft)',
-                padding: '0.6875rem 0.875rem 0.75rem',
-              }}
-            >
+            <div className="update-release-body">
               <ReleaseNotesBody body={latestRelease.body} />
             </div>
           </div>

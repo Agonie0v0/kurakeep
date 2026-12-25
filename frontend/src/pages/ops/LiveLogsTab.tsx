@@ -320,12 +320,12 @@ export function LiveLogsTab({
             {!live ? <span className="badge b-warn">已暂停</span> : null}
           </span>
         }
-        actions={levelSeg}
         flush
         className="crystal-lens logs-live-panel"
       >
         <div className="toolbar" data-testid="logs-toolbar">
           <div className="filters">
+            {levelSeg}
             <select
               aria-label="日志模块"
               className="input"

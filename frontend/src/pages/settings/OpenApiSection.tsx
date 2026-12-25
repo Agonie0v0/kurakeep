@@ -439,54 +439,52 @@ export function OpenApiSection({
 
       <Divider />
 
-      <Block
-        title="番号查询示例"
-        hint="仅查询并合并多源元数据，不移动文件（可选附带 Base64 封面与高清海报）。"
-        actions={
-          <Button
-            size="sm"
-            onClick={() => copyText(metadataScrapeExample, '调用示例')}
-          >
-            <Copy size={13} aria-hidden="true" />
-            复制 curl
-          </Button>
-        }
-      >
-        <Stack gap="2">
-          <pre className="mono t-meta" style={{ whiteSpace: 'pre-wrap', overflow: 'auto', margin: 0 }}>
-            {metadataScrapeExample}
-          </pre>
-          <span className="t-meta">
-            番号查询每次重新获取资料，仅接受示例中的四个字段，请求体上限 4 KiB。使用 filename、url、providers 或 no_cache 时，请改用 /api/integrations/metadata/scrape/extended。
-          </span>
-        </Stack>
-      </Block>
+      <div className="openapi-examples-grid">
+        <Block
+          title="番号查询示例"
+          hint="仅查询并合并多源元数据，不移动文件（可选附带 Base64 封面与高清海报）。"
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => copyText(metadataScrapeExample, '调用示例')}
+            >
+              <Copy size={13} aria-hidden="true" />
+              复制 curl
+            </Button>
+          }
+        >
+          <Stack gap="2">
+            <pre className="prism-code-term">{metadataScrapeExample}</pre>
+            <span className="t-meta">
+              番号查询每次重新获取资料，仅接受示例中的四个字段，请求体上限 4 KiB。使用 filename、url、providers 或 no_cache 时，请改用 /api/integrations/metadata/scrape/extended。
+            </span>
+          </Stack>
+        </Block>
 
-      <Divider />
-
-      <Block
-        title="STRM Webhook 示例"
-        hint="供外部下载/网盘监听服务触发增量生成 .strm（需要 strm 或 organize 权限，支持 file / batch_files / directory_scan）。"
-        actions={
-          <Button
-            size="sm"
-            onClick={() => copyText(strmWebhookExample, 'STRM Webhook 示例')}
-          >
-            <Copy size={13} aria-hidden="true" />
-            复制 curl
-          </Button>
-        }
-      >
-        <Stack gap="2">
-          <pre className="mono t-meta" style={{ whiteSpace: 'pre-wrap', overflow: 'auto', margin: 0 }}>
-            {strmWebhookExample}
-          </pre>
-          <span className="t-meta mono u-break-word">
-            • batch_files：&#123; "action": "batch_files", "items": [&#123; "path": "...", "file_id": "...", "pick_code": "..." &#125;] &#125;
-            <br />• directory_scan：&#123; "action": "directory_scan", "directory_path": "/媒体库/电影", "dry_run": false &#125;
-          </span>
-        </Stack>
-      </Block>
+        <Block
+          title="STRM Webhook 示例"
+          hint="供外部下载/网盘监听服务触发增量生成 .strm（需要 strm 或 organize 权限，支持 file / batch_files / directory_scan）。"
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => copyText(strmWebhookExample, 'STRM Webhook 示例')}
+            >
+              <Copy size={13} aria-hidden="true" />
+              复制 curl
+            </Button>
+          }
+        >
+          <Stack gap="2">
+            <pre className="prism-code-term">{strmWebhookExample}</pre>
+            <span className="t-meta mono u-break-word">
+              • batch_files：&#123; "action": "batch_files", "items": [&#123; "path": "...", "file_id": "...", "pick_code": "..." &#125;] &#125;
+              <br />• directory_scan：&#123; "action": "directory_scan", "directory_path": "/媒体库/电影", "dry_run": false &#125;
+            </span>
+          </Stack>
+        </Block>
+      </div>
 
       <ConfirmDialog
         open={pendingKeyAction !== null}

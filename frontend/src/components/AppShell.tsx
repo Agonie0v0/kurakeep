@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,15 +9,15 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  ArchiveRestore,
   Clapperboard,
   Download,
-  ListChecks,
   Eye,
   EyeOff,
   HeartPulse,
   KeyRound,
-  ArchiveRestore,
   LayoutDashboard,
+  ListChecks,
   LogOut,
   Moon,
   Palette,
@@ -24,6 +25,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Sparkles,
   Sun,
   Wrench,
   Zap,
@@ -84,7 +86,7 @@ export interface AppShellProps {
   children: ReactNode;
 }
 
-type DockSpaceId = 'overview' | 'ingest' | 'media' | 'lookup' | 'maintain' | 'system';
+type DockSpaceId = 'overview' | 'ingest' | 'media' | 'scrape' | 'maintain' | 'system';
 
 interface SpaceSubItem {
   key: string;
@@ -107,7 +109,7 @@ interface DockSpaceDef {
 }
 
 function itemsFor(id: typeof SIDEBAR_GROUPS[number]['id']) {
-  return SIDEBAR_GROUPS.find(group => group.id === id)!.items;
+  return SIDEBAR_GROUPS.find((group) => group.id === id)!.items;
 }
 
 const DOCK_SPACES: readonly DockSpaceDef[] = [
@@ -122,7 +124,7 @@ const DOCK_SPACES: readonly DockSpaceDef[] = [
   {
     id: 'ingest',
     label: '整理',
-    tip: '整理、下载与命名规则',
+    tip: '自动整理、手动入库、待确认与分类目录',
     icon: Zap,
     defaultPage: 'organize',
     defaultTab: 'run',
@@ -131,32 +133,32 @@ const DOCK_SPACES: readonly DockSpaceDef[] = [
   {
     id: 'media',
     label: '媒体库',
-    tip: '媒体资产管理',
+    tip: '海报墙、演员、字幕中心与云盘浏览',
     icon: Clapperboard,
     defaultPage: 'library',
     pages: itemsFor('media'),
   },
   {
-    id: 'lookup',
-    label: '查询',
-    tip: '番号、链接与字幕查询',
-    icon: Search,
+    id: 'scrape',
+    label: '刮削',
+    tip: '数据源、翻译、封面水印、识别命名与番号调试',
+    icon: Sparkles,
     defaultPage: 'scraper',
-    defaultTab: 'search',
-    pages: itemsFor('lookup'),
+    defaultTab: 'sources',
+    pages: itemsFor('scrape'),
   },
   {
     id: 'maintain',
     label: '维护',
-    tip: '补齐、清理与媒体同步',
+    tip: '缺失补齐、洗版清理、Emby 与 STRM 同步',
     icon: Wrench,
     defaultPage: 'maintenance',
     pages: itemsFor('tools'),
   },
   {
     id: 'system',
-    label: '设置',
-    tip: '系统设置与运维日志',
+    label: '系统',
+    tip: '系统底座设置与运维日志',
     icon: Settings,
     defaultPage: 'settings',
     defaultTab: 'storage',
@@ -216,9 +218,13 @@ export function AppShell({
   const userMenuWrapRef = useRef<HTMLDivElement>(null);
   const userMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const dockRef = useRef<HTMLElement>(null);
+  const dockPillRef = useRef<HTMLDivElement>(null);
+  const subnavTrackRef = useRef<HTMLDivElement>(null);
+  const subnavSliderRef = useRef<HTMLDivElement>(null);
 
   const dark = appearance.resolvedScheme === 'dark';
   const activeSpace = resolveSpaceForPage(currentPage, currentSubTab);
+  const hasSubnav = activeSpace.pages.length > 1;
   const privMeta = PRIVACY_LEVEL_META[prism.privacyLevel];
   const PrivIcon =
     prism.privacyLevel === 'strict'
@@ -286,7 +292,75 @@ export function AppShell({
     return () => document.removeEventListener('pointermove', onMove);
   }, []);
 
-  // 磁吸 Dock 平滑抬升动效（精细指针设备 + 尊重减少动画）
+  // 顶栏中央岛二级导航水银滑动胶囊同步
+  const syncSubnavSlider = useCallback((instant = false) => {
+    const track = subnavTrackRef.current;
+    const slider = subnavSliderRef.current;
+    if (!track || !slider) return;
+    const activeBtn = track.querySelector<HTMLElement>('.prism-subtab-btn.is-active');
+    if (!activeBtn) {
+      slider.style.opacity = '0';
+      return;
+    }
+    if (instant) slider.style.transition = 'none';
+    slider.style.opacity = '1';
+    slider.style.width = `${activeBtn.offsetWidth}px`;
+    slider.style.transform = `translate3d(${activeBtn.offsetLeft}px, 0, 0)`;
+    if (instant) {
+      void slider.offsetWidth;
+      slider.style.transition = '';
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!hasSubnav) return;
+    const raf = requestAnimationFrame(() => syncSubnavSlider(false));
+    const track = subnavTrackRef.current;
+    if (!track || typeof ResizeObserver === 'undefined') {
+      return () => cancelAnimationFrame(raf);
+    }
+    const ro = new ResizeObserver(() => syncSubnavSlider(true));
+    ro.observe(track);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [hasSubnav, activeSpace.id, currentPage, currentSubTab, pendingCount, offlineActiveCount, libraryTotalCount, syncSubnavSlider]);
+
+  // 底部 Fluid Magnetic Prism Dock：水银滑移底座 + 无碰撞弹簧阻尼波浪（rAF + 动态间距补偿）
+  const syncDockPill = useCallback((instant = false) => {
+    const dock = dockRef.current;
+    const pill = dockPillRef.current;
+    if (!dock || !pill) return;
+    const activeBtn = dock.querySelector<HTMLElement>('.prism-dock-item.is-active');
+    if (!activeBtn) {
+      pill.style.opacity = '0';
+      return;
+    }
+    if (instant) pill.style.transition = 'none';
+    pill.style.opacity = '1';
+    pill.style.width = `${activeBtn.offsetWidth}px`;
+    pill.style.transform = `translate3d(${activeBtn.offsetLeft}px, 0, 0)`;
+    if (instant) {
+      void pill.offsetWidth;
+      pill.style.transition = '';
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    const raf = requestAnimationFrame(() => syncDockPill(false));
+    const dock = dockRef.current;
+    if (!dock || typeof ResizeObserver === 'undefined') {
+      return () => cancelAnimationFrame(raf);
+    }
+    const ro = new ResizeObserver(() => syncDockPill(true));
+    ro.observe(dock);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [activeSpace.id, syncDockPill]);
+
   useEffect(() => {
     const dock = dockRef.current;
     if (
@@ -296,30 +370,86 @@ export function AppShell({
     ) {
       return;
     }
+
+    const buttons = Array.from(dock.querySelectorAll<HTMLElement>('.prism-dock-item'));
+    const springs = buttons.map(() => ({ s: 1, ts: 1, y: 0, ty: 0, m: 0, tm: 0 }));
+    let raf = 0;
+
+    const step = () => {
+      let moving = false;
+      for (let i = 0; i < buttons.length; i += 1) {
+        const btn = buttons[i]!;
+        const p = springs[i]!;
+        p.s += (p.ts - p.s) * 0.24;
+        p.y += (p.ty - p.y) * 0.24;
+        p.m += (p.tm - p.m) * 0.24;
+        if (
+          Math.abs(p.ts - p.s) > 0.001 ||
+          Math.abs(p.ty - p.y) > 0.05 ||
+          Math.abs(p.tm - p.m) > 0.05
+        ) {
+          moving = true;
+        } else {
+          p.s = p.ts;
+          p.y = p.ty;
+          p.m = p.tm;
+        }
+        if (p.s === 1 && p.y === 0 && p.m === 0) {
+          btn.style.transform = '';
+          btn.style.marginLeft = '';
+          btn.style.marginRight = '';
+        } else {
+          btn.style.transform = `translate3d(0, ${p.y.toFixed(2)}px, 0) scale(${p.s.toFixed(3)})`;
+          btn.style.marginLeft = `${p.m.toFixed(2)}px`;
+          btn.style.marginRight = `${p.m.toFixed(2)}px`;
+        }
+      }
+      syncDockPill(true);
+      if (moving) {
+        raf = requestAnimationFrame(step);
+      } else {
+        raf = 0;
+      }
+    };
+
     const onMove = (e: PointerEvent) => {
-      const items = dock.querySelectorAll<HTMLElement>('.prism-dock-item');
-      const range = 148;
-      items.forEach((btn) => {
+      if (window.innerWidth <= 767) return;
+      const range = 132;
+      for (let i = 0; i < buttons.length; i += 1) {
+        const btn = buttons[i]!;
         const r = btn.getBoundingClientRect();
         const dist = Math.abs(e.clientX - (r.left + r.width / 2));
         const k = dist < range ? Math.cos((dist / range) * (Math.PI / 2)) : 0;
-        const sc = 1 + k * (btn.classList.contains('is-active') ? 0.08 : 0.14);
-        const lift = -k * 7;
-        btn.style.transform = `translateY(${lift.toFixed(1)}px) scale(${sc.toFixed(3)})`;
-      });
+        const boost = btn.classList.contains('is-icon-only') ? 0.22 : 0.17;
+        springs[i]!.ts = 1 + k * boost;
+        springs[i]!.ty = -k * 7.5;
+        springs[i]!.tm = k * 5.0;
+      }
+      if (!raf) raf = requestAnimationFrame(step);
     };
+
     const onLeave = () => {
-      dock.querySelectorAll<HTMLElement>('.prism-dock-item').forEach((b) => {
-        b.style.transform = '';
-      });
+      for (let i = 0; i < springs.length; i += 1) {
+        springs[i]!.ts = 1;
+        springs[i]!.ty = 0;
+        springs[i]!.tm = 0;
+      }
+      if (!raf) raf = requestAnimationFrame(step);
     };
+
     dock.addEventListener('pointermove', onMove);
     dock.addEventListener('pointerleave', onLeave);
     return () => {
+      if (raf) cancelAnimationFrame(raf);
       dock.removeEventListener('pointermove', onMove);
       dock.removeEventListener('pointerleave', onLeave);
+      buttons.forEach((btn) => {
+        btn.style.transform = '';
+        btn.style.marginLeft = '';
+        btn.style.marginRight = '';
+      });
     };
-  }, []);
+  }, [syncDockPill, onOpenAddOffline]);
 
   // 关闭账号菜单
   useEffect(() => {
@@ -369,7 +499,7 @@ export function AppShell({
     const pages: CommandItem[] = [];
     for (const sec of NAV_SECTIONS) {
       if (sec.id === 'settings') {
-        pages.push({ id: 'section:settings', group: '设置', title: '系统设置', run: () => onNavigate('settings') });
+        pages.push({ id: 'section:settings', group: '系统', title: '系统设置', run: () => onNavigate('settings') });
         for (const item of settingsDestinations) {
           pages.push({
             id: 'settings:' + item.key,
@@ -396,7 +526,10 @@ export function AppShell({
           pages.push({
             id: `tab:${sec.id}:${tab.id}`,
             group: sec.name,
-            title: sec.id === 'organize' ? tab.label : `${sec.name} · ${tab.label}`,
+            title:
+              sec.id === 'organize' || sec.id === 'scraper'
+                ? tab.label
+                : `${sec.name} · ${tab.label}`,
             keywords: tab.keywords,
             hint:
               sec.id === currentPage && tab.id === currentSubTab
@@ -472,6 +605,9 @@ export function AppShell({
       const sum = pendingCount + offlineActiveCount;
       if (sum > 0) return { text: sum > 99 ? '99+' : String(sum), warn: pendingCount > 0 };
     }
+    if (spaceId === 'scrape' && learnCount > 0) {
+      return { text: learnCount > 99 ? '99+' : String(learnCount) };
+    }
     if (spaceId === 'maintain' && govAlertCount > 0) {
       return { text: govAlertCount > 99 ? '99+' : String(govAlertCount), warn: true };
     }
@@ -490,19 +626,19 @@ export function AppShell({
       />
 
       <div className="prism-app">
+        {/* 悬浮三岛顶栏：左品牌岛 · 中岛(首页全局搜索 / 子空间融合滑动二级导航) · 右精简工具岛 */}
         <header className="prism-omni-bar">
           <button
             type="button"
-            className="prism-brand-gem"
+            className="prism-island prism-brand-gem"
             onClick={() => onNavigate('overview')}
             aria-label="KuraKeep 概览"
             title={`KuraKeep ${versionText} · ${sseConnected ? '实时推送在线' : '定时轮询中'}`}
           >
             <span className="prism-gem-icon" aria-hidden="true">
-              <BrandMark size={17} />
+              <BrandMark size={16} />
             </span>
             <strong className="prism-brand-title">KuraKeep</strong>
-            <span className="prism-brand-ver">{versionText}</span>
             <span
               className={`prism-live-pulse${sseConnected ? '' : ' is-warn'}`}
               data-testid="rail-telemetry"
@@ -510,46 +646,102 @@ export function AppShell({
             />
           </button>
 
-          <button
-            type="button"
-            className="prism-omni-pill"
-            data-testid="cmd-trigger"
-            onClick={openPalette}
-            aria-label="打开全局搜索与快捷命令"
+          <div
+            className={`prism-island prism-center-island${hasSubnav ? ' is-subnav' : ' is-search'}`}
           >
-            <span className="prism-omni-pill-main">
-              <Search size={15} aria-hidden="true" />
-              <span className="trunc">搜索番号、影片、页面或设置项…</span>
-            </span>
-            <span className="prism-kbd-chip">{isMac ? '⌘K' : 'Ctrl K'}</span>
-          </button>
+            {hasSubnav ? (
+              <nav
+                ref={subnavTrackRef}
+                className="prism-subnav-track"
+                aria-label={`${activeSpace.label}子功能导航`}
+              >
+                <div
+                  ref={subnavSliderRef}
+                  className="prism-subnav-slider"
+                  aria-hidden="true"
+                />
+                {activeSpace.pages.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = item.isActive(currentPage, currentSubTab);
+                  const b = badgeForSubItem(item.key);
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      data-testid={item.testId}
+                      className={`prism-subtab-btn${isActive ? ' is-active' : ''}`}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={() => onNavigate(item.page, item.tab)}
+                    >
+                      <Icon size={14} aria-hidden="true" />
+                      <span>{item.label}</span>
+                      {b.count > 0 ? (
+                        <span
+                          className={`prism-seg-badge${b.warn ? ' is-warn' : ''}`}
+                          data-testid={`nav-badge-${item.page}`}
+                        >
+                          {b.exact
+                            ? b.count.toLocaleString('en-US')
+                            : b.count > 99
+                              ? '99+'
+                              : b.count}
+                        </span>
+                      ) : b.live ? (
+                        <span className="prism-seg-dot is-live" aria-hidden="true" />
+                      ) : b.warn ? (
+                        <span className="prism-seg-dot is-warn" aria-hidden="true" />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </nav>
+            ) : (
+              <button
+                type="button"
+                className="prism-omni-pill"
+                data-testid="cmd-trigger"
+                onClick={openPalette}
+                aria-label="打开全局搜索与快捷命令"
+              >
+                <span className="prism-omni-pill-main">
+                  <Search size={14} aria-hidden="true" />
+                  <span className="trunc">搜索番号、影片、页面或设置项…</span>
+                </span>
+                <span className="prism-kbd-chip">{isMac ? '⌘K' : 'Ctrl K'}</span>
+              </button>
+            )}
+          </div>
 
-          <div className="prism-omni-tools">
+          <div className="prism-island prism-omni-tools">
             <button
               type="button"
               className={`prism-stat-capsule${pendingCount > 0 ? ' is-warn-pill' : ''}`}
               onClick={() => onNavigate('review')}
               data-testid="nav-review-quick"
-              title="查看待确认队列"
+              title={`待确认队列 (${pendingCount})`}
+              aria-label={`待确认队列 ${pendingCount} 项`}
             >
-              <ListChecks size={16} aria-hidden="true" />
-              待确认 <span className="prism-counter">{pendingCount}</span>
+              <ListChecks size={15} aria-hidden="true" />
+              <span className="prism-stat-lbl">待确认</span>
+              <span className="prism-counter">{pendingCount}</span>
             </button>
             <button
               type="button"
-              className="prism-stat-capsule"
+              className={`prism-stat-capsule${offlineActiveCount > 0 ? ' is-active-pill' : ''}`}
               onClick={() => onNavigate('offline')}
               data-testid="nav-offline-quick"
-              title="查看离线下载任务"
+              title={`活跃离线下载 (${offlineActiveCount})`}
+              aria-label={`活跃离线下载 ${offlineActiveCount} 项`}
             >
-              <Download size={15} aria-hidden="true" />
-              离线 <span className="prism-counter">{offlineActiveCount}</span>
+              <Download size={14} aria-hidden="true" />
+              <span className="prism-stat-lbl">离线</span>
+              <span className="prism-counter">{offlineActiveCount}</span>
             </button>
             {topbarActions}
             {hasUpdate && onOpenUpdate ? (
               <button
                 type="button"
-                className="prism-stat-capsule"
+                className="prism-stat-capsule is-ok-pill"
                 onClick={onOpenUpdate}
                 title="有新版本可用"
               >
@@ -557,9 +749,22 @@ export function AppShell({
                 <span>有更新</span>
               </button>
             ) : null}
+            {hasSubnav ? (
+              <button
+                type="button"
+                className="prism-glass-orb"
+                data-testid="cmd-trigger"
+                aria-label="全局搜索"
+                title={`全局搜索 (${isMac ? '⌘K' : 'Ctrl K'})`}
+                onClick={openPalette}
+              >
+                <Search size={15} aria-hidden="true" />
+              </button>
+            ) : null}
+            <span className="prism-tool-sep" aria-hidden="true" />
             <button
               type="button"
-              className={`prism-stat-capsule is-priv${
+              className={`prism-glass-orb is-priv-orb${
                 prism.privacyLevel === 'strict' ? ' is-strict' : ''
               }`}
               data-testid="topbar-privacy-toggle"
@@ -568,8 +773,17 @@ export function AppShell({
               aria-label={privMeta.tip}
               onClick={handleCyclePrivacy}
             >
-              <PrivIcon size={14} aria-hidden="true" />
-              <span>{privMeta.label}</span>
+              <PrivIcon size={15} aria-hidden="true" />
+              <span
+                className={`prism-orb-dot ${
+                  prism.privacyLevel === 'strict'
+                    ? 'is-warn'
+                    : prism.privacyLevel === 'open'
+                      ? 'is-ok'
+                      : 'is-accent'
+                }`}
+                aria-hidden="true"
+              />
             </button>
             <button
               type="button"
@@ -585,22 +799,17 @@ export function AppShell({
               <button
                 ref={userMenuTriggerRef}
                 type="button"
-                className="prism-glass-orb"
+                className="prism-glass-orb prism-user-orb"
                 onClick={() => setUserMenuOpen((prev) => !prev)}
                 aria-haspopup="menu"
                 aria-expanded={userMenuOpen}
                 aria-label={`当前账号 ${displayUsername}，打开账号菜单`}
-                title={`当前账号：${displayUsername}`}
+                title={`当前账号：${displayUsername} · ${versionText}`}
                 data-testid="topbar-user-pill"
-                style={{ position: 'relative', fontWeight: 700, fontSize: '12.5px' }}
               >
                 <span>{userInitial}</span>
                 {hasCredentialAlert ? (
-                  <span
-                    className="topbar-user-dot"
-                    style={{ position: 'absolute', top: '4px', right: '4px' }}
-                    aria-hidden="true"
-                  />
+                  <span className="topbar-user-dot" aria-hidden="true" />
                 ) : null}
               </button>
 
@@ -627,7 +836,7 @@ export function AppShell({
                     }}
                   >
                     <Palette size={15} aria-hidden="true" />
-                    <span>外观与隐私</span>
+                    <span>外观隐私</span>
                   </button>
                   <button
                     type="button"
@@ -635,11 +844,11 @@ export function AppShell({
                     role="menuitem"
                     onClick={() => {
                       setUserMenuOpen(false);
-                      onNavigate('settings', 'security');
+                      onNavigate('settings', 'security&sub=account');
                     }}
                   >
                     <ShieldCheck size={15} aria-hidden="true" />
-                    <span>账号与密码</span>
+                    <span>账号安全</span>
                   </button>
                   <button
                     type="button"
@@ -708,57 +917,21 @@ export function AppShell({
           </div>
         </header>
 
-        {activeSpace.pages.length > 1 ? (
-          <nav className="prism-subnav-bar" aria-label={`${activeSpace.label}子功能导航`}>
-            <div className="prism-seg-glass">
-              {activeSpace.pages.map((item) => {
-                const Icon = item.icon;
-                const isActive = item.isActive(currentPage, currentSubTab);
-                const b = badgeForSubItem(item.key);
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    data-testid={item.testId}
-                    className={`prism-task-tab${isActive ? ' is-active' : ''}`}
-                    aria-current={isActive ? 'page' : undefined}
-                    onClick={() => onNavigate(item.page, item.tab)}
-                  >
-                    <Icon size={14} aria-hidden="true" />
-                    <span>{item.label}</span>
-                    {b.count > 0 ? (
-                      <span
-                        className={`prism-seg-badge${b.warn ? ' is-warn' : ''}`}
-                        data-testid={`nav-badge-${item.page}`}
-                      >
-                        {b.exact
-                          ? b.count.toLocaleString('en-US')
-                          : b.count > 99
-                            ? '99+'
-                            : b.count}
-                      </span>
-                    ) : b.live ? (
-                      <span className="prism-seg-dot is-live" aria-hidden="true" />
-                    ) : b.warn ? (
-                      <span className="prism-seg-dot is-warn" aria-hidden="true" />
-                    ) : null}
-                  </button>
-                );
-              })}
-            </div>
-          </nav>
-        ) : null}
-
         <main className="prism-workspace workspace">{children}</main>
       </div>
 
-      {/* 底部全幅悬浮磁吸 Dock（所有主空间带文字直达，无传统左侧栏） */}
+      {/* 底部 Fluid Magnetic Prism Dock：水银滑移底座 + 无碰撞弹簧波浪 + 去重搜索 */}
       <div className="prism-dock-anchor">
         <nav
           ref={dockRef}
           className="prism-magic-dock"
           aria-label="主功能导航栏"
         >
+          <div
+            ref={dockPillRef}
+            className="prism-dock-active-pill"
+            aria-hidden="true"
+          />
           {DOCK_SPACES.map((sp) => {
             const Icon = sp.icon;
             const isActive = activeSpace.id === sp.id;
@@ -788,30 +961,22 @@ export function AppShell({
               </button>
             );
           })}
-          <span className="prism-dock-sep" aria-hidden="true" />
           {onOpenAddOffline ? (
-            <button
-              type="button"
-              className="prism-dock-item is-icon-only prism-dock-extra-add"
-              data-testid="global-add-offline"
-              aria-label="新建离线下载"
-              title="新建离线下载"
-              onClick={onOpenAddOffline}
-            >
-              <Plus aria-hidden="true" />
-              <span className="prism-dock-tip">新建离线</span>
-            </button>
+            <>
+              <span className="prism-dock-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="prism-dock-item is-icon-only prism-dock-extra-add"
+                data-testid="global-add-offline"
+                aria-label="新建离线下载"
+                title="新建离线下载"
+                onClick={onOpenAddOffline}
+              >
+                <Plus aria-hidden="true" />
+                <span className="prism-dock-tip">新建离线</span>
+              </button>
+            </>
           ) : null}
-          <button
-            type="button"
-            className="prism-dock-item is-icon-only prism-dock-search"
-            aria-label="全局搜索"
-            title={`全局搜索 (${isMac ? '⌘K' : 'Ctrl K'})`}
-            onClick={openPalette}
-          >
-            <Search aria-hidden="true" />
-            <span className="prism-dock-tip">搜索 {isMac ? '⌘K' : 'Ctrl K'}</span>
-          </button>
         </nav>
       </div>
 

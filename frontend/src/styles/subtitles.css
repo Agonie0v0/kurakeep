@@ -15,6 +15,7 @@
 .sub-search-form {
   display: grid;
   gap: var(--sp-3);
+  max-width: 980px;
 }
 
 .sub-search-inputs {
@@ -481,16 +482,16 @@
   flex-direction: column;
   gap: 0.625rem;
   padding: 1rem 1.125rem;
-  border-radius: var(--r-panel);
-  border: 1px solid var(--content-border);
-  background: var(--content-bg);
-  box-shadow: var(--content-shadow);
+  border-radius: 16px;
+  border: 1px solid var(--prism-hairline, var(--content-border));
+  background: var(--prism-lens-soft, var(--surface-2));
   min-width: 0;
-  transition: border-color 140ms var(--ease), transform 140ms var(--ease);
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
 }
 
 .sub-provider-card:hover {
-  border-color: var(--line-strong);
+  border-color: var(--prism-hairline-hi, var(--line-strong));
+  background: var(--prism-lens-strong, var(--content-bg));
 }
 
 .sub-provider-card.is-ready {

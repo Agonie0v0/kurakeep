@@ -69,6 +69,7 @@ func parseHistoryFilter(r *http.Request) (db.HistoryFilter, error) {
 		SuspectOnly: suspectOnly,
 		MinRating:   minRating,
 		Tag:         strings.TrimSpace(q.Get("tag")),
+		Sort:        strings.TrimSpace(q.Get("sort")),
 	}, nil
 }
 

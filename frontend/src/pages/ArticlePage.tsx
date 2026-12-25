@@ -152,32 +152,58 @@ export default function ArticlePage({
 
   return (
     <div className={`article-page${embedded ? ' is-embedded' : ''}`} data-testid="article-page">
-      <header className={`article-head${embedded ? ' is-embedded' : ''}`}>
-        {embedded ? (
-          <div className="article-head-copy">
-            <h2 className="article-embedded-title">Article 联动</h2>
-          </div>
-        ) : (
+      {!embedded ? (
+        <header className="article-head">
           <h1>Article 联动</h1>
-        )}
-        <div className="article-actions">
-          {dirty ? (
-            <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(editable(config))}>
-              <RotateCcw />撤销
+          <div className="article-actions">
+            {dirty ? (
+              <Button size="sm" variant="ghost" disabled={saving} onClick={() => setDraft(editable(config))}>
+                <RotateCcw />撤销
+              </Button>
+            ) : (
+              <Button size="sm" disabled={!canPreview} loading={previewing}
+                title={canPreview ? '预览所有已启用的收件箱' : running ? '整理任务正在运行' : '连接云盘并保存收件箱和存放目录后即可预览'}
+                onClick={async () => {
+                  setPreviewing(true);
+                  try { await onPreview(); } finally { setPreviewing(false); }
+                }}><ScanEye />预览整理</Button>
+            )}
+            <Button data-testid="article-save" variant="primary" disabled={!dirty || Boolean(error)} loading={saving} onClick={() => void save()}>
+              {!saving && <Save />}保存联动
             </Button>
-          ) : (
-            <Button size="sm" disabled={!canPreview} loading={previewing}
-              title={canPreview ? '预览所有已启用的收件箱' : running ? '整理任务正在运行' : '连接云盘并保存收件箱和存放目录后即可预览'}
-              onClick={async () => {
-                setPreviewing(true);
-                try { await onPreview(); } finally { setPreviewing(false); }
-              }}><ScanEye />预览整理</Button>
-          )}
-          <Button data-testid="article-save" variant="primary" disabled={!dirty || Boolean(error)} loading={saving} onClick={() => void save()}>
-            {!saving && <Save />}保存联动
+          </div>
+        </header>
+      ) : (
+        <div className="article-embedded-bar">
+          <span className="t-meta">配置 Article 专用收件箱与板块分类映射，修改后在底部栏保存</span>
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={!canPreview}
+            loading={previewing}
+            title={
+              canPreview
+                ? '预览所有已启用的收件箱'
+                : running
+                  ? '整理任务正在运行'
+                  : dirty
+                    ? '请先保存联动配置后再预览'
+                    : '连接云盘并保存收件箱和存放目录后即可预览'
+            }
+            onClick={async () => {
+              setPreviewing(true);
+              try {
+                await onPreview();
+              } finally {
+                setPreviewing(false);
+              }
+            }}
+          >
+            <ScanEye size={14} aria-hidden="true" />
+            预览整理
           </Button>
         </div>
-      </header>
+      )}
       <nav className="article-jumps" aria-label="联动设置分区">
         {sections.map(([id, name]) => (
           <button key={id} onClick={() => {
@@ -198,7 +224,7 @@ export default function ArticlePage({
             <h2><FolderOutput />分类存放目录汇总</h2>
             <div className="u-flex u-items-center u-gap-2 u-wrap">
               <span className="t-meta">{libraries.length} 个分类已指定目录 · 与分类路由共用</span>
-              <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>
+              <Button size="sm" onClick={() => onNavigate('organize', 'routes')}>
                 前往目录与分类设置
               </Button>
             </div>
@@ -243,7 +269,7 @@ export default function ArticlePage({
       </fieldset>
       <div className="article-plan">
         <span><Clock3 />{plan}</span>
-        <button onClick={() => onNavigate('settings', 'organize')}>定时与自动化设置<ArrowUpRight /></button>
+        <button onClick={() => onNavigate('organize', 'run')}>自动整理策略<ArrowUpRight /></button>
         <button onClick={() => onNavigate('review')}>待确认<ArrowUpRight /></button>
       </div>
       <FloatingSaveBar

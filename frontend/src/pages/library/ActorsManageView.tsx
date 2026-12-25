@@ -119,6 +119,7 @@ export function ActorsManageView({
 
   // 同步 & Emby 自动回填状态
   const [syncingLib, setSyncingLib] = useState(false);
+  const [embyDrawerOpen, setEmbyDrawerOpen] = useState(false);
   const [embyStatus, setEmbyStatus] = useState<EmbySyncStatus | null>(null);
   const [embyOnlyMissing, setEmbyOnlyMissing] = useState(true);
   const [embyPush, setEmbyPush] = useState(false);
@@ -497,6 +498,19 @@ export function ActorsManageView({
             <Plus size={13} aria-hidden="true" />
             新增演员
           </Button>
+          <Button
+            size="sm"
+            variant={embyDrawerOpen || embyStatus?.running ? 'secondary' : 'ghost'}
+            aria-expanded={embyDrawerOpen || Boolean(embyStatus?.running)}
+            onClick={() => setEmbyDrawerOpen((v) => !v)}
+            data-testid="media-actors-emby-drawer-toggle"
+          >
+            <Sparkles size={13} aria-hidden="true" />
+            Emby 头像回填
+            {embyStatus?.running ? (
+              <Badge variant="brand">运行中</Badge>
+            ) : null}
+          </Button>
           {visibleSelectedActors.length >= 2 ? (
             <Button
               size="sm"
@@ -540,80 +554,91 @@ export function ActorsManageView({
         </select>
       </div>
 
-      {/* Emby 演员自动回填队列面板 */}
-      <div className="library-filters">
-        <div className="u-flex u-between u-items-center u-wrap u-gap-2">
-          <InlineRow gap="3" wrap>
-            <strong className="t-item">Emby 演员头像与简介自动回填</strong>
-            <label className="media-check-label">
-              <input
-                type="checkbox"
-                checked={embyOnlyMissing}
-                onChange={(e) => setEmbyOnlyMissing(e.target.checked)}
-              />
-              仅回填缺失项
-            </label>
-            <label className="media-check-label">
-              <input
-                type="checkbox"
-                checked={embyPush}
-                onChange={(e) => setEmbyPush(e.target.checked)}
-              />
-              推送本地信息至 Emby
-            </label>
-          </InlineRow>
-
-          <InlineRow gap="2">
-            {embyStatus?.running ? (
-              <Button
-                size="sm"
-                variant="danger"
-                onClick={() => void handleCancelEmbySync()}
-                data-testid="media-actors-emby-cancel"
-              >
-                <X size={13} aria-hidden="true" />
-                取消队列
-              </Button>
-            ) : (
-              <Button
-                size="sm"
-                variant="primary"
-                loading={startingEmby}
-                onClick={() => void handleStartEmbySync()}
-                data-testid="media-actors-emby-sync-btn"
-              >
-                <Sparkles size={13} aria-hidden="true" />
-                启动 Emby 自动回填
-              </Button>
-            )}
-          </InlineRow>
-        </div>
-
-        {embyStatus && (embyStatus.running || embyStatus.total > 0) ? (
-          <div className="u-grid u-gap-2 u-mt-3" data-testid="media-actors-emby-status">
-            <ProgressBar
-              value={embyPct}
-              tone={embyStatus.failed > 0 ? 'warn' : 'ok'}
-              minVisible={embyStatus.running}
-            />
-            <InlineRow gap="2" wrap className="t-meta tnum">
-              <Badge variant={embyStatus.running ? 'brand' : 'neutral'}>
-                {embyStatus.running ? '队列运行中' : '上次任务已结束'}
-              </Badge>
-              <span>
-                进度 {embyStatus.done} / {embyStatus.total}
-              </span>
-              <span>成功 {embyStatus.synced}</span>
-              <span>未匹配 {embyStatus.not_found}</span>
-              <span>失败 {embyStatus.failed}</span>
-              {embyStatus.current ? <span>当前：{embyStatus.current}</span> : null}
+      {/* Emby 演员自动回填队列折叠抽屉（默认收起，运行中自动展开） */}
+      {embyDrawerOpen || embyStatus?.running ? (
+        <div className="library-filters" data-testid="media-actors-emby-drawer">
+          <div className="u-flex u-between u-items-center u-wrap u-gap-2">
+            <InlineRow gap="3" wrap>
+              <strong className="t-item">Emby 演员头像与简介自动回填</strong>
+              <label className="media-check-label">
+                <input
+                  type="checkbox"
+                  checked={embyOnlyMissing}
+                  onChange={(e) => setEmbyOnlyMissing(e.target.checked)}
+                />
+                仅回填缺失项
+              </label>
+              <label className="media-check-label">
+                <input
+                  type="checkbox"
+                  checked={embyPush}
+                  onChange={(e) => setEmbyPush(e.target.checked)}
+                />
+                推送本地信息至 Emby
+              </label>
             </InlineRow>
-            {embyStatus.errors && embyStatus.errors.length > 0 ? (
-              <div className="t-meta">最近错误：{embyStatus.errors.slice(0, 3).join('；')}</div>
-            ) : null}
+
+            <InlineRow gap="2">
+              {embyStatus?.running ? (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={() => void handleCancelEmbySync()}
+                  data-testid="media-actors-emby-cancel"
+                >
+                  <X size={13} aria-hidden="true" />
+                  取消队列
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={startingEmby}
+                  onClick={() => void handleStartEmbySync()}
+                  data-testid="media-actors-emby-sync-btn"
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  启动 Emby 自动回填
+                </Button>
+              )}
+              {!embyStatus?.running ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setEmbyDrawerOpen(false)}
+                >
+                  收起
+                </Button>
+              ) : null}
+            </InlineRow>
           </div>
-        ) : null}
-      </div>
+
+          {embyStatus && (embyStatus.running || embyStatus.total > 0) ? (
+            <div className="u-grid u-gap-2 u-mt-3" data-testid="media-actors-emby-status">
+              <ProgressBar
+                value={embyPct}
+                tone={embyStatus.failed > 0 ? 'warn' : 'ok'}
+                minVisible={embyStatus.running}
+              />
+              <InlineRow gap="2" wrap className="t-meta tnum">
+                <Badge variant={embyStatus.running ? 'brand' : 'neutral'}>
+                  {embyStatus.running ? '队列运行中' : '上次任务已结束'}
+                </Badge>
+                <span>
+                  进度 {embyStatus.done} / {embyStatus.total}
+                </span>
+                <span>成功 {embyStatus.synced}</span>
+                <span>未匹配 {embyStatus.not_found}</span>
+                <span>失败 {embyStatus.failed}</span>
+                {embyStatus.current ? <span>当前：{embyStatus.current}</span> : null}
+              </InlineRow>
+              {embyStatus.errors && embyStatus.errors.length > 0 ? (
+                <div className="t-meta">最近错误：{embyStatus.errors.slice(0, 3).join('；')}</div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* 冲突扫描结果 */}
       {showConflicts ? (
@@ -719,7 +744,7 @@ export function ActorsManageView({
             return (
               <div
                 key={actor.id}
-                className={`media-actor-card crystal-lens poster-card${checked ? ' is-selected' : ''}`}
+                className={`media-actor-card poster-card${checked ? ' is-selected' : ''}`}
                 data-testid={`media-actor-card-${actor.id}`}
               >
                 <div className="u-flex u-between u-items-start u-gap-2">

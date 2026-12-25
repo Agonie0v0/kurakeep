@@ -439,7 +439,7 @@ export function LibraryRootsView({
             const cat = getMeta(r.category_id);
             const isScanning = scanningId === r.id;
             return (
-              <div className="media-root-card crystal-lens" key={r.id} data-testid={`media-root-card-${r.id}`}>
+              <div className="media-root-card" key={r.id} data-testid={`media-root-card-${r.id}`}>
                 <div className="u-flex u-between u-items-start u-gap-2">
                   <div className="u-min-w-0">
                     <div className="t-section trunc" title={r.name}>

@@ -5,7 +5,6 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Star,
-  Users,
   X,
 } from 'lucide-react';
 import { HistoryDetailDrawer } from '../components/HistoryDetailDrawer';
@@ -614,15 +613,9 @@ function embyStatusBadge(status?: string) {
         actions={
           <>
             {onNavigate ? (
-              <>
-                <Button size="sm" variant="ghost" onClick={() => onNavigate('actors')}>
-                  <Users size={14} aria-hidden="true" />
-                  演员管理
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => onNavigate('maintenance', 'backfill')}>
-                  缺失补齐
-                </Button>
-              </>
+              <Button size="sm" variant="ghost" onClick={() => onNavigate('maintenance', 'backfill')}>
+                缺失补齐
+              </Button>
             ) : null}
             {isLocal ? (
               <div className="library-export" role="group" aria-label="导出影片记录">

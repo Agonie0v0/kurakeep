@@ -1,7 +1,7 @@
 /* ============================================================================
-   KuraKeep — Spatial Full-Width Glass Shell & Magnetic Dock Stylesheet
-   Resolution & DPI Agnostic: adapts smoothly across 4K, 2K@100%/125%/150%,
-   1080p@100%/125%/150%, 1440px, 1280px, Tablet & Mobile (390px)
+   KuraKeep — Spatial Floating Three-Island Shell & Fluid Magnetic Prism Dock
+   Two-tier container width (1720px wide workbench / 1240px reading studio),
+   Two-level glass surface hierarchy, and collision-free spring Dock physics.
    ============================================================================ */
 
 :root {
@@ -9,45 +9,65 @@
   --dyn-b: #3b82f6;
   --dyn-c: #ec4899;
 
-  --prism-action: linear-gradient(125deg, var(--accent), color-mix(in srgb, var(--accent) 86%, var(--ink)));
-  --prism-action-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 20%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, .17);
-  --prism-top-h: 4.25rem;
+  --prism-action: linear-gradient(125deg, var(--accent), color-mix(in srgb, var(--accent) 84%, var(--ink)));
+  --prism-action-shadow:
+    0 5px 14px color-mix(in srgb, var(--accent) 24%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  --prism-top-h: 4.15rem;
   --prism-alpha: var(--lg-opacity, 0.68);
   --prism-lens: rgba(255, 255, 255, min(0.88, calc(var(--prism-alpha) + 0.1)));
   --prism-lens-strong: rgba(255, 255, 255, min(0.95, calc(var(--prism-alpha) + 0.24)));
   --prism-lens-soft: rgba(255, 255, 255, max(0.38, calc(var(--prism-alpha) - 0.18)));
-  --prism-border: rgba(255, 255, 255, 0.9);
+  --prism-border: rgba(255, 255, 255, 0.92);
   --prism-hairline: rgba(16, 26, 52, 0.085);
   --prism-hairline-hi: rgba(16, 26, 52, 0.16);
   --prism-shadow:
-    0 8px 25px rgba(16, 28, 60, 0.055),
-    0 2px 6px rgba(16, 28, 60, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95);
-  --prism-dock-bg: rgba(255, 255, 255, 0.8);
+    0 10px 28px rgba(16, 28, 60, 0.06),
+    0 2px 6px rgba(16, 28, 60, 0.038),
+    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  --prism-dock-bg: rgba(255, 255, 255, 0.82);
   --prism-dock-shadow:
-    0 20px 54px rgba(15, 23, 42, 0.17),
-    0 4px 14px rgba(15, 23, 42, 0.08),
+    0 20px 54px rgba(15, 23, 42, 0.16),
+    0 4px 14px rgba(15, 23, 42, 0.075),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
+  --prism-dock-pill: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--dyn-b) 15%, rgba(255, 255, 255, 0.96)),
+    color-mix(in srgb, var(--dyn-c) 12%, rgba(255, 255, 255, 0.96))
+  );
+  --prism-dock-pill-border: color-mix(in srgb, var(--dyn-b) 34%, rgba(255, 255, 255, 0.92));
+  --prism-dock-pill-shadow:
+    0 6px 18px color-mix(in srgb, var(--dyn-b) 20%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.98);
   --prism-hi-shadow: 0 28px 72px rgba(10, 18, 42, 0.24);
   --prism-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --prism-fluid: cubic-bezier(0.32, 0.72, 0, 1);
   --prism-spring: cubic-bezier(0.34, 1.42, 0.64, 1);
 }
 
 :root[data-theme="dark"] {
   --prism-lens: rgba(17, 23, 39, min(0.85, calc(var(--prism-alpha) + 0.08)));
   --prism-lens-strong: rgba(22, 30, 52, min(0.94, calc(var(--prism-alpha) + 0.24)));
-  --prism-lens-soft: rgba(14, 20, 34, max(0.4, calc(var(--prism-alpha) - 0.14)));
+  --prism-lens-soft: rgba(14, 20, 34, max(0.42, calc(var(--prism-alpha) - 0.14)));
   --prism-border: rgba(255, 255, 255, 0.15);
   --prism-hairline: rgba(210, 226, 255, 0.11);
   --prism-hairline-hi: rgba(210, 226, 255, 0.22);
   --prism-shadow:
-    0 12px 34px rgba(0, 0, 0, 0.23),
+    0 12px 34px rgba(0, 0, 0, 0.28),
     inset 0 1px 0 rgba(255, 255, 255, 0.11);
-  --prism-dock-bg: rgba(15, 21, 37, 0.84);
+  --prism-dock-bg: rgba(15, 21, 37, 0.85);
   --prism-dock-shadow:
     0 26px 64px rgba(0, 0, 0, 0.68),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    inset 0 1px 0 rgba(255, 255, 255, 0.17);
+  --prism-dock-pill: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--dyn-b) 34%, #18233c),
+    color-mix(in srgb, var(--dyn-c) 26%, #18233c)
+  );
+  --prism-dock-pill-border: color-mix(in srgb, var(--dyn-b) 48%, rgba(255, 255, 255, 0.2));
+  --prism-dock-pill-shadow:
+    0 8px 22px color-mix(in srgb, var(--dyn-b) 32%, rgba(0, 0, 0, 0.48)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
   --prism-hi-shadow: 0 32px 84px rgba(0, 0, 0, 0.72);
 }
 
@@ -84,7 +104,7 @@
   position: absolute;
   inset: 0;
   background: linear-gradient(170deg, transparent, var(--bg-a) 90%);
-  opacity: .67;
+  opacity: 0.65;
 }
 .prism-fallback-aura {
   position: absolute;
@@ -101,10 +121,10 @@
   width: 100%;
   height: 100%;
   display: block;
-  opacity: 0.7;
+  opacity: 0.72;
 }
 
-/* ---------- Full-Width Fluid Spatial Shell (Zero Traditional Sidebar) ---------- */
+/* ---------- Two-Tier Spatial Shell (Wide 1720px / Reading 1240px) ---------- */
 .prism-app {
   position: relative;
   z-index: 1;
@@ -112,9 +132,9 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: min(96vw, 2280px);
+  max-width: min(95vw, 1720px);
   margin: 0 auto;
-  padding: clamp(10px, 1.2dvh, 16px) clamp(12px, 1.5vw, 26px) clamp(76px, 8.2dvh, 92px);
+  padding: clamp(10px, 1.2dvh, 16px) clamp(12px, 1.5vw, 24px) clamp(82px, 8.8dvh, 98px);
   overflow-x: clip;
 }
 
@@ -131,9 +151,42 @@
   margin: 0;
 }
 
+/* Shared semantic container helpers for form/reading pages & wide workbenches */
+.prism-reading-shell {
+  width: 100%;
+  max-width: 1240px;
+  margin-inline: auto;
+  min-width: 0;
+}
+.prism-wide-shell {
+  width: 100%;
+  max-width: 1480px;
+  margin-inline: auto;
+  min-width: 0;
+}
+
+/* Unified Dark Terminal Code Box (NFO / curl / JSON previews) */
+.prism-code-term {
+  margin: 0;
+  padding: 13px 15px;
+  border-radius: 14px;
+  background: rgba(9, 13, 24, 0.93);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 10px 26px rgba(6, 10, 24, 0.22);
+  color: #dce8ff;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.62;
+  overflow-x: auto;
+  white-space: pre;
+  tab-size: 2;
+}
+
 /* Keep Toast notifications cleanly above the Magnetic Dock */
 .kk-toast-stack {
-  bottom: 84px !important;
+  bottom: 88px !important;
   z-index: 260;
 }
 .app-toast {
@@ -143,63 +196,65 @@
   box-shadow: var(--prism-hi-shadow) !important;
 }
 
-/* ---------- Floating Top Omni-Bar ---------- */
+/* ---------- Floating Three-Island Top Omni-Bar ---------- */
 .prism-omni-bar {
   position: sticky;
   top: clamp(8px, 1dvh, 12px);
   z-index: 40;
   display: grid;
-  grid-template-columns: minmax(max-content, 1fr) minmax(190px, 35%) minmax(max-content, 1fr);
+  grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
-  gap: 16px;
-  margin-bottom: clamp(12px, 1.7dvh, 20px);
+  gap: 12px;
+  margin-bottom: clamp(14px, 1.9dvh, 22px);
+  pointer-events: none;
+}
+
+.prism-island {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  padding: 4px 6px;
+  border-radius: 999px;
   background: var(--prism-lens);
   border: 1px solid var(--prism-border);
   box-shadow: var(--prism-shadow), 0 0 0 1px var(--prism-hairline);
-  border-radius: 20px;
-  padding: 7px 10px;
-  backdrop-filter: blur(28px) saturate(165%);
-  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  backdrop-filter: blur(26px) saturate(185%);
+  -webkit-backdrop-filter: blur(26px) saturate(185%);
+  min-width: 0;
 }
 
+/* Left Brand Island */
 .prism-brand-gem {
-  display: inline-flex;
-  align-items: center;
   justify-self: start;
   gap: 9px;
-  height: 38px;
-  padding: 0 6px 0 0;
+  padding: 4px 14px 4px 5px;
   color: var(--ink);
-  border-radius: 12px;
+  transition: background 0.18s, transform 0.16s var(--prism-ease);
 }
-.prism-brand-gem:hover .prism-gem-icon { transform: rotate(-6deg); }
+.prism-brand-gem:hover {
+  background: var(--prism-lens-strong);
+}
+.prism-brand-gem:hover .prism-gem-icon {
+  transform: rotate(-7deg) scale(1.04);
+}
 .prism-brand-title {
-  font-size: 17px;
-  font-weight: 740;
+  font-size: 15.5px;
+  font-weight: 760;
   letter-spacing: -0.025em;
-  white-space: nowrap;
-}
-.prism-brand-ver {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 1.5px 6px;
-  border-radius: 999px;
-  background: var(--prism-lens-soft);
-  border: 1px solid var(--prism-hairline);
-  color: var(--muted);
   white-space: nowrap;
 }
 .prism-gem-icon {
   width: 34px;
   height: 34px;
-  border-radius: 11px;
-  transition: transform .24s var(--prism-ease);
+  border-radius: 50%;
+  transition: transform 0.26s var(--prism-ease);
   display: grid;
   place-items: center;
   background: linear-gradient(135deg, var(--dyn-a), var(--dyn-c) 52%, var(--dyn-b));
   color: #fff;
-  box-shadow: 0 4px 14px color-mix(in srgb, var(--dyn-b) 42%, transparent);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--dyn-b) 40%, transparent);
   flex: none;
 }
 .prism-live-pulse {
@@ -217,28 +272,37 @@
 }
 @keyframes prism-pulse {
   0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.28); opacity: 0.72; }
+  50% { transform: scale(1.26); opacity: 0.72; }
+}
+
+/* Center Morphing Island: Search Pill (Overview) <-> Sliding Glass Subnav (Sub-spaces) */
+.prism-center-island {
+  justify-self: center;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 4px 5px;
 }
 
 .prism-omni-pill {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  height: 38px;
+  gap: 14px;
+  height: 34px;
+  width: clamp(250px, 28vw, 410px);
+  max-width: 100%;
   min-width: 0;
-  padding: 0 8px 0 14px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--surface-2) 72%, transparent);
-  border: 1px solid var(--prism-hairline);
+  padding: 0 6px 0 12px;
+  border-radius: 999px;
+  background: transparent;
   color: var(--ink-2);
   font-size: 13px;
-  transition: background .2s, border-color .2s;
+  transition: color 0.18s, background 0.18s;
 }
 .prism-omni-pill:hover,
 .prism-omni-pill:focus-visible {
-  background: var(--prism-lens-strong);
-  border-color: var(--accent-line);
+  color: var(--ink);
+  background: var(--prism-lens-soft);
 }
 .prism-omni-pill-main {
   display: inline-flex;
@@ -250,7 +314,8 @@
 .prism-kbd-chip {
   font-family: var(--mono);
   font-size: 10.5px;
-  padding: 3px 8px;
+  font-weight: 640;
+  padding: 2.5px 8px;
   border-radius: 999px;
   background: var(--prism-lens-soft);
   border: 1px solid var(--prism-hairline);
@@ -258,75 +323,192 @@
   white-space: nowrap;
 }
 
+/* Integrated Sliding Sub-navigation inside Center Island */
+.prism-subnav-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.prism-subnav-track::-webkit-scrollbar {
+  display: none;
+}
+.prism-subnav-slider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 999px;
+  background: var(--prism-lens-strong);
+  box-shadow:
+    0 2px 10px rgba(15, 23, 42, 0.1),
+    inset 0 1px 0 var(--prism-border);
+  transition: transform 0.28s var(--prism-fluid), width 0.28s var(--prism-fluid), opacity 0.18s;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+}
+:root[data-theme="dark"] .prism-subnav-slider {
+  background: linear-gradient(
+    125deg,
+    color-mix(in srgb, var(--dyn-b) 34%, #18233a),
+    color-mix(in srgb, var(--dyn-c) 26%, #18233a)
+  );
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--dyn-b) 28%, rgba(0, 0, 0, 0.4));
+}
+.prism-subtab-btn {
+  position: relative;
+  z-index: 1;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--ink-2);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.18s;
+}
+.prism-subtab-btn:hover {
+  color: var(--ink);
+}
+.prism-subtab-btn.is-active {
+  color: var(--ink);
+  font-weight: 680;
+}
+:root[data-theme="dark"] .prism-subtab-btn.is-active {
+  color: #ffffff;
+}
+
+/* Right Tools Island */
 .prism-omni-tools {
   justify-self: end;
-  display: flex;
-  align-items: center;
-  gap: 7px;
+  gap: 4px;
+  padding: 4px 5px;
+}
+.prism-tool-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--prism-hairline-hi);
+  margin: 0 2px;
+  flex: none;
 }
 .prism-glass-orb {
-  width: 36px;
-  height: 36px;
+  position: relative;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: var(--prism-lens);
-  backdrop-filter: blur(24px) saturate(190%);
-  -webkit-backdrop-filter: blur(24px) saturate(190%);
+  backdrop-filter: blur(22px) saturate(185%);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
   box-shadow:
     inset 0 1px 0 var(--prism-border),
     inset 0 0 0 1px var(--prism-hairline),
     var(--prism-shadow);
   color: var(--ink-2);
-  transition: transform 0.18s var(--prism-ease), background 0.2s, color 0.2s;
+  transition: transform 0.16s var(--prism-ease), background 0.18s, color 0.18s;
 }
 .prism-omni-tools .prism-glass-orb {
   box-shadow: none;
   background: transparent;
   backdrop-filter: none;
-}
-.prism-omni-tools .topbar-user-wrap .prism-glass-orb {
-  color: var(--accent);
-  background: var(--accent-soft);
+  -webkit-backdrop-filter: none;
 }
 .prism-omni-tools .prism-glass-orb:hover,
 .prism-glass-orb:hover {
   background: var(--prism-lens-strong);
   color: var(--ink);
-  transform: translateY(-1.5px);
 }
+.prism-omni-tools .prism-glass-orb.is-strict {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.prism-omni-tools .prism-user-orb {
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 720;
+  font-size: 12.5px;
+}
+.prism-omni-tools .prism-user-orb:hover {
+  background: color-mix(in srgb, var(--accent-soft) 80%, var(--accent));
+  color: var(--accent);
+}
+.prism-user-orb .topbar-user-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.prism-orb-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1.5px solid var(--prism-lens-strong);
+}
+.prism-orb-dot.is-accent { background: var(--accent); }
+.prism-orb-dot.is-warn { background: var(--warn); }
+.prism-orb-dot.is-ok { background: var(--ok); }
+
 .prism-stat-capsule {
-  height: 36px;
-  padding: 0 8px;
-  border-radius: 10px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  font-weight: 540;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 560;
   color: var(--ink-2);
   white-space: nowrap;
-  transition: background .2s, color .2s;
+  transition: background 0.18s, color 0.18s;
 }
 .prism-counter {
-  min-width: 1.4rem;
-  padding: 2px 5px;
-  font-size: 12px;
-  font-weight: 650;
+  min-width: 1.35rem;
+  padding: 1px 5px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 680;
   font-variant-numeric: tabular-nums;
+  text-align: center;
   color: var(--ink);
   background: var(--prism-hairline);
-  border-radius: 7px;
+  border-radius: 999px;
 }
-.prism-stat-capsule:hover { background: var(--prism-lens-strong); color: var(--ink); }
+.prism-stat-capsule:hover {
+  background: var(--prism-lens-strong);
+  color: var(--ink);
+}
 .prism-stat-capsule.is-warn-pill {
   background: var(--warn-soft);
   color: var(--warn);
 }
-.prism-stat-capsule.is-strict {
+.prism-stat-capsule.is-warn-pill .prism-counter {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+.prism-stat-capsule.is-active-pill {
   background: var(--accent-soft);
   color: var(--accent);
+}
+.prism-stat-capsule.is-active-pill .prism-counter {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+.prism-stat-capsule.is-ok-pill {
+  background: var(--ok-soft);
+  color: var(--ok);
 }
 .prism-stat-dot {
   width: 7px;
@@ -335,21 +517,7 @@
   flex: none;
 }
 
-/* Navigation between tasks. Views within the current task live in the page header. */
-.prism-subnav-bar {
-  margin: 0 0 clamp(12px, 1.8dvh, 22px);
-  border-bottom: 1px solid var(--prism-hairline-hi);
-}
-.prism-subnav-bar .prism-seg-glass {
-  background: none;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  border-radius: 0;
-  padding: 0;
-  gap: clamp(6px, 1.15vw, 20px);
-  display: flex;
-}
+/* Segmented Glass Control (reused inside pages) */
 .prism-seg-glass {
   display: inline-flex;
   align-items: center;
@@ -399,41 +567,15 @@
   );
   color: #fff;
 }
-.prism-subnav-bar .prism-task-tab {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 7px 10px 12px;
-  font-size: 14px;
-  font-weight: 560;
-  color: var(--ink-2);
-  white-space: nowrap;
-  transition: color .18s;
-}
-.prism-subnav-bar .prism-task-tab::after {
-  content: '';
-  position: absolute;
-  inset: auto 5px 0;
-  height: 3px;
-  background: currentColor;
-  border-radius: 3px 3px 0 0;
-  transform: scaleX(0);
-  transition: transform .25s var(--prism-ease);
-}
-.prism-subnav-bar .prism-task-tab:hover, .prism-subnav-bar .prism-task-tab.is-active { color: var(--accent); }
-.prism-subnav-bar .prism-task-tab.is-active { font-weight: 680; }
-.prism-subnav-bar .prism-task-tab.is-active::after { transform: scaleX(1); }
 .prism-seg-badge {
-  min-width: 18px;
-  height: 18px;
+  min-width: 17px;
+  height: 17px;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
   font-family: var(--mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   display: inline-grid;
   place-items: center;
@@ -443,8 +585,8 @@
   color: var(--warn);
 }
 .prism-seg-dot {
-  width: 7px;
-  height: 7px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 50%;
   flex: none;
 }
@@ -456,7 +598,7 @@
   background: var(--warn);
 }
 
-/* ---------- Signature Floating Magnetic Dock (All Labels Visible on Desktop!) ---------- */
+/* ---------- Fluid Magnetic Prism Dock (Liquid Mercury Pill + Collision-Free Wave) ---------- */
 .prism-dock-anchor {
   position: fixed;
   left: 0;
@@ -470,73 +612,106 @@
 }
 .prism-magic-dock {
   pointer-events: auto;
+  position: relative;
   display: inline-flex;
   align-items: flex-end;
-  gap: 4px;
+  gap: 5px;
   padding: 6px 8px;
-  border-radius: 24px;
+  border-radius: 25px;
   background: var(--prism-dock-bg);
   backdrop-filter: blur(32px) saturate(210%);
   -webkit-backdrop-filter: blur(32px) saturate(210%);
+  border: 1px solid var(--prism-border);
   box-shadow:
     var(--prism-dock-shadow),
-    inset 0 0 0 1px var(--prism-hairline);
+    0 0 0 1px var(--prism-hairline);
+}
+.prism-dock-active-pill {
+  position: absolute;
+  bottom: 6px;
+  left: 0;
+  height: 46px;
+  border-radius: 17px;
+  background: var(--prism-dock-pill);
+  border: 1px solid var(--prism-dock-pill-border);
+  box-shadow: var(--prism-dock-pill-shadow);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: transform 0.36s var(--prism-fluid), width 0.36s var(--prism-fluid), opacity 0.2s;
+}
+.prism-dock-active-pill::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 3px;
+  width: 16px;
+  height: 2.5px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--dyn-b), var(--dyn-c));
 }
 .prism-dock-sep {
   width: 1px;
-  height: 24px;
+  height: 26px;
   align-self: center;
   background: var(--prism-hairline-hi);
   margin: 0 3px;
 }
 .prism-dock-item {
   position: relative;
-  height: 42px;
-  padding: 0 13px;
-  border-radius: 15px;
+  z-index: 1;
+  width: 60px;
+  height: 46px;
+  padding: 0 4px;
+  border-radius: 17px;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 2.5px;
   background: transparent;
   border: 1px solid transparent;
   color: var(--ink-2);
   transform-origin: bottom center;
-  transition:
-    transform 0.2s var(--prism-ease),
-    background 0.2s,
-    color 0.18s,
-    box-shadow 0.2s,
-    border-color 0.2s;
-  will-change: transform;
+  transition: color 0.18s, background 0.18s, border-color 0.18s;
+  will-change: transform, margin;
 }
 .prism-dock-item.is-icon-only {
   width: 42px;
   padding: 0;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-line);
 }
-.prism-dock-item:hover {
-  background: var(--prism-lens-strong);
-  color: var(--ink);
-  border-color: var(--prism-hairline-hi);
-}
-.prism-dock-item svg {
-  width: 17px;
-  height: 17px;
-  flex: none;
-}
-.prism-dock-lbl {
-  font-size: 12.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.prism-dock-item.is-active {
+.prism-dock-item.is-icon-only:hover {
   background: var(--prism-action);
   color: var(--on-accent);
   border-color: transparent;
   box-shadow: var(--prism-action-shadow);
 }
+.prism-dock-item:not(.is-icon-only):not(.is-active):hover {
+  color: var(--ink);
+}
+.prism-dock-item svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.prism-dock-lbl {
+  font-size: 10.5px;
+  font-weight: 640;
+  line-height: 1;
+  white-space: nowrap;
+}
+.prism-dock-item.is-active {
+  color: var(--accent);
+}
+:root[data-theme="dark"] .prism-dock-item.is-active {
+  color: #ffffff;
+}
 .prism-dock-item.is-active .prism-dock-lbl {
-  font-weight: 680;
+  font-weight: 700;
 }
 .prism-dock-tip {
   position: absolute;
@@ -562,20 +737,20 @@
 }
 .prism-dock-badge {
   position: absolute;
-  top: -4px;
-  right: -4px;
-  min-width: 17px;
-  height: 17px;
+  top: -3px;
+  right: 4px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 4px;
   border-radius: 999px;
   background: var(--accent);
   color: #fff;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   display: grid;
   place-items: center;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.4);
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.36);
 }
 .prism-dock-badge.is-warn {
   background: var(--danger);
@@ -586,7 +761,7 @@
   box-shadow: 0 2px 8px rgba(16, 185, 129, 0.45);
 }
 
-/* ---------- Crystal Lens Cards & Global Surface Skinning ---------- */
+/* ---------- Two-Level Glass Surface Hierarchy (L1 Card + L2 Recessed Well) ---------- */
 .crystal-lens,
 .prism-app .settings-section,
 .prism-app .kk-section,
@@ -604,41 +779,56 @@
   box-shadow: var(--prism-shadow);
   transition: box-shadow 0.22s var(--prism-ease), border-color 0.22s, background 0.2s;
 }
-.prism-app .settings-section .kk-group,
-.prism-app .kk-section .kk-group,
-.prism-app .crystal-lens .kk-group {
-  background: var(--prism-lens-strong);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  box-shadow: inset 0 1px 0 var(--prism-border);
-  border-radius: 15px;
-}
+
+/* Fix global double-padding bug when Panel/Section combines with .crystal-lens */
 .crystal-lens {
   padding: 15px 17px;
   overflow: hidden;
 }
+.prism-app .panel.crystal-lens,
+.prism-app .settings-section.crystal-lens,
+.prism-app .kk-section.crystal-lens {
+  padding: 0;
+}
+
+/* L2 inner surfaces stay calm & non-nested (never double glowing glass) */
+.prism-app .settings-section .kk-group,
+.prism-app .kk-section .kk-group,
+.prism-app .crystal-lens .kk-group,
+.prism-app .panel .kk-group,
+.prism-app .panel .crystal-lens {
+  background: var(--prism-lens-soft);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: inset 0 1px 0 var(--prism-border);
+  border-radius: 14px;
+}
+.prism-app .panel .crystal-lens::before {
+  display: none;
+}
+
 .crystal-lens::before {
   content: '';
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: 1.5px;
+  padding: 1.25px;
   background: radial-gradient(
-    290px circle at var(--mx, 50%) var(--my, 0%),
-    color-mix(in srgb, var(--dyn-a) 76%, #fff),
-    color-mix(in srgb, var(--dyn-b) 66%, transparent) 46%,
+    280px circle at var(--mx, 50%) var(--my, 0%),
+    color-mix(in srgb, var(--dyn-a) 72%, #fff),
+    color-mix(in srgb, var(--dyn-b) 62%, transparent) 46%,
     transparent 74%
   );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   pointer-events: none;
-  opacity: 0.4;
+  opacity: 0.34;
   transition: opacity 0.22s;
 }
 @media (hover: hover) and (pointer: fine) {
   .crystal-lens:hover::before {
-    opacity: 0.94;
+    opacity: 0.88;
   }
 }
 
@@ -658,15 +848,14 @@
 }
 .prism-app .btn-primary:hover:not(:disabled),
 .prism-btn.is-prism:hover:not(:disabled) {
-  filter: brightness(1.04);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 16px color-mix(in srgb, var(--accent) 24%, transparent);
+  filter: brightness(1.05);
+  box-shadow: 0 7px 18px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 .prism-btn.is-prism::after {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(110deg, transparent 28%, rgba(255, 255, 255, 0.4) 50%, transparent 72%);
+  background: linear-gradient(110deg, transparent 28%, rgba(255, 255, 255, 0.38) 50%, transparent 72%);
   transform: translateX(-110%);
   animation: prism-shimmer 4s ease-in-out infinite;
 }
@@ -679,7 +868,7 @@
   border-radius: 999px;
   background: var(--prism-lens-strong);
   border-color: var(--prism-hairline-hi);
-  box-shadow: inset 0 1px 0 var(--prism-border), 0 3px 10px rgba(15, 23, 42, 0.06);
+  box-shadow: inset 0 1px 0 var(--prism-border), 0 3px 10px rgba(15, 23, 42, 0.055);
 }
 .prism-app .btn-danger-solid {
   border-radius: 999px;
@@ -696,6 +885,7 @@
 }
 .prism-app .pop.topbar-user-menu {
   background: var(--surface-solid);
+  transform-origin: top right;
   max-height: calc(100dvh - 155px - env(safe-area-inset-bottom));
   overflow-y: auto;
 }
@@ -792,10 +982,10 @@
 
 /* Smooth View Entrance */
 .prism-view-glide {
-  animation: prism-glide-up 0.24s var(--prism-ease) both;
+  animation: prism-glide-up 0.22s var(--prism-ease) both;
 }
 @keyframes prism-glide-up {
-  from { opacity: 0; transform: translateY(7px); }
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: none; }
 }
 
@@ -837,100 +1027,100 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.prism-app :is(.prism-task-tab, .prism-seg-btn, .section-tab):focus-visible { outline-offset: -2px; }
+.prism-app :is(.prism-subtab-btn, .prism-seg-btn, .section-tab):focus-visible {
+  outline-offset: -2px;
+}
 
-/* Narrow workspaces keep search on the top row and the six Dock labels visible. */
-@media (max-width: 1340px) {
-  .prism-omni-bar { grid-template-columns: auto minmax(0, 1fr) auto; }
+/* ---------- Responsive Breakpoints ---------- */
+@media (max-width: 1240px) {
+  .prism-stat-lbl { display: none; }
+  .prism-stat-capsule { padding: 0 7px; gap: 4px; }
+  .prism-subtab-btn { padding: 0 10px; font-size: 12px; }
 }
-@media (max-width: 1060px) {
-  .prism-brand-ver, .prism-kbd-chip { display: none; }
-  .prism-omni-tools { gap: 2px; }
-  .prism-stat-capsule { padding: 0 6px; }
+@media (max-width: 1020px) {
+  .prism-omni-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+  }
+  .prism-kbd-chip { display: none; }
+  .prism-omni-pill { width: clamp(160px, 26vw, 280px); }
 }
-@media (max-width: 920px) {
-  .prism-omni-bar { gap: 8px; }
-  .prism-stat-capsule.is-priv { width: 36px; padding: 0; justify-content: center; }
-  .prism-stat-capsule.is-priv span { display: none; }
+@media (max-width: 860px) {
+  .prism-omni-bar {
+    grid-template-columns: auto 1fr;
+    row-gap: 8px;
+  }
+  .prism-brand-gem { grid-column: 1; grid-row: 1; }
+  .prism-omni-tools { grid-column: 2; grid-row: 1; justify-self: end; }
+  .prism-center-island {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    width: 100%;
+    justify-content: center;
+  }
+  .prism-omni-pill { width: 100%; }
+  .prism-subnav-track { width: 100%; justify-content: flex-start; }
   .page-head.has-views { gap: 10px; }
   .page-head.has-views > .section-tabs { order: 3; }
 }
 @media (max-width: 767px) {
   .prism-app {
     max-width: 100%;
-    padding: 9px 12px calc(80px + env(safe-area-inset-bottom));
+    padding: 9px 12px calc(84px + env(safe-area-inset-bottom));
   }
-  .prism-omni-bar {
-    padding: 5px 6px;
-    border-radius: 16px;
-    margin-bottom: 10px;
-    grid-template-columns: 1fr auto auto;
-    gap: 2px;
+  .prism-island {
+    height: 40px;
+    padding: 3px 5px;
   }
-  .prism-omni-pill {
-    width: 36px;
-    height: 36px;
-    justify-content: center;
-    background: none;
-    border: 0;
-    padding: 0;
-  }
-  .prism-omni-pill-main { flex: none; }
-  .prism-omni-pill-main .trunc, .prism-stat-capsule:not(.is-priv) { display: none; }
-  .prism-brand-gem { gap: 7px; }
-  .prism-brand-title { font-size: 15px; }
-  .prism-gem-icon { width: 31px; height: 31px; }
-  .prism-subnav-bar .prism-seg-glass { gap: 2px; }
-  .prism-subnav-bar .prism-task-tab { font-size: 13px; padding: 8px 10px 11px; }
-  .prism-subnav-bar { margin-bottom: 12px; }
+  .prism-brand-gem { padding: 3px 10px 3px 4px; gap: 7px; }
+  .prism-brand-title { font-size: 14.5px; }
+  .prism-gem-icon { width: 30px; height: 30px; }
+  .prism-stat-capsule { display: none; }
+  .prism-tool-sep { display: none; }
+  .prism-subtab-btn { height: 32px; padding: 0 10px; font-size: 12px; }
+  .prism-subtab-btn svg { display: none; }
   .prism-magic-dock {
     width: min(100%, 480px);
     padding: 5px;
     gap: 2px;
-    border-radius: 20px;
+    border-radius: 21px;
   }
-  .prism-dock-item, .prism-dock-item.is-icon-only {
-    height: 48px;
+  .prism-dock-active-pill {
+    bottom: 5px;
+    height: 46px;
+    border-radius: 15px;
+  }
+  .prism-dock-item,
+  .prism-dock-item.is-icon-only {
+    height: 46px;
     width: auto;
     min-width: 0;
     flex: 1;
     flex-direction: column;
-    gap: 3px;
+    gap: 2.5px;
     padding: 0;
-    border-radius: 14px;
+    border-radius: 15px;
   }
-  .prism-dock-item svg { width: 18px; height: 18px; }
-  .prism-dock-lbl { font-size: 11px; line-height: 1.2; }
-  .prism-dock-badge { top: -4px; right: 0; }
-  .prism-dock-extra-add { color: var(--accent); background: var(--accent-soft); }
-  .prism-dock-sep, .prism-dock-item.prism-dock-search { display: none; }
+  .prism-dock-item svg { width: 17px; height: 17px; }
+  .prism-dock-lbl { font-size: 10.5px; line-height: 1.15; }
+  .prism-dock-badge { top: -3px; right: 2px; }
+  .prism-dock-sep,
   .prism-dock-tip { display: none; }
   .page-head.has-views > .section-tabs { width: 100%; }
   .page-head.has-views .section-tab { flex: 1 0 auto; padding-inline: 10px; }
   .page-head.has-views > .page-actions { margin-left: 0; }
   .page-head.has-views { justify-content: space-between; }
 }
-@media (max-width: 600px) {
-  .prism-subnav-bar .prism-task-tab { flex: 1 0 auto; padding-inline: 6px; }
-  .prism-subnav-bar .prism-seg-glass:has(> :nth-child(4)) .prism-task-tab { flex-direction: column; gap: 4px; font-size: 12px; }
-  .prism-subnav-bar .prism-seg-glass:has(> :nth-child(4)) :is(.prism-seg-badge, .prism-seg-dot) {
-    position: absolute;
-    right: 0;
-    top: 0;
-  }
-}
 @media (max-width: 480px) {
   .page-head.has-views > .section-tabs { flex-wrap: wrap; }
-  .page-head.has-views .section-tab { padding-inline: 6px; font-size: .75rem; }
+  .page-head.has-views .section-tab { padding-inline: 6px; font-size: 0.75rem; }
   .page-head.has-views .section-tabs:has(> :nth-child(4)) .section-tab { flex-basis: 40%; }
   .page-head.has-views .section-tabs:has(> :nth-child(5)) .section-tab { flex-basis: 29%; }
-  .logs-live-panel .seg > button { padding-inline: .4rem; }
+  .logs-live-panel .seg > button { padding-inline: 0.4rem; }
 }
 @media (max-width: 359px) {
   .prism-live-pulse { display: none; }
-  .prism-subnav-bar .prism-task-tab { padding-inline: 3px; }
   .prism-dock-item.prism-dock-extra-add { display: none; }
-  .prism-omni-tools, .prism-omni-bar { gap: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -940,5 +1130,9 @@
   .prism-seg-dot.is-live,
   .prism-view-glide {
     animation: none !important;
+  }
+  .prism-dock-active-pill,
+  .prism-subnav-slider {
+    transition: none !important;
   }
 }

@@ -32,11 +32,6 @@ import {
 import { ApiError, api } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
 import { formatBytes } from '../../lib/format';
-import {
-  PRIVACY_LEVEL_META,
-  usePrismState,
-  type PrivacyLevel,
-} from '../../lib/prism-bus';
 import type { MediaItem, MediaRoot } from '../../types/api';
 import { LibraryPager } from './LibraryPager';
 import { MediaDetailDrawer, mediaItemCoverSources } from './MediaDetailDrawer';
@@ -82,12 +77,6 @@ const SUBTITLE_OPTIONS = [
   ['true', '含中文字幕'],
   ['false', '无中文字幕'],
 ] as const;
-
-const PRIVACY_LEVEL_OPTIONS: ReadonlyArray<{ value: PrivacyLevel; label: string }> = [
-  { value: 'hover', label: '悬停查看' },
-  { value: 'strict', label: '始终遮罩' },
-  { value: 'open', label: '关闭遮罩' },
-];
 
 function MediaSearchBox({
   query,
@@ -157,7 +146,6 @@ export function MediaIndexView({
 }: MediaIndexViewProps) {
   const toast = useToast();
   const { categories, getMeta } = useCategories();
-  const { privacyLevel, setPrivacyLevel } = usePrismState();
 
   const [view, setView] = useState<MediaViewMode>('posters');
   const [showFilters, setShowFilters] = useState(false);
@@ -745,27 +733,6 @@ export function MediaIndexView({
         />
 
         <div className="prism-toolbar-controls">
-          <div
-            className="prism-seg-glass prism-privacy-seg"
-            role="group"
-            aria-label="隐私遮罩模式"
-            data-testid="media-privacy-switcher"
-          >
-            {PRIVACY_LEVEL_OPTIONS.map((opt) => (
-              <button
-                key={opt.value}
-                type="button"
-                className={`prism-seg-btn${privacyLevel === opt.value ? ' is-active' : ''}`}
-                aria-pressed={privacyLevel === opt.value}
-                title={PRIVACY_LEVEL_META[opt.value].tip}
-                data-testid={`media-privacy-${opt.value}`}
-                onClick={() => setPrivacyLevel(opt.value)}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
           <div className="seg library-modes prism-seg-glass" role="group" aria-label="视图模式">
             {VIEW_MODES.map(({ value, label, icon: Icon }) => (
               <button

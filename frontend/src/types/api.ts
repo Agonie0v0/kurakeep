@@ -2286,6 +2286,7 @@ export interface MediaItemsQuery {
   missing_asset_kind?: string;
   has_subtitle?: boolean;
   min_rating?: number;
+  sort?: 'random' | '';
 }
 
 export interface MediaItemsResponse {

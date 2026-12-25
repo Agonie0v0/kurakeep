@@ -395,7 +395,7 @@ export function EmbyWebhookSection({
         <Field
           label="Webhook 签名密钥"
           htmlFor="cfg-emby-webhook-secret"
-          hint="可自定义输入任意密钥或点击「随机生成」（与「刮削中心 / 开放接口」共用同一签名密钥）。"
+          hint="可自定义输入任意密钥或点击「随机生成」（与「系统设置 → 对外 API」共用同一签名密钥）。"
           extra={
             <SecretStatusExtra
               isSet={webhookSecretSet}
@@ -483,7 +483,7 @@ export function EmbyWebhookSection({
           data-testid="emby-webhook-secret-warning"
         >
           Emby Webhook 回调校验依赖签名密钥，请直接在上方自定义输入或点击「随机生成」
-          <code className="mono">Webhook 签名密钥</code>并保存设置（也可在「刮削中心 / 开放接口」统一管理）。
+          <code className="mono">Webhook 签名密钥</code>并保存设置（也可在「系统设置 → 对外 API」统一管理）。
         </Callout>
       ) : null}
 

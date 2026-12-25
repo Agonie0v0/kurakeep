@@ -56,12 +56,12 @@ export function LiquidStorageOrb({
       aria-label={`媒体容量 ${formattedTotal}，点击查看容量分布明细`}
     >
       <span
-        className="wave-layer"
+        className="liquid-wave"
         style={{ top: `${waveTopPct}%` }}
         aria-hidden="true"
       />
       <span
-        className="wave-layer w2"
+        className="liquid-wave is-back"
         style={{ top: `${Math.min(86, waveTopPct + 4)}%` }}
         aria-hidden="true"
       />

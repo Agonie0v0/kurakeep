@@ -1,37 +1,31 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import {
-  RotateCcw,
-  Save,
-  Sparkles,
-} from 'lucide-react';
-import { DirPickerDialog } from '../components/DirPickerDialog';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { RotateCcw, Save, Sparkles } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { UpdateSettings } from '../components/UpdateSettings';
 import {
   Button,
-  Callout,
   FloatingSaveBar,
-  InlineRow,
   PageHeader,
   Panel,
   Skeleton,
 } from '../components/ui';
-import { settingsDestinations } from '../lib/settings-navigation';
 import { api } from '../lib/api';
 import { cloneCategories, useCategories } from '../lib/categories';
 import { changedFields } from '../lib/changedFields';
 import { notifyConfigUpdated, onConfigUpdated } from '../lib/configSync';
 import { useDiagnostics } from '../lib/diagnostics';
+import {
+  settingsDestinations,
+  type SlimSettingsTab,
+} from '../lib/settings-navigation';
 import type { AppearanceController } from '../lib/theme';
 import '../styles/settings-anchor.css';
 import './settings/setup.css';
 import type {
   AppConfigPatch,
-  DeadlinkConfig,
   NavPage,
   PublicAppConfig,
   RegisterDirtyGuard,
-  ScraperTabId,
   SettingsSubSectionId,
   SettingsTabId,
   StrmSyncProgress,
@@ -41,17 +35,6 @@ import type {
   UpdateState,
 } from '../types/api';
 import { AppearanceSection } from './settings/AppearanceSection';
-import {
-  DEFAULT_EMBY_CONFIG,
-  EmbyMappingsSection,
-  EmbyServerSection,
-  EmbyWebhookSection,
-} from './settings/EmbySection';
-import {
-  EngineCoreSection,
-  EngineDeadlinkSection,
-  EnginePolicySection,
-} from './settings/EngineSection';
 import { Block } from './settings/fields';
 import {
   DEFAULT_NOTIFY_CONFIG,
@@ -61,23 +44,13 @@ import {
   NotifyWebhookSection,
 } from './settings/NotifySection';
 import { DEFAULT_OPENAPI_CONFIG, OpenApiSection } from './settings/OpenApiSection';
-import { SettingsNavigation } from './settings/SettingsNavigation';
 import { SecuritySection } from './settings/SecuritySection';
+import { SettingsNavigation } from './settings/SettingsNavigation';
 import {
-  OrganizingFolders,
-  StorageRoutesLink,
   StorageSection,
   applyCategoriesSync,
-  hasDriveAccess,
-  hasOrganizingFolders,
   resolveFallbackCategories,
-  type PickDirHandler,
 } from './settings/StorageSection';
-
-const ArticlePage = lazy(() => import('./ArticlePage'));
-const ScraperCenterPage = lazy(() => import('./ScraperCenterPage'));
-const StrmPage = lazy(() => import('./StrmPage'));
-const SubtitlesPage = lazy(() => import('./SubtitlesPage'));
 
 export type SettingsSubRoute = SettingsTabId;
 
@@ -96,17 +69,8 @@ export type SettingsTab =
   | 'update'
   | 'system';
 
-type CanonicalSettingsTab =
-  | 'storage'
-  | 'organize'
-  | 'scraper'
-  | 'streaming'
-  | 'notify'
-  | 'security'
-  | 'appearance';
-
 interface ResolvedSettingsTarget {
-  tab: CanonicalSettingsTab;
+  tab: SlimSettingsTab;
   sub?: SettingsSubSectionId;
 }
 
@@ -115,34 +79,27 @@ function resolveSettingsTarget(
   rawSub?: SettingsSubSectionId,
 ): ResolvedSettingsTarget {
   switch (rawTab) {
-    case 'organize':
-      return { tab: 'organize', sub: rawSub };
-    case 'scraper':
-      return { tab: 'scraper', sub: rawSub };
-    case 'engine':
-      return { tab: 'scraper', sub: rawSub ?? 'sources' };
-    case 'media':
-      return { tab: 'scraper', sub: rawSub ?? 'media' };
-    case 'streaming':
-      return { tab: 'streaming', sub: rawSub };
-    case 'emby':
-      return { tab: 'streaming', sub: rawSub ?? 'emby' };
     case 'notify':
-      return { tab: 'notify', sub: rawSub };
+      return { tab: 'notify' };
     case 'security':
-      return { tab: 'security', sub: rawSub };
+      return {
+        tab: 'security',
+        sub: rawSub === 'openapi' ? 'openapi' : 'account',
+      };
     case 'system':
-      return { tab: 'security', sub: rawSub ?? 'account' };
+      return { tab: 'security', sub: 'account' };
     case 'appearance':
-      return { tab: 'appearance', sub: rawSub };
+      return {
+        tab: 'appearance',
+        sub: rawSub === 'update' ? 'update' : undefined,
+      };
     case 'update':
       return { tab: 'appearance', sub: 'update' };
     case 'storage':
     default:
-      return { tab: 'storage', sub: rawSub };
+      return { tab: 'storage' };
   }
 }
-
 
 export interface SettingsPageProps {
   activeTab?: SettingsTabId;
@@ -179,7 +136,6 @@ interface SecretInputs {
   telegramBotToken: string;
   barkKey: string;
   webhookSecret: string;
-  embyApiKey: string;
   openapiWebhookSecret: string;
 }
 
@@ -189,14 +145,7 @@ const EMPTY_SECRETS: SecretInputs = {
   telegramBotToken: '',
   barkKey: '',
   webhookSecret: '',
-  embyApiKey: '',
   openapiWebhookSecret: '',
-};
-
-const DEFAULT_DEADLINK_CONFIG: DeadlinkConfig = {
-  enabled: false,
-  interval_days: 7,
-  batch_limit: 50,
 };
 
 function normalizeSettingsConfig(rawCfg: PublicAppConfig): PublicAppConfig {
@@ -205,25 +154,9 @@ function normalizeSettingsConfig(rawCfg: PublicAppConfig): PublicAppConfig {
     {
       ...rawCfg,
       local_root: rawCfg.local_root ?? '',
-      engine: {
-        ...rawCfg.engine,
-        diagnostics_cache_min: rawCfg.engine?.diagnostics_cache_min ?? 30,
-      },
-      deadlink: {
-        ...DEFAULT_DEADLINK_CONFIG,
-        ...(rawCfg.deadlink ?? {}),
-        enabled: Boolean(rawCfg.deadlink?.enabled),
-      },
       notify: {
         ...DEFAULT_NOTIFY_CONFIG,
         ...(rawCfg.notify ?? {}),
-      },
-      emby: {
-        ...DEFAULT_EMBY_CONFIG,
-        ...(rawCfg.emby ?? {}),
-        path_mappings: Array.isArray(rawCfg.emby?.path_mappings)
-          ? rawCfg.emby.path_mappings.map((m) => ({ ...m }))
-          : [],
       },
       openapi: {
         ...DEFAULT_OPENAPI_CONFIG,
@@ -234,86 +167,22 @@ function normalizeSettingsConfig(rawCfg: PublicAppConfig): PublicAppConfig {
   );
 }
 
-/** 仅提取存储与分类路由字段，不回传其他模块字段 */
-function editableStorageAndRoutesPatch(
+/** 仅提取存储连接字段 */
+function editableStoragePatch(
   config: PublicAppConfig,
   secrets: SecretInputs = EMPTY_SECRETS,
 ): AppConfigPatch {
-  const cats = resolveFallbackCategories(config);
-  const synced = applyCategoriesSync(config, cats);
   const patch: AppConfigPatch = {
-    backend: synced.backend,
-    cd2_address: synced.cd2_address,
-    local_root: synced.local_root ?? '',
-    mixed_inbox: synced.mixed_inbox.trim(),
-    jav_inbox: synced.jav_inbox,
-    cn_inbox: synced.cn_inbox,
-    jav_library: synced.jav_library,
-    cn_library: synced.cn_library,
-    categories: cats,
+    backend: config.backend,
+    cd2_address: config.cd2_address,
+    local_root: config.local_root ?? '',
   };
   if (secrets.cd2Token.trim()) patch.cd2_token = secrets.cd2Token.trim();
   if (secrets.cookies115.trim()) patch.cookies_115 = secrets.cookies115.trim();
   return patch;
 }
 
-/** 仅提取整理引擎定时与死链巡检字段 */
-function editableOrganizePatch(config: PublicAppConfig): AppConfigPatch {
-  return {
-    engine: {
-      ...config.engine,
-      diagnostics_cache_min: config.engine?.diagnostics_cache_min ?? 30,
-    },
-    deadlink: {
-      enabled: Boolean(config.deadlink?.enabled),
-      interval_days: config.deadlink?.interval_days ?? 7,
-      batch_limit: config.deadlink?.batch_limit ?? 50,
-    },
-  };
-}
-
-/** 仅提取 Emby 联动字段 */
-function editableEmbyPatch(
-  config: PublicAppConfig,
-  secrets: SecretInputs = EMPTY_SECRETS,
-): AppConfigPatch {
-  const embyCfg = {
-    ...DEFAULT_EMBY_CONFIG,
-    ...(config.emby ?? {}),
-    path_mappings: Array.isArray(config.emby?.path_mappings)
-      ? config.emby.path_mappings
-          .map((m) => ({
-            cloud_prefix: m.cloud_prefix.trim(),
-            emby_prefix: m.emby_prefix.trim(),
-          }))
-          .filter((m) => m.cloud_prefix || m.emby_prefix)
-      : [],
-  };
-
-  const patch: AppConfigPatch = {
-    emby: {
-      enabled: embyCfg.enabled,
-      base_url: embyCfg.base_url,
-      path_mappings: embyCfg.path_mappings,
-      refresh_delay_sec: embyCfg.refresh_delay_sec,
-      verify_delay_min: embyCfg.verify_delay_min,
-      webhook_delete_enabled: Boolean(embyCfg.webhook_delete_enabled ?? false),
-      webhook_delete_max_ops:
-        typeof embyCfg.webhook_delete_max_ops === 'number' &&
-        Number.isFinite(embyCfg.webhook_delete_max_ops) &&
-        embyCfg.webhook_delete_max_ops >= 1
-          ? Math.min(100, Math.round(embyCfg.webhook_delete_max_ops))
-          : 10,
-    },
-  };
-
-  if (secrets.embyApiKey.trim() && patch.emby) {
-    patch.emby.api_key = secrets.embyApiKey.trim();
-  }
-  return patch;
-}
-
-/** 仅提取消息通知字段（绝不包含 Emby） */
+/** 仅提取消息通知字段 */
 function editableNotifyPatch(
   config: PublicAppConfig,
   secrets: SecretInputs = EMPTY_SECRETS,
@@ -385,35 +254,20 @@ function editableSettings(
   secrets: SecretInputs = EMPTY_SECRETS,
 ): AppConfigPatch {
   return {
-    ...editableStorageAndRoutesPatch(config, secrets),
-    ...editableOrganizePatch(config),
-    ...editableEmbyPatch(config, secrets),
+    ...editableStoragePatch(config, secrets),
     ...editableNotifyPatch(config, secrets),
     ...editableOpenApiPatch(config, secrets),
   };
 }
 
-function storageSnapshot(cfg: PublicAppConfig, secrets: SecretInputs) {
-  const { backend, cd2_address, local_root, cd2_token, cookies_115, ...routes } =
-    editableStorageAndRoutesPatch(cfg, secrets);
-  return {
-    connection: JSON.stringify({ backend, cd2_address, local_root, cd2_token, cookies_115,
-      cd2Token: secrets.cd2Token, cookies115: secrets.cookies115 }),
-    routes: JSON.stringify(routes),
-  };
-}
-
-function serializeOrganizeSnapshot(cfg: PublicAppConfig): string {
-  return JSON.stringify(editableOrganizePatch(cfg));
-}
-
-function serializeEmbySnapshot(
+function serializeStorageSnapshot(
   cfg: PublicAppConfig,
   secrets: SecretInputs,
 ): string {
   return JSON.stringify({
-    patch: editableEmbyPatch(cfg, secrets),
-    embyApiKey: secrets.embyApiKey,
+    patch: editableStoragePatch(cfg, secrets),
+    cd2Token: secrets.cd2Token,
+    cookies115: secrets.cookies115,
   });
 }
 
@@ -439,9 +293,12 @@ function serializeOpenApiSnapshot(
   });
 }
 
-function changedSettings(before: AppConfigPatch, after: AppConfigPatch): AppConfigPatch {
+function changedSettings(
+  before: AppConfigPatch,
+  after: AppConfigPatch,
+): AppConfigPatch {
   const patch = changedFields(before, after);
-  for (const section of ['engine', 'deadlink', 'notify', 'emby', 'openapi'] as const) {
+  for (const section of ['notify', 'openapi'] as const) {
     const updated = patch[section];
     if (updated) {
       const nestedDiff = changedFields(before[section], updated);
@@ -464,9 +321,6 @@ export function SettingsPage({
   onTabChange,
   counts,
   appearance,
-  status,
-  liveStrmProgress,
-  onCancelRun,
   versionInfo,
   updateCheck,
   liveUpdateState,
@@ -488,37 +342,16 @@ export function SettingsPage({
     activeTab ?? subRoute ?? initialTab,
     activeSubSection,
   );
-  const routeTab: CanonicalSettingsTab = resolved.tab;
+  const routeTab: SlimSettingsTab = resolved.tab;
   const effectiveSub: SettingsSubSectionId | undefined = resolved.sub;
 
-  const organizeSub: 'schedule' | 'article' =
-    effectiveSub === 'article' ? 'article' : 'schedule';
-  const scraperSub: ScraperTabId =
-    effectiveSub === 'translate' || effectiveSub === 'media'
-      ? effectiveSub
-      : 'sources';
-  const streamingSub: 'emby' | 'strm' | 'subtitles' =
-    effectiveSub === 'strm' || effectiveSub === 'subtitles'
-      ? effectiveSub
-      : 'emby';
-
   const [config, setConfig] = useState<PublicAppConfig | null>(null);
-  const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(null);
+  const [baselineConfig, setBaselineConfig] = useState<PublicAppConfig | null>(
+    null,
+  );
   const [loadingConfig, setLoadingConfig] = useState(true);
   const [saving, setSaving] = useState(false);
   const [secrets, setSecrets] = useState<SecretInputs>(EMPTY_SECRETS);
-  const [pickerTarget, setPickerTarget] = useState<{
-    initialRef: string;
-    label: string;
-    onSelect: (ref: string) => void;
-  } | null>(null);
-
-  const safeNavigate = useCallback(
-    (page: NavPage, subTab?: string) => {
-      onNavigate?.(page, subTab);
-    },
-    [onNavigate],
-  );
 
   const applyConfigSnapshot = useCallback(
     (rawCfg: PublicAppConfig) => {
@@ -555,7 +388,7 @@ export function SettingsPage({
   }, [routeTab, effectiveSub, anchorScrollNonce]);
 
   const handleTabChange = useCallback(
-    (next: CanonicalSettingsTab, sub?: SettingsSubSectionId) => {
+    (next: SlimSettingsTab, sub?: SettingsSubSectionId) => {
       if (onTabChange) {
         onTabChange(next, sub);
       } else if (onNavigate) {
@@ -587,7 +420,10 @@ export function SettingsPage({
       await Promise.allSettled([onRefreshAll(), refreshDiagnosticsCache()]);
       toast.success('设置已保存');
     } catch (err) {
-      toast.error('保存设置失败', err instanceof Error ? err.message : undefined);
+      toast.error(
+        '保存设置失败',
+        err instanceof Error ? err.message : undefined,
+      );
     } finally {
       setSaving(false);
     }
@@ -627,57 +463,11 @@ export function SettingsPage({
     }
   };
 
-  const handlePickDir: PickDirHandler = useCallback(
-    (fieldPath, label, options) => {
-      if (!config) return;
-      if (!hasDriveAccess(config)) {
-        toast.warning('请先保存并连接存储后端');
-        return;
-      }
-      const initialRef =
-        options?.initialRef ??
-        (fieldPath === 'mixed_inbox' ? config.mixed_inbox : '');
-      const onSelect =
-        options?.onSelected ??
-        ((ref: string) => {
-          if (fieldPath === 'mixed_inbox') {
-            setConfig((prev) => (prev ? { ...prev, mixed_inbox: ref } : prev));
-          }
-        });
-      setPickerTarget({ initialRef, label, onSelect });
-    },
-    [config, toast],
-  );
-
-  const handlePreviewRun = useCallback(async () => {
-    try {
-      await api.triggerRun(true);
-      toast.success('已触发预览整理', '可前往「自动整理」查看预览结果');
-      await onRefreshAll();
-    } catch (err) {
-      toast.error(
-        '启动预览失败',
-        err instanceof Error ? err.message : undefined,
-      );
-    }
-  }, [onRefreshAll, toast]);
-
-  const storage = config && storageSnapshot(config, secrets);
-  const baseline = baselineConfig && storageSnapshot(baselineConfig, EMPTY_SECRETS);
-  const connectionDirty = Boolean(storage && baseline && storage.connection !== baseline.connection);
-  const routesDirty = Boolean(storage && baseline && storage.routes !== baseline.routes);
-  const storageDirty = connectionDirty || routesDirty;
-  const organizeDirty = Boolean(
+  const storageDirty = Boolean(
     config &&
       baselineConfig &&
-      serializeOrganizeSnapshot(config) !==
-        serializeOrganizeSnapshot(baselineConfig),
-  );
-  const embyFieldsDirty = Boolean(
-    config &&
-      baselineConfig &&
-      serializeEmbySnapshot(config, secrets) !==
-        serializeEmbySnapshot(baselineConfig, EMPTY_SECRETS),
+      serializeStorageSnapshot(config, secrets) !==
+        serializeStorageSnapshot(baselineConfig, EMPTY_SECRETS),
   );
   const notifyDirty = Boolean(
     config &&
@@ -685,25 +475,14 @@ export function SettingsPage({
       serializeNotifySnapshot(config, secrets) !==
         serializeNotifySnapshot(baselineConfig, EMPTY_SECRETS),
   );
-  const openapiFieldsDirty = Boolean(
+  const openapiDirty = Boolean(
     config &&
       baselineConfig &&
-      serializeOpenApiSnapshot(config, EMPTY_SECRETS) !==
+      serializeOpenApiSnapshot(config, secrets) !==
         serializeOpenApiSnapshot(baselineConfig, EMPTY_SECRETS),
   );
-  const webhookSecretDirty = Boolean(secrets.openapiWebhookSecret.trim());
-  const embyDirty =
-    embyFieldsDirty || (webhookSecretDirty && routeTab === 'streaming');
-  const openapiDirty =
-    openapiFieldsDirty || (webhookSecretDirty && routeTab !== 'streaming');
 
-  const isDirty =
-    storageDirty ||
-    organizeDirty ||
-    embyFieldsDirty ||
-    notifyDirty ||
-    openapiFieldsDirty ||
-    webhookSecretDirty;
+  const isDirty = storageDirty || notifyDirty || openapiDirty;
 
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
@@ -727,29 +506,27 @@ export function SettingsPage({
   );
   const hasUpdate = Boolean(counts?.hasUpdate || updateCheck?.update_available);
 
-  const activeItem = settingsDestinations.find(item => item.tab === routeTab && item.sub === effectiveSub)
-    ?? settingsDestinations.find(item => item.tab === routeTab && item.key !== 'openapi')!;
+  const activeItem =
+    settingsDestinations.find(
+      (item) => item.tab === routeTab && item.sub === effectiveSub,
+    ) ??
+    settingsDestinations.find((item) => item.tab === routeTab) ??
+    settingsDestinations[0];
+
   const indicators: Record<string, boolean> = {
-    storage: connectionDirty, routes: routesDirty, schedule: organizeDirty,
-    emby: embyDirty, notify: notifyDirty, openapi: openapiDirty,
-    account: hasCredentialAlert, update: hasUpdate,
+    storage: storageDirty,
+    notify: notifyDirty,
+    openapi: openapiDirty,
+    account: hasCredentialAlert,
+    update: hasUpdate,
   };
 
-  const isEmbeddedView =
-    (routeTab === 'organize' && organizeSub === 'article') ||
-    routeTab === 'scraper' ||
-    (routeTab === 'streaming' &&
-      (streamingSub === 'strm' || streamingSub === 'subtitles'));
-
-  const dirtySources: Array<{ tab: CanonicalSettingsTab; sub?: SettingsSubSectionId; label: string }> = [
-    ...(connectionDirty ? [{ tab: 'storage' as const, label: '存储连接' }] : []),
-    ...(routesDirty ? [{ tab: 'storage' as const, sub: 'routes' as const, label: '收件箱与分类目录' }] : []),
-    ...(organizeDirty
-      ? [{ tab: 'organize' as const, sub: 'schedule' as const, label: '自动整理策略' }]
-      : []),
-    ...(embyDirty
-      ? [{ tab: 'streaming' as const, sub: 'emby' as const, label: 'Emby 联动' }]
-      : []),
+  const dirtySources: Array<{
+    tab: SlimSettingsTab;
+    sub?: SettingsSubSectionId;
+    label: string;
+  }> = [
+    ...(storageDirty ? [{ tab: 'storage' as const, label: '存储连接' }] : []),
     ...(notifyDirty ? [{ tab: 'notify' as const, label: '消息通知' }] : []),
     ...(openapiDirty
       ? [{ tab: 'security' as const, sub: 'openapi' as const, label: '对外 API' }]
@@ -757,11 +534,8 @@ export function SettingsPage({
   ];
 
   const currentViewHasOwnDirty =
-    (activeItem.key === 'storage' && connectionDirty) ||
-    (activeItem.key === 'routes' && routesDirty) ||
-    (routeTab === 'organize' && organizeSub === 'schedule' && organizeDirty) ||
-    (routeTab === 'streaming' && streamingSub === 'emby' && embyDirty) ||
-    (routeTab === 'notify' && notifyDirty) ||
+    (activeItem.key === 'storage' && storageDirty) ||
+    (activeItem.key === 'notify' && notifyDirty) ||
     (activeItem.key === 'openapi' && openapiDirty);
 
   const jumpTarget = !currentViewHasOwnDirty ? dirtySources[0] ?? null : null;
@@ -797,22 +571,15 @@ export function SettingsPage({
     );
   };
 
-  const renderEmbeddedFallback = () => (
-    <Panel className="crystal-lens">
-      <Skeleton size="title" width="sm" />
-      <Skeleton size="panel" />
-    </Panel>
-  );
-
   return (
     <div
-      className={`settings-anchor-page prism-view-glide${
-        isDirty && !isEmbeddedView ? ' is-dirty' : ''
+      className={`settings-anchor-page prism-reading-shell prism-view-glide${
+        isDirty ? ' is-dirty' : ''
       }`}
       data-testid="settings-page"
     >
       <PageHeader
-        title={activeItem.group}
+        title="系统设置"
         className="settings-heading"
         meta={activeItem.label}
         actions={
@@ -843,47 +610,7 @@ export function SettingsPage({
         />
 
         <div className="settings-main-stack">
-          {isDirty && isEmbeddedView ? (
-            <Callout
-              tone="warn"
-              title={dirtyText}
-              actions={
-                <InlineRow gap="2">
-                  {jumpTarget ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={saving}
-                      onClick={() => handleTabChange(jumpTarget.tab, jumpTarget.sub)}
-                    >
-                      查看更改项
-                    </Button>
-                  ) : null}
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    disabled={saving}
-                    onClick={handleDiscard}
-                  >
-                    撤销更改
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="primary"
-                    loading={saving}
-                    data-testid="settings-save"
-                    onClick={() => void handleSaveConfig()}
-                  >
-                    保存设置
-                  </Button>
-                </InlineRow>
-              }
-            >
-              离开系统设置前请保存或撤销其他分区的更改。
-            </Callout>
-          ) : null}
-
-          {/* 1. 存储与目录 */}
+          {/* 1. 存储连接 */}
           {routeTab === 'storage' ? (
             <section
               id="settings-panel-storage"
@@ -891,212 +618,27 @@ export function SettingsPage({
               className="stack"
             >
               {config ? (
-                <>
-                  {activeItem.key === 'storage' ? (
-                    <Panel className="crystal-lens">
-                      <StorageSection
-                        config={config}
-                        baselineBackend={baselineConfig?.backend ?? config.backend}
-                        cd2TokenInput={secrets.cd2Token}
-                        cookies115Input={secrets.cookies115}
-                        onChange={setConfig}
-                        onCd2TokenChange={(cd2Token) =>
-                          setSecrets((s) => ({ ...s, cd2Token }))
-                        }
-                        onCookies115Change={(cookies115) =>
-                          setSecrets((s) => ({ ...s, cookies115 }))
-                        }
-                        onP115QRSuccess={handleP115QRSuccess}
-                      />
-                      <StorageRoutesLink
-                        config={config}
-                        onOpen={() => handleTabChange('storage', 'routes')}
-                      />
-                    </Panel>
-                  ) : (
-                    <div id="settings-routes-block" className="settings-section-anchor">
-                      <Panel className="crystal-lens">
-                        <Block
-                          title="收件箱与分类目录"
-                          hint="配置待整理收件箱与各分类目标媒体库目录，支持浏览云盘或本地路径。"
-                        >
-                          <OrganizingFolders
-                            config={config}
-                            onChange={setConfig}
-                            onPickDir={handlePickDir}
-                            onArticle={() => {
-                              if (isDirty) {
-                                toast.warning('请先保存或撤销当前设置更改');
-                              } else {
-                                handleTabChange('organize', 'article');
-                              }
-                            }}
-                          />
-                        </Block>
-                      </Panel>
-                    </div>
-                  )}
-                  {activeItem.key === 'routes' &&
-                  onNavigate &&
-                  hasDriveAccess(config) &&
-                  hasOrganizingFolders(config) &&
-                  !isDirty ? (
-                    <div className="setup-next">
-                      <Button
-                        variant="primary"
-                        onClick={() => onNavigate('organize', 'run')}
-                      >
-                        前往自动整理
-                      </Button>
-                    </div>
-                  ) : null}
-                </>
+                <StorageSection
+                  config={config}
+                  baselineBackend={baselineConfig?.backend ?? config.backend}
+                  cd2TokenInput={secrets.cd2Token}
+                  cookies115Input={secrets.cookies115}
+                  onChange={setConfig}
+                  onCd2TokenChange={(cd2Token) =>
+                    setSecrets((s) => ({ ...s, cd2Token }))
+                  }
+                  onCookies115Change={(cookies115) =>
+                    setSecrets((s) => ({ ...s, cookies115 }))
+                  }
+                  onP115QRSuccess={handleP115QRSuccess}
+                />
               ) : (
                 renderSectionPlaceholder()
               )}
             </section>
           ) : null}
 
-          {/* 2. 整理与自动化 */}
-          {routeTab === 'organize' ? (
-            <section
-              id="settings-panel-organize"
-              aria-label={activeItem.label}
-              className="stack"
-            >
-
-              {organizeSub === 'schedule' ? (
-                config ? (
-                  <div className="settings-grid-2">
-                    <div className="settings-col">
-                      <Panel className="crystal-lens">
-                        <EngineCoreSection config={config} onChange={setConfig} />
-                      </Panel>
-                      <Panel className="crystal-lens">
-                        <EngineDeadlinkSection config={config} onChange={setConfig} />
-                      </Panel>
-                    </div>
-                    <Panel className="crystal-lens">
-                      <EnginePolicySection config={config} onChange={setConfig} />
-                    </Panel>
-                  </div>
-                ) : (
-                  renderSectionPlaceholder()
-                )
-              ) : (
-                <div className="settings-embedded-host">
-                  <Suspense fallback={renderEmbeddedFallback()}>
-                    <ArticlePage
-                      embedded
-                      onNavigate={safeNavigate}
-                      onRefreshAll={onRefreshAll}
-                      onPreview={handlePreviewRun}
-                      running={Boolean(status?.running)}
-                      registerDirtyGuard={registerDirtyGuard}
-                    />
-                  </Suspense>
-                </div>
-              )}
-            </section>
-          ) : null}
-
-          {/* 3. 刮削与元数据 */}
-          {routeTab === 'scraper' ? (
-            <section
-              id="settings-panel-scraper"
-              aria-label={activeItem.label}
-              className="stack"
-            >
-
-              <div className="settings-embedded-host">
-                <Suspense fallback={renderEmbeddedFallback()}>
-                  <ScraperCenterPage
-                    activeTab={scraperSub}
-                    onTabChange={(t) =>
-                      handleTabChange('scraper', t as SettingsSubSectionId)
-                    }
-                    versionInfo={versionInfo}
-                    onNavigate={safeNavigate}
-                    onRefreshAll={onRefreshAll}
-                    registerDirtyGuard={registerDirtyGuard}
-                  />
-                </Suspense>
-              </div>
-            </section>
-          ) : null}
-
-          {/* 4. Emby、STRM 与字幕 */}
-          {routeTab === 'streaming' ? (
-            <section
-              id="settings-panel-streaming"
-              aria-label={activeItem.label}
-              className="stack"
-            >
-
-              {streamingSub === 'emby' ? (
-                config ? (
-                  <div className="settings-grid-2">
-                    <div className="settings-col">
-                      <Panel className="crystal-lens">
-                        <EmbyServerSection
-                          config={config}
-                          embyApiKeyInput={secrets.embyApiKey}
-                          onChange={setConfig}
-                          onEmbyApiKeyChange={(embyApiKey) =>
-                            setSecrets((s) => ({ ...s, embyApiKey }))
-                          }
-                        />
-                      </Panel>
-                      <Panel className="crystal-lens">
-                        <EmbyWebhookSection
-                          config={config}
-                          openapiWebhookSecretInput={secrets.openapiWebhookSecret}
-                          onChange={setConfig}
-                          onOpenapiWebhookSecretChange={(openapiWebhookSecret) =>
-                            setSecrets((s) => ({ ...s, openapiWebhookSecret }))
-                          }
-                        />
-                      </Panel>
-                    </div>
-                    <Panel className="crystal-lens">
-                      <EmbyMappingsSection config={config} onChange={setConfig} />
-                    </Panel>
-                  </div>
-                ) : (
-                  renderSectionPlaceholder()
-                )
-              ) : streamingSub === 'strm' ? (
-                <div className="settings-embedded-host">
-                  <Suspense fallback={renderEmbeddedFallback()}>
-                    <StrmPage
-                      activeTab="config"
-                      onTabChange={() => {}}
-                      status={status ?? null}
-                      liveStrmProgress={liveStrmProgress ?? null}
-                      onCancelRun={onCancelRun ?? (async () => {})}
-                      onNavigate={safeNavigate}
-                      onRefreshAll={onRefreshAll}
-                      registerDirtyGuard={registerDirtyGuard}
-                    />
-                  </Suspense>
-                </div>
-              ) : (
-                <div className="settings-embedded-host">
-                  <Suspense fallback={renderEmbeddedFallback()}>
-                    <SubtitlesPage
-                      activeTab="settings"
-                      onTabChange={() => {}}
-                      onNavigate={safeNavigate}
-                      onRefreshAll={onRefreshAll}
-                      registerDirtyGuard={registerDirtyGuard}
-                    />
-                  </Suspense>
-                </div>
-              )}
-            </section>
-          ) : null}
-
-          {/* 5. 消息通知 */}
+          {/* 2. 消息通知 */}
           {routeTab === 'notify' ? (
             <section
               id="settings-panel-notify"
@@ -1155,7 +697,7 @@ export function SettingsPage({
             </section>
           ) : null}
 
-          {/* 6. 对外 API 与安全 */}
+          {/* 3. 对外 API & 4. 账号安全 */}
           {routeTab === 'security' ? (
             <section
               id="settings-panel-security"
@@ -1163,18 +705,22 @@ export function SettingsPage({
               className="stack"
             >
               {activeItem.key === 'account' ? (
-                <div id="settings-account-block" className="settings-section-anchor">
-                  <Panel className="crystal-lens">
-                    <SecuritySection
-                      username={username}
-                      defaultPassword={defaultPassword}
-                      defaultCredentials={defaultCredentials}
-                      onRefreshAll={onRefreshAll}
-                    />
-                  </Panel>
+                <div
+                  id="settings-account-block"
+                  className="settings-section-anchor"
+                >
+                  <SecuritySection
+                    username={username}
+                    defaultPassword={defaultPassword}
+                    defaultCredentials={defaultCredentials}
+                    onRefreshAll={onRefreshAll}
+                  />
                 </div>
               ) : (
-                <div id="settings-openapi-block" className="settings-section-anchor">
+                <div
+                  id="settings-openapi-block"
+                  className="settings-section-anchor"
+                >
                   {config ? (
                     <Panel className="crystal-lens">
                       <OpenApiSection
@@ -1194,7 +740,7 @@ export function SettingsPage({
             </section>
           ) : null}
 
-          {/* 7. 外观、隐私与版本 */}
+          {/* 5. 外观隐私 & 6. 版本更新 */}
           {routeTab === 'appearance' ? (
             <section
               id="settings-panel-appearance"
@@ -1202,23 +748,26 @@ export function SettingsPage({
               className="stack"
             >
               {activeItem.key === 'appearance' ? (
-              <Panel className="crystal-lens">
-                <AppearanceSection controller={appearance} />
-              </Panel>
-              ) : (
-              <div id="settings-update-block" className="settings-section-anchor">
                 <Panel className="crystal-lens">
-                  <Block title="版本与更新">
-                    <UpdateSettings
-                      versionInfo={versionInfo}
-                      updateCheck={updateCheck}
-                      liveUpdateState={liveUpdateState}
-                      checking={checkingUpdate}
-                      onCheck={onCheckUpdate}
-                    />
-                  </Block>
+                  <AppearanceSection controller={appearance} />
                 </Panel>
-              </div>
+              ) : (
+                <div
+                  id="settings-update-block"
+                  className="settings-section-anchor"
+                >
+                  <Panel className="crystal-lens">
+                    <Block title="版本与更新">
+                      <UpdateSettings
+                        versionInfo={versionInfo}
+                        updateCheck={updateCheck}
+                        liveUpdateState={liveUpdateState}
+                        checking={checkingUpdate}
+                        onCheck={onCheckUpdate}
+                      />
+                    </Block>
+                  </Panel>
+                </div>
               )}
             </section>
           ) : null}
@@ -1226,7 +775,7 @@ export function SettingsPage({
       </div>
 
       <FloatingSaveBar
-        open={isDirty && !isEmbeddedView}
+        open={isDirty}
         label={dirtyText}
         ariaLabel="未保存更改"
       >
@@ -1260,21 +809,6 @@ export function SettingsPage({
           保存设置
         </Button>
       </FloatingSaveBar>
-
-      {config ? (
-        <DirPickerDialog
-          open={pickerTarget !== null}
-          title={pickerTarget ? `选择${pickerTarget.label}` : '选择目录'}
-          initialRef={pickerTarget ? pickerTarget.initialRef : ''}
-          backend={config.backend}
-          onClose={() => setPickerTarget(null)}
-          onSelect={(ref) => {
-            if (!pickerTarget) return;
-            pickerTarget.onSelect(ref);
-            setPickerTarget(null);
-          }}
-        />
-      ) : null}
     </div>
   );
 }

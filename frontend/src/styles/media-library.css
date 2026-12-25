@@ -481,10 +481,15 @@
   display: grid;
   gap: 0.75rem;
   padding: 1rem 1.125rem;
-  border-radius: 20px;
+  border-radius: 16px;
   border: 1px solid var(--prism-hairline, var(--line-soft));
-  background: var(--prism-lens, var(--content-bg));
+  background: var(--prism-lens-soft, var(--surface-2));
   align-content: start;
+  transition: border-color 160ms var(--ease), background 160ms var(--ease);
+}
+
+.media-root-card:hover {
+  border-color: var(--prism-hairline-hi, var(--line-strong));
 }
 
 .media-root-meta-grid {
@@ -492,10 +497,31 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.5rem 0.75rem;
   padding: 0.625rem 0.75rem;
-  border-radius: 14px;
-  background: var(--prism-lens-soft, var(--surface-2));
+  border-radius: 12px;
+  background: var(--prism-lens-strong, var(--content-bg));
   border: 1px solid var(--prism-hairline, transparent);
   font-size: var(--fs-meta);
+}
+
+/* ---- 缺失补齐紧凑参数条 ---- */
+.backfill-params-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  padding: 0.6875rem 1rem;
+  border-radius: 14px;
+  border: 1px solid var(--prism-hairline, var(--line-soft));
+  background: var(--prism-lens-soft, var(--surface-2));
+  width: fit-content;
+  max-width: 100%;
+}
+
+.backfill-params-bar.has-progress {
+  width: 100%;
+  display: grid;
+  gap: 0.75rem;
 }
 
 /* ---- 通用小区块 ---- */

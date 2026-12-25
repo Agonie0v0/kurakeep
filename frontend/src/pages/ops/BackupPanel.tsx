@@ -17,6 +17,7 @@ import {
   Cluster,
   ConfirmDialog,
   EmptyState,
+  FloatingSaveBar,
   PageHeader,
   Panel,
   Segmented,
@@ -102,6 +103,14 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
   useEffect(() => {
     void loadBackups();
   }, [loadBackups]);
+
+  const handleDiscardPolicy = () => {
+    const base = baselinePolicyRef.current;
+    if (!base) return;
+    setAutoEnabled(base.enabled);
+    setBackupHour(base.hour);
+    setKeepCount(base.keep_count);
+  };
 
   const handleSavePolicy = async () => {
     setSavingPolicy(true);
@@ -232,7 +241,10 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
   const items = data?.items ?? [];
 
   return (
-    <div className="stack" data-testid="ops-backup-page">
+    <div
+      className={`stack prism-reading-shell${policyDirty ? ' is-dirty' : ''}`}
+      data-testid="ops-backup-page"
+    >
       {!embedded ? (
         <PageHeader
           title="备份与恢复"
@@ -260,12 +272,7 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
       <Panel
         title="自动备份"
         className="crystal-lens"
-        actions={
-          <Button size="sm" variant="primary" loading={savingPolicy} onClick={() => void handleSavePolicy()}>
-            <Save size={13} aria-hidden="true" />
-            保存策略
-          </Button>
-        }
+        badge={policyDirty ? <span className="badge b-warn">未保存</span> : undefined}
       >
         <div className="set-row u-pt-0">
           <div className="u-min-w-0">
@@ -528,6 +535,30 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
         }}
         onConfirm={() => void handleConfirmImport()}
       />
+      <FloatingSaveBar
+        open={policyDirty}
+        label="自动备份策略有未保存更改"
+        ariaLabel="自动备份策略未保存更改"
+      >
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={savingPolicy}
+          onClick={handleDiscardPolicy}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          撤销更改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={savingPolicy}
+          onClick={() => void handleSavePolicy()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存策略
+        </Button>
+      </FloatingSaveBar>
     </div>
   );
 }

@@ -5,14 +5,19 @@ import {
   Download,
   FlaskConical,
   FolderOpen,
+  FolderTree,
+  Image,
   Inbox,
+  Languages,
   LayoutDashboard,
   Link2,
   ListChecks,
   MoreHorizontal,
   Search,
+  Server,
   Settings,
   ShieldCheck,
+  Sparkles,
   Subtitles,
   Terminal,
   Users,
@@ -60,11 +65,13 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     id: 'organize',
     name: '整理任务',
     icon: Zap,
-    keywords: '自动整理 立即执行 预览整理 进度 运行记录 手动整理 收件箱 organize auto inbox manual',
+    keywords: '自动整理 立即执行 预览整理 进度 运行记录 手动整理 收件箱 目录 分类 Article organize auto inbox manual routes article',
     defaultTab: 'run',
     tabs: [
-      { id: 'run', label: '自动整理', keywords: '自动整理 立即执行 预览 监控 run' },
+      { id: 'run', label: '自动整理', keywords: '自动整理 定时 策略 立即执行 预览 监控 run schedule' },
       { id: 'inbox', label: '手动整理', keywords: '手动整理 收件箱 指定目录 扫描 预览 inbox manual' },
+      { id: 'routes', label: '目录与分类', keywords: '收件箱 目标库 分类 路由 日区素人 routes categories' },
+      { id: 'article', label: 'Article 联动', keywords: 'Article 下载 映射 收件箱 article' },
       { id: 'runs', label: '整理记录', keywords: '批次 运行记录 审计 回滚 runs rollback' },
     ],
   },
@@ -103,12 +110,13 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     id: 'subtitles',
     name: '字幕中心',
     icon: Subtitles,
-    keywords: '字幕中心 字幕搜索 日区字幕 中文字幕 SubtitleCat 迅雷云字幕 GitHub 本地字幕库 翻译 subtitles',
+    keywords: '字幕中心 字幕搜索 日区字幕 中文字幕 自动下载 翻译 SubtitleCat 迅雷云字幕 GitHub 本地字幕库 subtitles',
     defaultTab: 'search',
     tabs: [
       { id: 'search', label: '全网搜字幕', keywords: '番号 搜字幕 下载 预览 翻译' },
       { id: 'missing', label: '日区缺字幕', keywords: '日区 缺字幕 批量匹配 补齐' },
-      { id: 'sources', label: '数据源状态', keywords: '字幕源 连通性 配置' },
+      { id: 'sources', label: '数据源状态', keywords: '字幕源 连通性 状态' },
+      { id: 'settings', label: '下载与翻译配置', keywords: '自动下载 机翻 字幕配置 语言偏好 settings' },
     ],
   },
   {
@@ -119,36 +127,40 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'scraper',
-    name: '番号查询',
-    icon: Search,
-    keywords: '番号查询 番号直搜 URL刮削 实时预览 NFO 溯源 FANZA JAVDB JAVBUS AVBASE FC2 MGS TPDB STASHDB scraper',
-    defaultTab: 'search',
+    name: '刮削中心',
+    icon: Sparkles,
+    keywords: '刮削 数据源 优先级 测速 翻译 AI DeepL 封面 海报 剧照 水印 NFO 番号查询 URL刮削 FANZA JAVDB JAVBUS AVBASE FC2 MGS TPDB STASHDB scraper',
+    defaultTab: 'sources',
     tabs: [
-      { id: 'search', label: '番号查询', keywords: '番号直搜 URL刮削 实时预览 NFO 溯源 search' },
+      { id: 'sources', label: '数据源', keywords: '刮削数据源 优先级 测速 插件 FANZA JAVDB JAVBUS FC2 sources' },
+      { id: 'translate', label: '翻译映射', keywords: '翻译 AI DeepL 术语表 演员别名 标签映射 translate' },
+      { id: 'media', label: '封面水印', keywords: '封面 海报 剧照 水印 NFO 文件输出 media artwork' },
+      { id: 'search', label: '番号调试', keywords: '番号查询 番号直搜 URL刮削 实时预览 NFO 溯源 search' },
     ],
   },
   {
     id: 'maintenance',
     name: '媒体维护',
     icon: ShieldCheck,
-    keywords: '补齐 缺失 画质升级 重复文件 死链 清理 重新整理 Emby maintenance governance replacement backfill',
+    keywords: '补齐 缺失 画质升级 重复文件 死链 清理 重新整理 Emby 连接 路径映射 maintenance governance replacement backfill',
     defaultTab: 'backfill',
     tabs: [
       { id: 'backfill', label: '缺失补齐', keywords: '补齐 缺失 海报 剧照 NFO 字幕 backfill' },
       { id: 'replacement', label: '画质升级', keywords: '洗版 升级 画质 回收 恢复 replacement' },
       { id: 'cleanup', label: '重复与死链', keywords: '查重 重复文件 去重 指纹 失效 链接 strm 巡检 duplicates deadlinks cleanup' },
       { id: 'rewash', label: '批量重命名', keywords: '重新清洗 批量重命名 存量 rewash' },
-      { id: 'emby', label: 'Emby 同步', keywords: 'emby 同步 验收 定点刷新 可见性' },
+      { id: 'emby', label: 'Emby 联动', keywords: 'emby 同步 验收 服务器 路径映射 Webhook 定点刷新' },
     ],
   },
   {
     id: 'strm',
     name: 'STRM 同步',
     icon: Link2,
-    keywords: 'strm 302 直链 播放 签名 代理 同步 增量 索引 云盘 孤儿 字幕',
+    keywords: 'strm 302 直链 播放 签名 代理 同步 增量 索引 云盘 孤儿 字幕 配置',
     defaultTab: 'sync',
     tabs: [
       { id: 'sync', label: '同步与状态', keywords: 'strm 同步 增量 索引 云盘 孤儿 字幕 缓存 sync status' },
+      { id: 'config', label: 'STRM 与 302 配置', keywords: 'strm 302 直链 签名 代理 域名 路径 config' },
     ],
   },
   {
@@ -156,10 +168,10 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     name: '识别与命名',
     icon: FlaskConical,
     keywords: '规则测试 番号测试 沙盒 命名规则 词表 别名学习 黑名单 队列回放 sandbox naming learning blacklist replay',
-    defaultTab: 'sandbox',
+    defaultTab: 'words',
     tabs: [
-      { id: 'sandbox', label: '番号测试', keywords: '沙盒 批量测试 分流 洗名 sandbox' },
       { id: 'words', label: '识别词与命名', keywords: '命名模板 广告词 技术词 括号词 繁简 rules words' },
+      { id: 'sandbox', label: '番号测试', keywords: '沙盒 批量测试 分流 洗名 sandbox' },
       { id: 'learning', label: '别名学习', keywords: '修正 学习 候选 采纳 标题别名 规范名 映射 learn aliases' },
       { id: 'blacklist', label: '黑名单', keywords: '屏蔽 域名 发布组 拦截 blocked_sources blacklist' },
       { id: 'replay', label: '队列回放', keywords: '回放 模拟 差异 历史对比 diff replay' },
@@ -167,7 +179,7 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
   },
   {
     id: 'ops',
-    name: '日志与备份',
+    name: '日志与运维',
     icon: Terminal,
     keywords: '运维 日志 SSE 运行记录 批次 回滚 体检 诊断 FFmpeg 备份 快照 恢复 ops logs runs health backup',
     defaultTab: 'logs',
@@ -182,13 +194,10 @@ export const NAV_SECTIONS: readonly NavSectionDef[] = [
     id: 'settings',
     name: '系统设置',
     icon: Settings,
-    keywords: '系统设置 存储 云盘 分类 路由 定时 Article 刮削 翻译 水印 Emby STRM 302 字幕 通知 OpenAPI 账号 安全 外观 主题 隐私 更新 settings',
+    keywords: '系统设置 存储 云盘 通知 OpenAPI 账号 安全 外观 主题 隐私 更新 settings',
     defaultTab: 'storage',
     tabs: [
-      { id: 'storage', label: '存储与目录', keywords: 'CD2 115 本地目录 收件箱 目标库 分类路由 storage routes' },
-      { id: 'organize', label: '整理与自动化', keywords: '定时计划 调度 静置 限流 死链策略 Article 联动 schedule article' },
-      { id: 'scraper', label: '刮削与元数据', keywords: '数据源 优先级 翻译 AI DeepL 封面 剧照 水印 NFO sources translate media' },
-      { id: 'streaming', label: 'Emby、STRM 与字幕', keywords: 'Emby 路径映射 Webhook STRM 302 代理 字幕自动下载 机翻 emby strm subtitles' },
+      { id: 'storage', label: '存储连接', keywords: 'CD2 115 本地目录 云盘连接 storage' },
       { id: 'notify', label: '消息通知', keywords: '通知 Telegram Bark Webhook 轮询 notify' },
       { id: 'security', label: '对外 API 与安全', keywords: 'OpenAPI API Key 限流 账号 用户名 密码 安全 openapi security' },
       { id: 'appearance', label: '外观、隐私与版本', keywords: '主题 浅色 深色 透明度 动效 隐私遮罩 版本 Docker 自更新 appearance update' },
@@ -207,18 +216,18 @@ export const VALID_SECTIONS = new Set<CanonicalNavPage>(
 );
 
 export interface NavGroupDef {
-  id: 'workbench' | 'ingest' | 'media' | 'lookup' | 'tools' | 'system';
+  id: 'workbench' | 'ingest' | 'media' | 'scrape' | 'tools' | 'system';
   label: string;
   sectionIds: readonly CanonicalNavPage[];
 }
 
 export const NAV_GROUPS: readonly NavGroupDef[] = [
   { id: 'workbench', label: '概览', sectionIds: ['overview'] },
-  { id: 'ingest', label: '整理', sectionIds: ['organize', 'review', 'offline', 'rules'] },
-  { id: 'media', label: '媒体库', sectionIds: ['library', 'actors', 'explorer'] },
-  { id: 'lookup', label: '查询', sectionIds: ['scraper', 'subtitles'] },
+  { id: 'ingest', label: '整理', sectionIds: ['organize', 'review', 'offline'] },
+  { id: 'media', label: '媒体库', sectionIds: ['library', 'actors', 'subtitles', 'explorer'] },
+  { id: 'scrape', label: '刮削', sectionIds: ['scraper', 'rules'] },
   { id: 'tools', label: '维护', sectionIds: ['maintenance', 'strm'] },
-  { id: 'system', label: '设置', sectionIds: ['settings', 'ops'] },
+  { id: 'system', label: '系统', sectionIds: ['settings', 'ops'] },
 ];
 
 export interface SidebarNavItemDef {
@@ -232,7 +241,7 @@ export interface SidebarNavItemDef {
 }
 
 export interface SidebarNavGroupDef {
-  id: 'workbench' | 'ingest' | 'media' | 'lookup' | 'tools' | 'system';
+  id: 'workbench' | 'ingest' | 'media' | 'scrape' | 'tools' | 'system';
   label: string;
   items: readonly SidebarNavItemDef[];
 }
@@ -253,7 +262,7 @@ const NAV_ITEMS: readonly SidebarNavItemDef[] = [
     label: '自动整理',
     icon: Zap,
     testId: 'nav-organize',
-    isActive: (p, t) => p === 'organize' && t !== 'inbox',
+    isActive: (p, t) => p === 'organize' && t !== 'inbox' && t !== 'routes' && t !== 'article',
   },
   {
     key: 'organize-inbox',
@@ -279,6 +288,15 @@ const NAV_ITEMS: readonly SidebarNavItemDef[] = [
     icon: Download,
     testId: 'nav-offline',
     isActive: (p) => p === 'offline',
+  },
+  {
+    key: 'organize-routes',
+    page: 'organize',
+    tab: 'routes',
+    label: '目录与分类',
+    icon: FolderTree,
+    testId: 'nav-organize-routes',
+    isActive: (p, t) => p === 'organize' && (t === 'routes' || t === 'article'),
   },
   {
     key: 'library',
@@ -313,13 +331,49 @@ const NAV_ITEMS: readonly SidebarNavItemDef[] = [
     isActive: (p) => p === 'explorer',
   },
   {
-    key: 'scraper',
+    key: 'scraper-sources',
+    page: 'scraper',
+    tab: 'sources',
+    label: '数据源',
+    icon: Server,
+    testId: 'nav-scraper-sources',
+    isActive: (p, t) => p === 'scraper' && (!t || t === 'sources'),
+  },
+  {
+    key: 'scraper-translate',
+    page: 'scraper',
+    tab: 'translate',
+    label: '翻译映射',
+    icon: Languages,
+    testId: 'nav-scraper-translate',
+    isActive: (p, t) => p === 'scraper' && t === 'translate',
+  },
+  {
+    key: 'scraper-media',
+    page: 'scraper',
+    tab: 'media',
+    label: '封面水印',
+    icon: Image,
+    testId: 'nav-scraper-media',
+    isActive: (p, t) => p === 'scraper' && t === 'media',
+  },
+  {
+    key: 'rules',
+    page: 'rules',
+    tab: 'words',
+    label: '识别命名',
+    icon: FlaskConical,
+    testId: 'nav-rules',
+    isActive: (p) => p === 'rules',
+  },
+  {
+    key: 'scraper-search',
     page: 'scraper',
     tab: 'search',
-    label: '番号查询',
+    label: '番号调试',
     icon: Search,
     testId: 'nav-scraper',
-    isActive: (p) => p === 'scraper',
+    isActive: (p, t) => p === 'scraper' && t === 'search',
   },
   {
     key: 'maintenance',
@@ -339,22 +393,6 @@ const NAV_ITEMS: readonly SidebarNavItemDef[] = [
     isActive: (p) => p === 'strm',
   },
   {
-    key: 'rules',
-    page: 'rules',
-    label: '识别与命名',
-    icon: FlaskConical,
-    testId: 'nav-rules',
-    isActive: (p) => p === 'rules',
-  },
-  {
-    key: 'ops',
-    page: 'ops',
-    label: '日志与备份',
-    icon: Terminal,
-    testId: 'nav-ops',
-    isActive: (p) => p === 'ops',
-  },
-  {
     key: 'settings',
     page: 'settings',
     tab: 'storage',
@@ -363,11 +401,32 @@ const NAV_ITEMS: readonly SidebarNavItemDef[] = [
     testId: 'nav-settings',
     isActive: (p) => p === 'settings',
   },
+  {
+    key: 'ops',
+    page: 'ops',
+    label: '日志与运维',
+    icon: Terminal,
+    testId: 'nav-ops',
+    isActive: (p) => p === 'ops',
+  },
 ];
 
-export const SIDEBAR_GROUPS: readonly SidebarNavGroupDef[] = NAV_GROUPS.map(group => ({
+const GROUP_ITEM_KEYS: Record<SidebarNavGroupDef['id'], readonly string[]> = {
+  workbench: ['overview'],
+  ingest: ['organize-run', 'organize-inbox', 'review', 'offline', 'organize-routes'],
+  media: ['library', 'actors', 'subtitles', 'explorer'],
+  scrape: ['scraper-sources', 'scraper-translate', 'scraper-media', 'rules', 'scraper-search'],
+  tools: ['maintenance', 'strm'],
+  system: ['settings', 'ops'],
+};
+
+const NAV_ITEMS_BY_KEY = new Map(NAV_ITEMS.map((item) => [item.key, item]));
+
+export const SIDEBAR_GROUPS: readonly SidebarNavGroupDef[] = NAV_GROUPS.map((group) => ({
   ...group,
-  items: group.sectionIds.flatMap(page => NAV_ITEMS.filter(item => item.page === page)),
+  items: GROUP_ITEM_KEYS[group.id]
+    .map((key) => NAV_ITEMS_BY_KEY.get(key))
+    .filter((item): item is SidebarNavItemDef => Boolean(item)),
 }));
 
 const SECTION_GROUP_LABEL: Record<CanonicalNavPage, string> = Object.fromEntries(
@@ -392,15 +451,6 @@ const LIBRARY_TABS = new Set<LibraryTabId>(['posters', 'roots', 'emby', 'history
 const MAINTENANCE_TABS = new Set<MaintenanceTabId>(['backfill', 'replacement', 'cleanup', 'rewash', 'emby']);
 const RULES_TABS = new Set<RulesTabId>(['sandbox', 'words', 'learning', 'blacklist', 'replay']);
 const OPS_TABS = new Set<OpsTabId>(['logs', 'runs', 'health', 'backup']);
-const SETTINGS_DISPLAY_TABS = new Set<SettingsTabId>([
-  'storage',
-  'organize',
-  'scraper',
-  'streaming',
-  'notify',
-  'security',
-  'appearance',
-]);
 const SETTINGS_SUB_SECTIONS = new Set<SettingsSubSectionId>([
   'sources',
   'translate',
@@ -442,7 +492,7 @@ function normalizeMaintenanceTab(
 function normalizeRulesTab(tab: string): RulesTabId {
   if (tab === 'rules') return 'words';
   if (tab === 'learn' || tab === 'aliases') return 'learning';
-  return RULES_TABS.has(tab as RulesTabId) ? (tab as RulesTabId) : 'sandbox';
+  return RULES_TABS.has(tab as RulesTabId) ? (tab as RulesTabId) : 'words';
 }
 
 function normalizeOpsTab(tab: string, fallback: OpsTabId = 'logs'): OpsTabId {
@@ -481,30 +531,30 @@ export function resolveNavRoute(
       return { page: 'overview' };
 
     case 'scraper':
-      if (tab === 'sources' || tab === 'translate' || tab === 'media') {
-        return { page: 'settings', tab: 'scraper', settingsSub: tab };
+      if (tab === 'sources' || tab === 'translate' || tab === 'media' || tab === 'search') {
+        return { page: 'scraper', tab };
       }
       if (tab === 'openapi') {
         return { page: 'settings', tab: 'security', settingsSub: 'openapi' };
       }
-      return { page: 'scraper', tab: 'search' };
+      return { page: 'scraper', tab: 'sources' };
     case 'scrape':
     case 'lab-search':
       return { page: 'scraper', tab: 'search' };
     case 'metatube':
-      return { page: 'settings', tab: 'scraper', settingsSub: 'sources' };
+      return { page: 'scraper', tab: 'sources' };
 
     case 'organize':
     case 'auto-organize':
     case 'auto':
       if (tab === 'routes') {
-        return { page: 'settings', tab: 'storage', settingsSub: 'routes' };
+        return { page: 'organize', tab: 'routes' };
       }
       if (tab === 'schedule') {
-        return { page: 'settings', tab: 'organize', settingsSub: 'schedule' };
+        return { page: 'organize', tab: 'run' };
       }
       if (tab === 'article') {
-        return { page: 'settings', tab: 'organize', settingsSub: 'article' };
+        return { page: 'organize', tab: 'article' };
       }
       if (tab === 'manual' || tab === 'inbox:manual') {
         return { page: 'organize', tab: 'inbox', inboxSubView: 'manual' };
@@ -521,7 +571,7 @@ export function resolveNavRoute(
       }
       return { page: 'organize', tab: 'run' };
     case 'article':
-      return { page: 'settings', tab: 'organize', settingsSub: 'article' };
+      return { page: 'organize', tab: 'article' };
     case 'inbox':
       if (tab === 'queue') return { page: 'review' };
       if (tab === 'blacklist') return { page: 'rules', tab: 'blacklist' };
@@ -565,13 +615,10 @@ export function resolveNavRoute(
 
     case 'subtitles':
     case 'subtitle':
-      if (tab === 'settings') {
-        return { page: 'settings', tab: 'streaming', settingsSub: 'subtitles' };
-      }
       return {
         page: 'subtitles',
         tab:
-          tab === 'missing' || tab === 'sources'
+          tab === 'missing' || tab === 'sources' || tab === 'settings'
             ? (tab as SubtitleTabId)
             : 'search',
       };
@@ -627,7 +674,7 @@ export function resolveNavRoute(
       return { page: 'maintenance', tab: 'rewash' };
     case 'strm':
       if (tab === 'config') {
-        return { page: 'settings', tab: 'streaming', settingsSub: 'strm' };
+        return { page: 'strm', tab: 'config' };
       }
       return { page: 'strm', tab: 'sync' };
     case 'gov-emby':
@@ -697,20 +744,39 @@ export function resolveNavRoute(
       };
 
     case 'settings':
-      if (tab === 'engine' || tab === 'metatube') {
-        return { page: 'settings', tab: 'scraper', settingsSub: 'sources' };
+      if (tab === 'storage' && subParam === 'routes') {
+        return { page: 'organize', tab: 'routes' };
+      }
+      if (tab === 'organize') {
+        return subParam === 'article'
+          ? { page: 'organize', tab: 'article' }
+          : { page: 'organize', tab: 'run' };
+      }
+      if (tab === 'scraper' || tab === 'engine' || tab === 'metatube') {
+        return {
+          page: 'scraper',
+          tab:
+            subParam === 'translate' || subParam === 'media'
+              ? subParam
+              : 'sources',
+        };
       }
       if (tab === 'media') {
-        return { page: 'settings', tab: 'scraper', settingsSub: 'media' };
+        return { page: 'scraper', tab: 'media' };
+      }
+      if (tab === 'streaming') {
+        if (subParam === 'strm') return { page: 'strm', tab: 'config' };
+        if (subParam === 'subtitles') return { page: 'subtitles', tab: 'settings' };
+        return { page: 'maintenance', tab: 'emby' };
       }
       if (tab === 'emby') {
-        return { page: 'settings', tab: 'streaming', settingsSub: 'emby' };
+        return { page: 'maintenance', tab: 'emby' };
       }
       if (tab === 'strm') {
-        return { page: 'settings', tab: 'streaming', settingsSub: 'strm' };
+        return { page: 'strm', tab: 'config' };
       }
       if (tab === 'subtitles') {
-        return { page: 'settings', tab: 'streaming', settingsSub: 'subtitles' };
+        return { page: 'subtitles', tab: 'settings' };
       }
       if (tab === 'openapi') {
         return { page: 'settings', tab: 'security', settingsSub: 'openapi' };
@@ -723,20 +789,21 @@ export function resolveNavRoute(
       }
       return {
         page: 'settings',
-        tab: SETTINGS_DISPLAY_TABS.has(tab as SettingsTabId)
-          ? (tab as SettingsTabId)
-          : 'storage',
+        tab:
+          tab === 'notify' || tab === 'security' || tab === 'appearance'
+            ? (tab as SettingsTabId)
+            : 'storage',
         ...(subParam ? { settingsSub: subParam } : {}),
       };
 
     case 'set-storage':
       return { page: 'settings', tab: 'storage' };
     case 'set-engine':
-      return { page: 'settings', tab: 'scraper', settingsSub: 'sources' };
+      return { page: 'scraper', tab: 'sources' };
     case 'set-media':
-      return { page: 'settings', tab: 'scraper', settingsSub: 'media' };
+      return { page: 'scraper', tab: 'media' };
     case 'set-emby':
-      return { page: 'settings', tab: 'streaming', settingsSub: 'emby' };
+      return { page: 'maintenance', tab: 'emby' };
     case 'set-notify':
       return { page: 'settings', tab: 'notify' };
     case 'set-system':
@@ -1010,10 +1077,10 @@ export function Navigation({
       },
       {
         key: 'scraper',
-        tab: 'search',
-        label: '查询',
-        icon: Search,
-        isActive: active === 'scraper' && !moreOpen,
+        tab: 'sources',
+        label: '刮削',
+        icon: Sparkles,
+        isActive: (active === 'scraper' || active === 'rules') && !moreOpen,
       },
     ];
 

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw, Save, Settings2 } from 'lucide-react';
+import { RotateCcw, Save } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
   FloatingSaveBar,
-  InlineRow,
   PageHeader,
   Panel,
+  SectionTabs,
   Skeleton,
 } from '../components/ui';
 import { api } from '../lib/api';
@@ -32,6 +32,7 @@ import {
   normalizeStrmConfig,
 } from './settings/StrmSection';
 import '../styles/settings-anchor.css';
+import '../styles/stitch-media-sandbox.css';
 import './settings/setup.css';
 
 export interface StrmPageProps {
@@ -58,6 +59,7 @@ function serializeStrmState(cfg: PublicAppConfig): string {
 
 export function StrmPage({
   activeTab,
+  onTabChange,
   status,
   liveStrmProgress,
   onCancelRun,
@@ -170,104 +172,106 @@ export function StrmPage({
     });
   }, [loadConfig]);
 
-  const isEmbeddedConfig = activeTab === 'config';
-  const showDirtyBar = isDirty && isEmbeddedConfig;
+  const isConfigTab = activeTab === 'config';
+  const showDirtyBar = isDirty && isConfigTab;
   const strmEnabled = Boolean(config?.strm?.enabled);
-
-  if (isEmbeddedConfig) {
-    return (
-      <div
-        className={`stack prism-view-glide${showDirtyBar ? ' is-dirty' : ''}`}
-        data-testid="strm-page"
-      >
-        {config ? (
-          <Panel className="crystal-lens">
-            <StrmSection
-              config={config}
-              onChange={setConfig}
-              onNavigate={onNavigate}
-              onStrmSecretRotated={handleStrmSecretRotated}
-            />
-          </Panel>
-        ) : loadingConfig ? (
-          <Panel className="crystal-lens">
-            <Skeleton size="title" width="sm" />
-            <Skeleton size="tall" />
-          </Panel>
-        ) : (
-          <Panel className="crystal-lens">
-            <div className="opt-row">
-              <span className="t-meta">STRM 配置尚未加载</span>
-              <Button size="sm" onClick={() => void loadConfig()}>
-                重新加载
-              </Button>
-            </div>
-          </Panel>
-        )}
-
-        <FloatingSaveBar
-          open={showDirtyBar}
-          label="STRM 与 302 配置有未保存更改"
-          ariaLabel="STRM 配置未保存更改"
-        >
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={saving}
-            onClick={handleDiscard}
-          >
-            <RotateCcw size={14} aria-hidden="true" />
-            撤销更改
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            loading={saving}
-            data-testid="strm-config-save"
-            onClick={() => void handleSave()}
-          >
-            <Save size={14} aria-hidden="true" />
-            保存配置
-          </Button>
-        </FloatingSaveBar>
-      </div>
-    );
-  }
 
   return (
     <div
-      className="stack prism-view-glide"
+      className={`stack prism-view-glide${showDirtyBar ? ' is-dirty' : ''}`}
       data-testid="strm-page"
     >
       <PageHeader
         title="STRM 同步"
+        views={
+          <SectionTabs<StrmTabId>
+            id="strm"
+            label="STRM 功能切换"
+            active={activeTab}
+            onChange={onTabChange}
+            tabs={[
+              { id: 'sync', label: '同步与状态' },
+              {
+                id: 'config',
+                label: 'STRM 与 302 配置',
+                dot: isDirty,
+                dotTone: 'warn',
+              },
+            ]}
+          />
+        }
         actions={
-          <InlineRow gap="2" wrap>
-            {config ? (
-              <Badge variant={strmEnabled ? 'ok' : 'neutral'}>
-                {strmEnabled ? 'STRM 已启用' : 'STRM 未启用'}
-              </Badge>
-            ) : null}
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => onNavigate('settings', 'streaming&sub=strm')}
-              data-testid="strm-goto-settings-btn"
-            >
-              <Settings2 size={14} aria-hidden="true" />
-              STRM 与直链设置
-            </Button>
-          </InlineRow>
+          config ? (
+            <Badge variant={strmEnabled ? 'ok' : 'neutral'}>
+              {strmEnabled ? 'STRM 已启用' : 'STRM 未启用'}
+            </Badge>
+          ) : undefined
         }
       />
 
-      <StrmSyncTab
-        config={config}
-        onNavigate={onNavigate}
-        status={status}
-        liveProgress={liveStrmProgress}
-        onCancelRun={onCancelRun}
-      />
+      {isConfigTab ? (
+        <div className="prism-reading-shell" data-testid="strm-config-panel">
+          {config ? (
+            <Panel className="crystal-lens">
+              <StrmSection
+                config={config}
+                onChange={setConfig}
+                onNavigate={onNavigate}
+                onStrmSecretRotated={handleStrmSecretRotated}
+              />
+            </Panel>
+          ) : loadingConfig ? (
+            <Panel className="crystal-lens">
+              <Skeleton size="title" width="sm" />
+              <Skeleton size="tall" />
+            </Panel>
+          ) : (
+            <Panel className="crystal-lens">
+              <div className="opt-row">
+                <span className="t-meta">STRM 配置尚未加载</span>
+                <Button size="sm" onClick={() => void loadConfig()}>
+                  重新加载
+                </Button>
+              </div>
+            </Panel>
+          )}
+        </div>
+      ) : (
+        <StrmSyncTab
+          config={config}
+          onNavigate={onNavigate}
+          onOpenConfig={() => onTabChange('config')}
+          status={status}
+          liveProgress={liveStrmProgress}
+          onCancelRun={onCancelRun}
+        />
+      )}
+
+      <FloatingSaveBar
+        open={showDirtyBar}
+        label="STRM 与 302 配置有未保存更改"
+        ariaLabel="STRM 配置未保存更改"
+      >
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={saving}
+          onClick={handleDiscard}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          撤销更改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={saving}
+          data-testid="strm-config-save"
+          onClick={() => void handleSave()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存配置
+        </Button>
+      </FloatingSaveBar>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Copy, Globe, Link2, Loader2, Search, Settings2 } from 'lucide-react';
+import { Copy, Globe, Link2, Loader2, Search, Settings2, Sparkles } from 'lucide-react';
 import { OpticVeil } from '../components/OpticVeil';
 import { useToast } from '../components/Toast';
 import {
@@ -296,10 +296,114 @@ export function ScraperSearchLab({
   const allWarnings = Array.from(new Set([...(warnings ?? []), ...(movie?.warnings ?? [])]));
 
   const homepageHref = safeExternalHref(movie?.homepage);
+  const isInitialSpotlight = !searched && !searching && !failure && items.length === 0;
+
+  if (isInitialSpotlight) {
+    return (
+      <div
+        className="lab-spotlight-wrap"
+        role={embedded ? 'tabpanel' : undefined}
+        id={embedded ? 'scraper-panel-search' : undefined}
+        aria-labelledby={embedded ? 'scraper-tab-search' : undefined}
+        data-testid="lab-search"
+      >
+        <section className="panel crystal-lens lab-spotlight" aria-label="番号 / URL 多源调试">
+          <div className="lab-spotlight-head">
+            <span className="lab-spotlight-badge" aria-hidden="true">
+              <Sparkles size={16} />
+            </span>
+            <h2 className="lab-spotlight-title">番号 / URL 多源调试</h2>
+            <p className="lab-spotlight-sub">
+              输入番号、片名或直贴影片详情页 URL，实时核验多源命中轨迹、字段溯源与 NFO 输出。
+            </p>
+          </div>
+
+          <div className="lab-spotlight-mode">
+            <Segmented
+              ariaLabel="搜索方式"
+              className="prism-seg-glass"
+              value={searchMode}
+              options={[
+                { value: 'query', label: '番号 / 片名' },
+                { value: 'url', label: '详情页 URL' },
+              ]}
+              onChange={(m) => setSearchMode(m)}
+            />
+          </div>
+
+          <form onSubmit={onSubmit} className="lab-spotlight-form">
+            <input
+              className="input mono lab-spotlight-input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={
+                searchMode === 'url'
+                  ? '粘贴影片详情页 URL（如 https://www.javbus.com/SSIS-816）'
+                  : '输入番号、片名或直接粘贴详情页 URL'
+              }
+              aria-label={searchMode === 'url' ? '详情页 URL' : '番号或片名'}
+              autoFocus
+            />
+            <button type="submit" className="btn btn-primary lab-spotlight-submit" disabled={searching}>
+              {searchMode === 'url' ? (
+                <Link2 size={15} aria-hidden="true" />
+              ) : (
+                <Search size={15} aria-hidden="true" />
+              )}
+              {searchMode === 'url' ? 'URL 刮削' : '开始调试'}
+            </button>
+          </form>
+
+          <div className="lab-spotlight-chips" aria-label="快捷示例番号">
+            <span className="t-meta">快捷试搜：</span>
+            {QUICK_CODES.map((code) => (
+              <button
+                key={code}
+                type="button"
+                className="chip mono"
+                disabled={searching}
+                onClick={() => {
+                  setSearchMode('query');
+                  setQuery(code);
+                  void runSearch(code, 'query');
+                }}
+              >
+                {code}
+              </button>
+            ))}
+          </div>
+
+          <div className="lab-spotlight-options">
+            <select
+              className="input lab-provider-select"
+              aria-label="指定数据源"
+              value={providerFilter}
+              onChange={(e) => setProviderFilter(e.target.value)}
+            >
+              <option value="">全部启用数据源</option>
+              {availableProviders.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <label className="lab-nocache-toggle t-meta">
+              <input
+                type="checkbox"
+                checked={noCache}
+                onChange={(e) => setNoCache(e.target.checked)}
+              />
+              忽略缓存
+            </label>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div
-      className="stitch-lab-split"
+      className="stitch-lab-split prism-view-glide"
       role={embedded ? 'tabpanel' : undefined}
       id={embedded ? 'scraper-panel-search' : undefined}
       aria-labelledby={embedded ? 'scraper-tab-search' : undefined}
@@ -307,7 +411,7 @@ export function ScraperSearchLab({
     >
       <Panel title="番号 / URL 多源直搜" className="stitch-lab-panel crystal-lens">
         <Stack gap="2">
-          <InlineRow justify="between" gap="2" wrap>
+          <div className="lab-control-row">
             <Segmented
               ariaLabel="搜索方式"
               value={searchMode}
@@ -317,9 +421,9 @@ export function ScraperSearchLab({
               ]}
               onChange={(m) => setSearchMode(m)}
             />
-            <InlineRow gap="2">
+            <div className="lab-control-filters">
               <select
-                className="input"
+                className="input lab-provider-select"
                 aria-label="指定数据源"
                 value={providerFilter}
                 onChange={(e) => setProviderFilter(e.target.value)}
@@ -331,7 +435,7 @@ export function ScraperSearchLab({
                   </option>
                 ))}
               </select>
-              <label className="u-flex u-items-center u-gap-1 t-meta">
+              <label className="lab-nocache-toggle t-meta">
                 <input
                   type="checkbox"
                   checked={noCache}
@@ -339,8 +443,8 @@ export function ScraperSearchLab({
                 />
                 忽略缓存
               </label>
-            </InlineRow>
-          </InlineRow>
+            </div>
+          </div>
 
           <form onSubmit={onSubmit} className="u-flex u-gap-2 u-min-w-0">
             <input
@@ -417,8 +521,8 @@ export function ScraperSearchLab({
                   type="button"
                   className="btn btn-sm"
                   onClick={() => {
-                    if (onNavigate) onNavigate('settings', 'scraper&sub=sources');
-                    else window.location.hash = '#/settings?tab=scraper&sub=sources';
+                    if (onNavigate) onNavigate('scraper', 'sources');
+                    else window.location.hash = '#/scraper?tab=sources';
                   }}
                 >
                   <Settings2 size={13} aria-hidden="true" />
@@ -615,7 +719,7 @@ export function ScraperSearchLab({
                       复制 XML
                     </button>
                   </InlineRow>
-                  <pre className="mono t-meta" style={{ maxHeight: '260px', whiteSpace: 'pre-wrap', overflow: 'auto' }}>
+                  <pre className="prism-code-term lab-nfo-preview">
                     {detail.nfo_preview}
                   </pre>
                 </Stack>

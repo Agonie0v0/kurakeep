@@ -1,7 +1,10 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -34,11 +37,17 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { Button, Callout, Modal, ProgressBar, Skeleton } from '../components/ui';
-import { coverSources } from '../components/HistoryDetailDrawer';
+import { HistoryDetailDrawer, coverSources } from '../components/HistoryDetailDrawer';
 import { SECTION_META } from '../components/Navigation';
 import { OpticVeil } from '../components/OpticVeil';
 import { useToast } from '../components/Toast';
-import { api, resolveScrapeImageUrl } from '../lib/api';
+import {
+  api,
+  buildCnCoverUrl,
+  buildEmbyImageUrl,
+  buildMediaArtworkUrl,
+  resolveScrapeImageUrl,
+} from '../lib/api';
 import { useCategories } from '../lib/categories';
 import { useDiagnostics } from '../lib/diagnostics';
 import {
@@ -58,6 +67,7 @@ import type {
   CanonicalNavPage,
   HistoryItem,
   LibrarySummary,
+  MediaItem,
   NavPage,
   OfflineTask,
   PanelResponse,
@@ -66,9 +76,83 @@ import type {
 } from '../types/api';
 import { IngestTrend } from './overview/IngestTrend';
 import { LiquidStorageOrb } from './overview/LiquidStorageOrb';
-import { PrismCoverflow } from './overview/PrismCoverflow';
+import { PrismCoverflow, type HeroSlide } from './overview/PrismCoverflow';
 import { useLibraryRequest } from './library/useLibraryRequest';
+import '../styles/media-library.css';
 import '../styles/overview.css';
+
+const MediaDetailDrawer = lazy(() =>
+  import('./library/MediaDetailDrawer').then((m) => ({
+    default: m.MediaDetailDrawer,
+  })),
+);
+
+function buildMediaSlideCovers(item: MediaItem): string[] {
+  const out: string[] = [buildMediaArtworkUrl(item.id, 'poster')];
+  if (item.history_id > 0) {
+    out.push(buildCnCoverUrl(item.history_id));
+  }
+  if (item.emby_item_id) {
+    out.push(buildEmbyImageUrl(item.emby_item_id, 'Primary'));
+  }
+  return Array.from(new Set(out.filter(Boolean)));
+}
+
+function formatQualityBadge(qualityTier?: string, suffix?: string): string | null {
+  const q = (qualityTier || '').trim();
+  const suf = (suffix || '').trim().replace(/^-+/, '');
+  if (q && suf) return `${q}·${suf}`;
+  if (q) return q;
+  if (suf) return suf;
+  return null;
+}
+
+function mediaItemToSlide(item: MediaItem): HeroSlide {
+  const code = (item.number || '').trim().toUpperCase();
+  const title = (
+    item.title ||
+    item.translated_title ||
+    item.original_title ||
+    item.number ||
+    `#${item.id}`
+  ).trim();
+  return {
+    key: `m:${item.id}`,
+    mediaItemId: item.id,
+    categoryId: item.category_id,
+    code,
+    title,
+    actors: Array.isArray(item.actors) ? item.actors : [],
+    qualityBadge: formatQualityBadge(item.quality_tier, item.suffix),
+    rating: item.user_rating ?? 0,
+    fileSize: item.file_size ?? 0,
+    coverUrls: buildMediaSlideCovers(item),
+    paletteSeed: item.number || item.id || title,
+  };
+}
+
+function historyItemToSlide(item: HistoryItem): HeroSlide {
+  const code = (item.jav_number || '').trim().toUpperCase();
+  const title = (
+    item.jav_title ||
+    item.original_name ||
+    item.jav_number ||
+    `#${item.id}`
+  ).trim();
+  return {
+    key: `h:${item.id}`,
+    historyItem: item,
+    categoryId: item.media_type,
+    code,
+    title,
+    actors: Array.isArray(item.jav_actors) ? item.jav_actors : [],
+    qualityBadge: formatQualityBadge(item.quality_tier, item.jav_suffix),
+    rating: item.user_rating ?? 0,
+    fileSize: item.file_size ?? 0,
+    coverUrls: coverSources(item, 'poster'),
+    paletteSeed: item.jav_number || item.id || item.original_name,
+  };
+}
 
 export interface OverviewPageProps {
   status: SystemStatus | null;
@@ -107,12 +191,12 @@ const shortcuts: Shortcut[] = [
   pageShortcut('explorer'),
   { name: '画质升级', icon: ShieldCheck, page: 'maintenance', tab: 'replacement' },
   { name: '识别词与命名', icon: Tags, page: 'rules', tab: 'words' },
-  { name: '番号测试', icon: FlaskConical, page: 'rules', tab: 'sandbox' },
+  { name: '番号调试', icon: FlaskConical, page: 'scraper', tab: 'search' },
   pageShortcut('organize'),
   { name: '别名学习', icon: Sparkles, page: 'rules', tab: 'learning' },
   pageShortcut('ops'),
   { name: '备份与恢复', icon: HardDrive, page: 'ops', tab: 'backup' },
-  { name: '定时计划', icon: Timer, page: 'organize', tab: 'schedule' },
+  { name: '整理策略', icon: Timer, page: 'organize', tab: 'run' },
   pageShortcut('settings'),
   { name: 'Article 联动', icon: Workflow, page: 'organize', tab: 'article' },
   pageShortcut('scraper'),
@@ -373,6 +457,65 @@ export function OverviewPage(props: OverviewPageProps) {
   const [backfill, setBackfill] = useState<BackfillSummary | null>(null);
   const [librarySummary, setLibrarySummary] = useState<LibrarySummary | null>(null);
 
+  // 随机媒体库轮播 & 原地详情抽屉状态
+  const [randomMediaItems, setRandomMediaItems] = useState<MediaItem[] | null>(null);
+  const [randomHistoryItems, setRandomHistoryItems] = useState<HistoryItem[] | null>(null);
+  const [shuffling, setShuffling] = useState(false);
+  const [inspectMediaId, setInspectMediaId] = useState<number | null>(null);
+  const [inspectHistoryItem, setInspectHistoryItem] = useState<HistoryItem | null>(null);
+  const shuffleReqRef = useRef(0);
+  const initialRandomFetchedRef = useRef(false);
+
+  const loadRandomHero = useCallback(async (showSpinner = false) => {
+    const reqId = ++shuffleReqRef.current;
+    if (showSpinner) setShuffling(true);
+    try {
+      const mediaRes = await api.listMediaItems({ page: 1, page_size: 9, sort: 'random' });
+      if (reqId !== shuffleReqRef.current) return;
+      const mediaList = Array.isArray(mediaRes.items) ? mediaRes.items : [];
+      if (mediaList.length > 0) {
+        setRandomMediaItems(mediaList);
+        setRandomHistoryItems(null);
+        return;
+      }
+      const histRes = await api.queryHistory({
+        page: 1,
+        page_size: 9,
+        only_live: true,
+        action: 'ingested',
+        sort: 'random',
+      });
+      if (reqId !== shuffleReqRef.current) return;
+      setRandomMediaItems([]);
+      setRandomHistoryItems(Array.isArray(histRes.items) ? histRes.items : []);
+    } catch {
+      // 网络波动时平滑回退到 panel.recent，不清空当前展示
+    } finally {
+      if (showSpinner && reqId === shuffleReqRef.current) {
+        window.setTimeout(() => setShuffling(false), 180);
+      }
+    }
+  }, []);
+
+  // 首次拿到 panel 后拉取一批媒体库随机封面（若原本为空库、后续产生入库也自动补拉）
+  const hasAnyLibraryCount = (panel?.total_videos ?? panel?.totals.total_ingested ?? 0) > 0;
+  useEffect(() => {
+    if (!panel) return;
+    if (!initialRandomFetchedRef.current) {
+      initialRandomFetchedRef.current = true;
+      void loadRandomHero(false);
+      return;
+    }
+    if (
+      hasAnyLibraryCount &&
+      randomMediaItems !== null &&
+      randomMediaItems.length === 0 &&
+      (!randomHistoryItems || randomHistoryItems.length === 0)
+    ) {
+      void loadRandomHero(false);
+    }
+  }, [panel, hasAnyLibraryCount, randomMediaItems, randomHistoryItems, loadRandomHero]);
+
   // 拉取待确认队列（最多 4 条）
   useEffect(() => {
     if (!panel) return;
@@ -476,15 +619,38 @@ export function OverviewPage(props: OverviewPageProps) {
     }
   };
 
-  // 仅展示真实已入库记录（panel.recent 已在后端按 dry_run = 0 且 action = 'ingested' 筛选最新 10 条）
-  const effectiveHeroItems = useMemo(
+  // 最近入库列表固定展示最新 5 条真实入库记录
+  const recentRows = useMemo(
     () =>
       (panel?.recent ?? [])
         .filter((item) => !item.action || item.action === 'ingested')
-        .slice(0, 9),
+        .slice(0, 5),
     [panel],
   );
-  const recentRows = useMemo(() => effectiveHeroItems.slice(0, 5), [effectiveHeroItems]);
+
+  // 首页 3D 封面轮播优先展示随机抽样的媒体库作品，空库或加载前平滑回退随机/最近入库历史
+  const heroSlides = useMemo<HeroSlide[]>(() => {
+    if (randomMediaItems && randomMediaItems.length > 0) {
+      return randomMediaItems.slice(0, 9).map(mediaItemToSlide);
+    }
+    if (randomHistoryItems && randomHistoryItems.length > 0) {
+      return randomHistoryItems.slice(0, 9).map(historyItemToSlide);
+    }
+    return (panel?.recent ?? [])
+      .filter((item) => !item.action || item.action === 'ingested')
+      .slice(0, 9)
+      .map(historyItemToSlide);
+  }, [randomMediaItems, randomHistoryItems, panel]);
+
+  const handleInspectSlide = useCallback((slide: HeroSlide) => {
+    if (slide.mediaItemId) {
+      setInspectHistoryItem(null);
+      setInspectMediaId(slide.mediaItemId);
+    } else if (slide.historyItem) {
+      setInspectMediaId(null);
+      setInspectHistoryItem(slide.historyItem);
+    }
+  }, []);
 
   const totalIngested = panel?.totals.total_ingested ?? 0;
   const totalVideos = panel ? (panel.total_videos ?? totalIngested) : 0;
@@ -656,18 +822,18 @@ export function OverviewPage(props: OverviewPageProps) {
 
       {panel ? (
         <div className="spatial-overview-shell">
-          {/* UPPER HERO: Full-Width Dramatic Floating 3D Coverflow + Glass Ribbon */}
+          {/* UPPER HERO: Full-Width Dramatic Floating 3D Coverflow + Compact Cinema Ribbon */}
           <PrismCoverflow
-            items={effectiveHeroItems}
+            slides={heroSlides}
+            shuffling={shuffling}
+            onShuffle={() => void loadRandomHero(true)}
+            onInspectSlide={handleInspectSlide}
             status={status}
             panel={panel}
             refreshing={refreshing}
             onRefresh={() => void handleRefresh()}
-            onConfirmRun={onConfirmRun}
-            onCancelRun={onCancelRun}
             onNavigate={onNavigate}
             onNewOffline={onNewOffline}
-            onOpenLibrary={onOpenLibrary}
             onOpenSetupWizard={onOpenSetupWizard}
           />
 
@@ -793,7 +959,7 @@ export function OverviewPage(props: OverviewPageProps) {
                     onClick={() =>
                       panel.emby_enabled
                         ? void runCheck(false)
-                        : onNavigate('settings', 'streaming&sub=emby')
+                        : onNavigate('maintenance', 'emby')
                     }
                     title={
                       panel.emby_enabled
@@ -916,7 +1082,7 @@ export function OverviewPage(props: OverviewPageProps) {
                         type="button"
                         className={`p-btn is-sm${onOpenSetupWizard ? '' : ' is-prism'}`}
                         data-testid="overview-goto-auto-organize"
-                        onClick={() => onNavigate('settings', 'storage&sub=routes')}
+                        onClick={() => onNavigate('organize', 'routes')}
                       >
                         <FolderOpen size={14} />
                         设置目录
@@ -1237,11 +1403,7 @@ export function OverviewPage(props: OverviewPageProps) {
                   <button
                     type="button"
                     className="maint-cell"
-                    onClick={() =>
-                      panel.emby_enabled
-                        ? onNavigate('maintenance', 'emby')
-                        : onNavigate('settings', 'streaming&sub=emby')
-                    }
+                    onClick={() => onNavigate('maintenance', 'emby')}
                   >
                     <span className="maint-cell-label">Emby 待同步</span>
                     {panel.emby_enabled ? (
@@ -1276,7 +1438,7 @@ export function OverviewPage(props: OverviewPageProps) {
                           else onNavigate(page, tab);
                         }}
                       >
-                        <span className={`shortcut-tile-icon tint-${id % 6}`}>
+                        <span className="shortcut-tile-icon">
                           <Icon size={14} />
                         </span>
                         <span className="shortcut-tile-label trunc">{name}</span>
@@ -1294,6 +1456,47 @@ export function OverviewPage(props: OverviewPageProps) {
               chosen={shortcutIds}
               onSave={setShortcutIds}
               onClose={() => setShortcutsOpen(false)}
+            />
+          ) : null}
+          {inspectMediaId !== null ? (
+            <Suspense fallback={null}>
+              <MediaDetailDrawer
+                itemId={inspectMediaId}
+                onClose={() => setInspectMediaId(null)}
+                onItemUpdated={(updated) => {
+                  setRandomMediaItems((prev) =>
+                    prev ? prev.map((it) => (it.id === updated.id ? updated : it)) : prev,
+                  );
+                }}
+                onItemDeleted={(deletedId) => {
+                  setInspectMediaId(null);
+                  setRandomMediaItems((prev) =>
+                    prev ? prev.filter((it) => it.id !== deletedId) : prev,
+                  );
+                  void onRefresh();
+                }}
+                onSelectActor={() => {
+                  setInspectMediaId(null);
+                  onNavigate('actors');
+                }}
+              />
+            </Suspense>
+          ) : null}
+          {inspectHistoryItem ? (
+            <HistoryDetailDrawer
+              item={inspectHistoryItem}
+              onClose={() => setInspectHistoryItem(null)}
+              onItemUpdated={(updated) => {
+                setInspectHistoryItem(updated);
+                setRandomHistoryItems((prev) =>
+                  prev ? prev.map((it) => (it.id === updated.id ? updated : it)) : prev,
+                );
+                void onRefresh();
+              }}
+              onSelectActor={() => {
+                setInspectHistoryItem(null);
+                onNavigate('actors');
+              }}
             />
           ) : null}
         </div>

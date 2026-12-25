@@ -27,6 +27,7 @@ import {
   Cluster,
   ConfirmDialog,
   EmptyState,
+  FloatingSaveBar,
   InlineRow,
   Modal,
   Panel,
@@ -1059,7 +1060,10 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
   );
 
   return (
-    <div className="stack" data-testid="gov-replacement-page">
+    <div
+      className={`stack prism-reading-shell${policyDirty ? ' is-dirty' : ''}`}
+      data-testid="gov-replacement-page"
+    >
       {/* 1. 洗版对比预览与执行 */}
       <Panel
         title="洗版对比预览"
@@ -1073,7 +1077,7 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
             ) : null}
             <Button
               size="sm"
-              variant={policyOpen ? 'primary' : 'ghost'}
+              variant={policyOpen ? 'secondary' : 'ghost'}
               aria-expanded={policyOpen}
               data-testid="replacement-policy-toggle"
               onClick={() => setPolicyOpen((v) => !v)}
@@ -1097,34 +1101,7 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
                 <strong className="t-section">洗版与画质策略</strong>
                 <span className="t-meta">高画质或带中字版本入库时，将旧版安全移入回收站并支持一键恢复。</span>
               </Stack>
-              <Cluster gap="2">
-                {policyBaseline && policyDraft ? (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={policySaving || !policyDirty}
-                      onClick={() => {
-                        setPolicyDraft(policyBaseline);
-                        syncPolicyNumbers(policyBaseline);
-                      }}
-                    >
-                      重置
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      loading={policySaving}
-                      disabled={!policyDirty}
-                      data-testid="replacement-policy-save"
-                      onClick={() => void handleSavePolicy()}
-                    >
-                      <Save size={13} aria-hidden="true" />
-                      保存策略
-                    </Button>
-                  </>
-                ) : null}
-              </Cluster>
+              {policyDirty ? <Badge variant="warn">有未保存更改</Badge> : null}
             </InlineRow>
 
             {policyError ? (
@@ -1983,6 +1960,35 @@ export function ReplacementTab({ onNavigate, registerDirtyGuard }: ReplacementTa
         }}
         onConfirm={() => void handleRestore()}
       />
+      <FloatingSaveBar
+        open={policyDirty}
+        label="洗版与画质策略有未保存更改"
+        ariaLabel="洗版策略未保存更改"
+      >
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={policySaving}
+          onClick={() => {
+            if (!policyBaseline) return;
+            setPolicyDraft(policyBaseline);
+            syncPolicyNumbers(policyBaseline);
+          }}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          撤销更改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={policySaving}
+          data-testid="replacement-policy-save"
+          onClick={() => void handleSavePolicy()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存策略
+        </Button>
+      </FloatingSaveBar>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Button, PageHeader, SectionTabs, Segmented } from '../components/ui';
+import { PageHeader, SectionTabs, Segmented } from '../components/ui';
 import { formatNavHash } from '../components/Navigation';
 import type {
   CleanupTabId,
@@ -88,6 +88,7 @@ export function GovernancePage({
   onNavigate,
   onOpenLibraryMissing,
   onCountsChange,
+  onRefreshAll,
 }: GovernancePageProps) {
   const [localTab, setLocalTab] = useState<MaintenanceTabId>(
     () => resolveMaintenanceTab(activeTab ?? subRoute) ?? 'backfill',
@@ -149,11 +150,6 @@ export function GovernancePage({
     <div className="stack prism-view-glide" data-testid="governance-page">
       <PageHeader
         title="媒体维护"
-        actions={onNavigate && currentTab === 'emby' && (
-          <Button size="sm" onClick={() => onNavigate('settings', 'streaming&sub=emby')}>
-            Emby 连接设置
-          </Button>
-        )}
         views={
           <SectionTabs<MaintenanceTabId>
             id="maintenance"
@@ -169,7 +165,7 @@ export function GovernancePage({
                 badge: cleanupBadge > 0 ? cleanupBadge : undefined,
               },
               { id: 'rewash', label: '批量重命名' },
-              { id: 'emby', label: 'Emby 同步', badge: counts?.embyPendingCount },
+              { id: 'emby', label: 'Emby 联动', badge: counts?.embyPendingCount },
             ]}
           />
         }
@@ -243,6 +239,8 @@ export function GovernancePage({
         <EmbyTab
           onNavigate={onNavigate}
           onCountChange={(embyPendingCount) => onCountsChange?.({ embyPendingCount })}
+          onRefreshAll={onRefreshAll}
+          registerDirtyGuard={registerDirtyGuard}
         />
       ) : null}
     </div>

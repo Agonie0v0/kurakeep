@@ -546,7 +546,11 @@ export function BackfillView({
         ) : null}
 
         {/* 补齐参数与实时进度 */}
-        <div className="media-surface-box">
+        <div
+          className={`backfill-params-bar${
+            progress && (progress.running || progress.total > 0) ? ' has-progress' : ''
+          }`}
+        >
           <InlineRow gap="3" wrap>
             <InlineRow gap="1">
               <label className="t-meta" htmlFor="backfill-limit">
@@ -579,6 +583,8 @@ export function BackfillView({
                 <option value="overwrite">强制覆盖重刮 (overwrite)</option>
               </select>
             </InlineRow>
+
+            <span className="t-meta tnum">已选 {selectedKinds.length} 项类型</span>
           </InlineRow>
 
           {progress && (progress.running || progress.total > 0) ? (

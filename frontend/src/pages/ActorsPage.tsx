@@ -1,6 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
-import { Clapperboard } from 'lucide-react';
-import { Button, PageHeader, Skeleton } from '../components/ui';
+import { PageHeader, Skeleton } from '../components/ui';
 import type { NavPage } from '../types/api';
 import '../styles/emby-library.css';
 import '../styles/media-library.css';
@@ -32,7 +31,6 @@ function ActorsSkeleton() {
 
 export function ActorsPage({
   onSelectActorForLibrary,
-  onNavigate,
 }: ActorsPageProps) {
   const [countText, setCountText] = useState('');
 
@@ -41,18 +39,6 @@ export function ActorsPage({
       <PageHeader
         title="演员管理"
         meta={countText && <span className="tnum">{countText}</span>}
-        actions={
-          onNavigate ? (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => onNavigate('library', 'posters')}
-            >
-              <Clapperboard size={14} aria-hidden="true" />
-              媒体库
-            </Button>
-          ) : undefined
-        }
       />
 
       <section className="panel emby-library-panel crystal-lens prism-view-glide" aria-label="演员档案管理">

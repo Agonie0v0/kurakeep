@@ -8,23 +8,15 @@ import {
 import {
   ArrowDown,
   ArrowRight,
-  Check,
-  Clock3,
-  FolderCheck,
   FolderGit2,
   History,
-  Inbox,
-  Layers,
   Play,
   RefreshCw,
   RotateCcw,
   Save,
   ScanEye,
-  SlidersHorizontal,
-  Sparkles,
   Square,
   Terminal,
-  Tv,
 } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
@@ -35,38 +27,26 @@ import {
   ConfirmDialog,
   EmptyState,
   FloatingSaveBar,
-  PageHeader,
   Panel,
   SectionTabs,
   Skeleton,
   StatusDot,
-  TableWrap,
-  Toggle,
 } from '../components/ui';
-import { changedFields } from '../lib/changedFields';
 import { api } from '../lib/api';
+import { cloneCategories, useCategories } from '../lib/categories';
+import { changedFields } from '../lib/changedFields';
 import { notifyConfigUpdated, onConfigUpdated } from '../lib/configSync';
-import {
-  cloneCategories,
-  getCategoryColorMeta,
-  useCategories,
-} from '../lib/categories';
 import {
   formatDuration,
   formatShortTime,
   formatTimestamp,
   phaseLabel,
 } from '../lib/format';
-import {
-  logLevelBadgeVariant,
-  mergeAndSortLogs,
-  normalizeLogLevel,
-} from '../lib/logs';
+import { mergeAndSortLogs, normalizeLogLevel } from '../lib/logs';
 import '../styles/settings-anchor.css';
 import '../styles/organize-progress.css';
 import '../styles/organize-workbench.css';
 import type {
-  CategoryConfig,
   LogEntry,
   NavPage,
   OrganizeTabId,
@@ -84,12 +64,13 @@ import {
   EngineDeadlinkSection,
   EnginePolicySection,
 } from './settings/EngineSection';
+import { Divider } from './settings/fields';
 import {
+  OrganizingFolders,
   applyCategoriesSync,
-  resolveFallbackCategories,
   hasDriveAccess,
   hasOrganizingFolders,
-  OrganizingFolders,
+  resolveFallbackCategories,
   type PickDirHandler,
 } from './settings/StorageSection';
 
@@ -122,54 +103,6 @@ const RUN_STATUS_META: Record<string, [string, string]> = {
   error: ['异常终止', 'b-danger'],
 };
 
-const PIPELINE_STAGES = [
-  { id: 'inbox', label: '收件箱', sub: '浏览待整理文件', Icon: Inbox, page: 'organize', tab: 'inbox' },
-  { id: 'clean', label: '文件识别', sub: '识别词与命名规则', Icon: Sparkles, page: 'rules', tab: 'words' },
-  { id: 'fuse', label: '信息刮削', sub: '刮削源与优先级', Icon: Layers, page: 'settings', tab: 'scraper' },
-  { id: 'archive', label: '分类归档', sub: '收件箱与分类目录', Icon: FolderCheck, page: 'settings', tab: 'storage&sub=routes' },
-  { id: 'strm', label: '播放同步', sub: '查看 STRM 同步状态', Icon: Tv, page: 'strm', tab: 'sync' },
-] as const;
-
-function resolvePipelineStageIndex(status: SystemStatus | null): number {
-  if (!status?.running) return -1;
-  switch ((status.phase || '').trim().toLowerCase()) {
-    case 'scanning':
-      return 0;
-    case 'cleaning':
-      return 1;
-    case 'scraping':
-    case 'cover':
-      return 2;
-    case 'organizing':
-    case 'rollback':
-    case 'purge':
-    case 'cancelling':
-      return 3;
-    case 'strm':
-    case 'strm_sync':
-    case 'maintenance':
-      return 4;
-    default:
-      return 0;
-  }
-}
-
-function SegmentedRoutePath({ path, className = 'ow-route-path' }: { path: string; className?: string }) {
-  const trimmed = path.replace(/[\\/]+$/, '');
-  const slashIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-  if (slashIdx < 0) {
-    return <span className={className} title={path}>{path}</span>;
-  }
-  const parent = trimmed.slice(0, slashIdx + 1);
-  const leaf = trimmed.slice(slashIdx + 1);
-  return (
-    <span className={`${className} prism-path-seg`} title={path}>
-      <span className="prism-path-parent">{parent}</span>
-      <span className="prism-path-leaf">{leaf}</span>
-    </span>
-  );
-}
-
 function errMsg(err: unknown): string | undefined {
   return err instanceof Error ? err.message : undefined;
 }
@@ -182,7 +115,7 @@ function triggerLabel(trigger: string): string {
     case 'auto':
       return '自动整理';
     case 'offline_auto':
-      return '离线下载完成';
+      return '离线完成';
     case 'telegram':
       return 'Telegram';
     case 'inbox_organize':
@@ -245,6 +178,14 @@ function editableRoutes(cfg: PublicAppConfig) {
   };
 }
 
+function terminalLevelClass(lvl: string): string {
+  const lower = lvl.toLowerCase();
+  if (lower === 'error' || lower === 'fatal') return 'is-error';
+  if (lower === 'warn' || lower === 'warning') return 'is-warn';
+  if (lower === 'info') return 'is-info';
+  return '';
+}
+
 export function AutoOrganizePage({
   activeTab,
   initialInboxMode,
@@ -265,10 +206,10 @@ export function AutoOrganizePage({
   const toast = useToast();
   const { setCategories: syncGlobalCategories } = useCategories();
 
+  // Legacy 'schedule' maps seamlessly into the unified 'run' control console
   const currentTab: OrganizeTabId =
     activeTab === 'inbox' ||
     activeTab === 'routes' ||
-    activeTab === 'schedule' ||
     activeTab === 'article' ||
     activeTab === 'runs'
       ? activeTab
@@ -294,9 +235,6 @@ export function AutoOrganizePage({
 
   const [runBusy, setRunBusy] = useState<'dry' | 'live' | 'cancel' | null>(null);
   const [confirmLiveOpen, setConfirmLiveOpen] = useState(false);
-
-  const [schedulerSaving, setSchedulerSaving] = useState(false);
-  const [schedulerOverride, setSchedulerOverride] = useState<boolean | null>(null);
 
   const [savingRoutes, setSavingRoutes] = useState(false);
   const [savingSchedule, setSavingSchedule] = useState(false);
@@ -407,23 +345,38 @@ export function AutoOrganizePage({
     }
   }, [currentTab, autoFollowLogs, lastLogId, recentLiveLogs.length]);
 
-  const routeChanges = config && baselineConfig
-    ? changedFields(editableRoutes(baselineConfig), editableRoutes(config))
-    : {};
+  const routeChanges =
+    config && baselineConfig
+      ? changedFields(editableRoutes(baselineConfig), editableRoutes(config))
+      : {};
   const routesDirty = Object.keys(routeChanges).length > 0;
 
-  const engineChanges = config && baselineConfig ? changedFields(baselineConfig.engine, config.engine) : {};
+  const engineChanges =
+    config && baselineConfig
+      ? changedFields(baselineConfig.engine, config.engine)
+      : {};
   const deadlinkChanges =
     config && baselineConfig
       ? changedFields(
-          baselineConfig.deadlink ?? { enabled: false, interval_days: 7, batch_limit: 50 },
-          config.deadlink ?? { enabled: false, interval_days: 7, batch_limit: 50 },
+          baselineConfig.deadlink ?? {
+            enabled: false,
+            interval_days: 7,
+            batch_limit: 50,
+          },
+          config.deadlink ?? {
+            enabled: false,
+            interval_days: 7,
+            batch_limit: 50,
+          },
         )
       : {};
   const scheduleDirty =
-    Object.keys(engineChanges).length > 0 || Object.keys(deadlinkChanges).length > 0;
-  const startsSchedule = Boolean(engineChanges.scheduler_enabled ||
-    (config?.engine.scheduler_enabled && engineChanges.dry_run === false));
+    Object.keys(engineChanges).length > 0 ||
+    Object.keys(deadlinkChanges).length > 0;
+  const startsSchedule = Boolean(
+    engineChanges.scheduler_enabled ||
+      (config?.engine.scheduler_enabled && engineChanges.dry_run === false),
+  );
 
   const anyDirty = routesDirty || scheduleDirty;
   const savingAny = savingRoutes || savingSchedule;
@@ -462,8 +415,8 @@ export function AutoOrganizePage({
 
   const isRunning = Boolean(status?.running);
   const hasError = Boolean(status?.last_error);
-  const isCancelling = isRunning && (status?.phase || '').trim().toLowerCase() === 'cancelling';
-  const activePipelineIdx = resolvePipelineStageIndex(status);
+  const isCancelling =
+    isRunning && (status?.phase || '').trim().toLowerCase() === 'cancelling';
 
   const stepCurrent = status?.step_current ?? 0;
   const stepTotal = status?.step_total ?? 0;
@@ -487,45 +440,7 @@ export function AutoOrganizePage({
     opsPct >= 90 ? 'danger' : opsPct >= 70 ? 'warn' : 'accent';
 
   const schedulerEnabled =
-    schedulerOverride ??
-    status?.scheduler_enabled ??
-    config?.engine.scheduler_enabled ??
-    false;
-
-  const handleToggleScheduler = async (next: boolean) => {
-    if (schedulerSaving || (next && (routesDirty || scheduleDirty))) return;
-    const wasScheduleDirty = scheduleDirty;
-    setSchedulerSaving(true);
-    setSchedulerOverride(next);
-    try {
-      const updated = await api.updateConfig({
-        engine: { scheduler_enabled: next },
-      });
-      const nextBase = normalizeAppConfig(updated);
-      const nextDraftEngine = nextBase.engine;
-      setBaselineConfig(nextBase);
-      setConfig((prevCfg) => {
-        if (!prevCfg) return nextBase;
-        return {
-          ...prevCfg,
-          engine: wasScheduleDirty
-            ? {
-                ...prevCfg.engine,
-                scheduler_enabled: nextDraftEngine.scheduler_enabled,
-              }
-            : nextDraftEngine,
-        };
-      });
-      toast.success(next ? '已开启定时整理' : '已关闭定时整理');
-      notifyConfigUpdated('auto-organize');
-      await onRefreshAll();
-    } catch (err) {
-      toast.error('切换定时整理失败', errMsg(err));
-    } finally {
-      setSchedulerOverride(null);
-      setSchedulerSaving(false);
-    }
-  };
+    status?.scheduler_enabled ?? config?.engine.scheduler_enabled ?? false;
 
   const handleDryRun = async () => {
     setRunBusy('dry');
@@ -615,9 +530,9 @@ export function AutoOrganizePage({
       syncGlobalCategories(savedCategories);
       notifyConfigUpdated('auto-organize');
       await onRefreshAll();
-      toast.success('分类路由已保存');
+      toast.success('目录与分类已保存');
     } catch (err) {
-      toast.error('保存分类路由失败', errMsg(err));
+      toast.error('保存目录与分类失败', errMsg(err));
     } finally {
       setSavingRoutes(false);
     }
@@ -630,7 +545,9 @@ export function AutoOrganizePage({
         ? {
             ...prev,
             engine: { ...baselineConfig.engine },
-            deadlink: baselineConfig.deadlink ? { ...baselineConfig.deadlink } : prev.deadlink,
+            deadlink: baselineConfig.deadlink
+              ? { ...baselineConfig.deadlink }
+              : prev.deadlink,
           }
         : normalizeAppConfig(baselineConfig),
     );
@@ -639,15 +556,19 @@ export function AutoOrganizePage({
   const handleSaveSchedule = async () => {
     if (!config || savingSchedule) return;
     if (routesDirty && startsSchedule) {
-      toast.warning('请先保存分类路由');
+      toast.warning('请先保存目录与分类更改');
       onTabChange('routes');
       return;
     }
     setSavingSchedule(true);
     try {
       const updated = await api.updateConfig({
-        ...(Object.keys(engineChanges).length > 0 ? { engine: engineChanges } : {}),
-        ...(Object.keys(deadlinkChanges).length > 0 ? { deadlink: deadlinkChanges } : {}),
+        ...(Object.keys(engineChanges).length > 0
+          ? { engine: engineChanges }
+          : {}),
+        ...(Object.keys(deadlinkChanges).length > 0
+          ? { deadlink: deadlinkChanges }
+          : {}),
       });
       const savedNormalized = normalizeAppConfig(updated);
       const savedDraft = normalizeAppConfig(updated);
@@ -663,9 +584,9 @@ export function AutoOrganizePage({
       );
       notifyConfigUpdated('auto-organize');
       await onRefreshAll();
-      toast.success('定时计划已保存');
+      toast.success('自动整理策略已保存');
     } catch (err) {
-      toast.error('保存定时计划失败', errMsg(err));
+      toast.error('保存自动整理策略失败', errMsg(err));
     } finally {
       setSavingSchedule(false);
     }
@@ -673,8 +594,7 @@ export function AutoOrganizePage({
 
   const handleDiscardAll = () => {
     if (!baselineConfig) return;
-    const baseNormalized = normalizeAppConfig(baselineConfig);
-    setConfig(baseNormalized);
+    setConfig(normalizeAppConfig(baselineConfig));
   };
 
   const handleSaveAll = async () => {
@@ -694,8 +614,12 @@ export function AutoOrganizePage({
       const updated = await api.updateConfig({
         ...routeChanges,
         mixed_inbox: routeChanges.mixed_inbox?.trim(),
-        ...(Object.keys(engineChanges).length > 0 ? { engine: engineChanges } : {}),
-        ...(Object.keys(deadlinkChanges).length > 0 ? { deadlink: deadlinkChanges } : {}),
+        ...(Object.keys(engineChanges).length > 0
+          ? { engine: engineChanges }
+          : {}),
+        ...(Object.keys(deadlinkChanges).length > 0
+          ? { deadlink: deadlinkChanges }
+          : {}),
       });
       const savedNormalized = normalizeAppConfig(updated);
       const savedCategories = cloneCategories(
@@ -706,7 +630,7 @@ export function AutoOrganizePage({
       syncGlobalCategories(savedCategories);
       notifyConfigUpdated('auto-organize');
       await onRefreshAll();
-      toast.success('分类路由与定时计划已保存');
+      toast.success('目录与自动整理策略已保存');
     } catch (err) {
       toast.error('保存配置失败', errMsg(err));
     } finally {
@@ -719,7 +643,7 @@ export function AutoOrganizePage({
     (fieldPath, label, options) => {
       if (!config) return;
       if (!hasDriveAccess(config)) {
-        toast.warning('请先在系统设置中连接云盘或选择本地目录');
+        toast.warning('请先在系统设置中连接存储');
         return;
       }
       const initialRef =
@@ -738,36 +662,26 @@ export function AutoOrganizePage({
   );
 
   const savedConfig = baselineConfig ?? config;
-  const savedAllCategories = useMemo<CategoryConfig[]>(
-    () => (savedConfig ? resolveFallbackCategories(savedConfig) : []),
-    [savedConfig],
-  );
-  const savedEnabledCategories = useMemo(
-    () => savedAllCategories.filter((c) => c.enabled),
-    [savedAllCategories],
-  );
   const needsDrive = savedConfig && !hasDriveAccess(savedConfig);
   const needsFolders = savedConfig && !hasOrganizingFolders(savedConfig);
-  const canStart = Boolean(savedConfig && !needsDrive && !needsFolders && status && !isRunning);
+  const canStart = Boolean(
+    savedConfig && !needsDrive && !needsFolders && status && !isRunning,
+  );
   const needsSave = routesDirty || scheduleDirty;
 
   const renderConfigStateFallback = () => {
     if (configLoading) {
       return (
-        <div className="settings-grid-2">
-          <Panel>
+        <Panel className="ow-lens-panel">
+          <div className="panel-body">
             <Skeleton size="title" width="sm" />
             <Skeleton size="panel" />
-          </Panel>
-          <Panel>
-            <Skeleton size="title" width="sm" />
-            <Skeleton size="tall" />
-          </Panel>
-        </div>
+          </div>
+        </Panel>
       );
     }
     return (
-      <Panel>
+      <Panel className="ow-lens-panel">
         <EmptyState
           compact
           icon={<FolderGit2 size={20} />}
@@ -788,6 +702,7 @@ export function AutoOrganizePage({
     return (
       <div className="ow-page" data-testid="organize-inbox-tab">
         <InboxPage
+          embedded
           activeSubTab={inboxMode}
           onTabChange={(tab) => {
             if (tab === 'browse' || tab === 'manual') {
@@ -809,43 +724,38 @@ export function AutoOrganizePage({
     );
   }
 
+  const isRoutesSpace = currentTab === 'routes' || currentTab === 'article';
+
+  const handleRoutesSpaceSwitch = (target: OrganizeTabId) => {
+    if (target === currentTab) return;
+    if (currentTab === 'routes' && routesDirty) {
+      toast.warning('请先保存或撤销当前目录与分类更改');
+      return;
+    }
+    onTabChange(target);
+  };
+
   return (
     <div
       className={`ow-page${anyDirty ? ' is-dirty' : ''}`}
       data-testid="auto-organize-page"
     >
-      <PageHeader
-        title="自动整理"
-        actions={
-          <>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => onNavigate('settings', 'storage&sub=routes')}
-            >
-              <SlidersHorizontal size={13} aria-hidden="true" />
-              收件箱与分类目录
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => onNavigate('settings', 'organize')}
-            >
-              <Clock3 size={13} aria-hidden="true" />
-              自动整理策略
-            </Button>
-          </>
-        }
-        views={
+      <h1 className="sr-only">
+        {isRoutesSpace ? '目录与分类' : '自动整理'}
+      </h1>
+
+      {!isRoutesSpace ? (
+        <div className="ow-subbar">
           <SectionTabs<OrganizeTabId>
             id="organize"
-            label="自动整理"
+            label="自动整理视图"
+            className="prism-seg-glass"
             active={currentTab === 'runs' ? 'runs' : 'run'}
             onChange={onTabChange}
             tabs={[
               {
                 id: 'run',
-                label: '执行概览',
+                label: '自动整理总控台',
                 dot: isRunning || hasError,
                 dotTone: isRunning ? 'ok' : 'danger',
               },
@@ -855,32 +765,60 @@ export function AutoOrganizePage({
               },
             ]}
           />
-        }
-      />
+          {currentTab === 'run' && savedConfig ? (
+            <span className="ow-pill mono">
+              {schedulerEnabled
+                ? savedConfig.engine.dry_run
+                  ? '定时预览已开启'
+                  : '定时入库已开启'
+                : '定时整理未开启'}
+              {schedulerEnabled && status?.next_run_at
+                ? ` · 下次 ${formatShortTime(status.next_run_at)}`
+                : ''}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {currentTab === 'run' ? (
-        <div className="stack ow-run-view" data-testid="auto-organize-run-tab">
-          <Panel flush className="ow-lens-panel" data-testid="auto-organize-control-panel">
+        <div className="ow-run-view" data-testid="auto-organize-run-tab">
+          {/* 1. 顶部精简总控 Hero 条 */}
+          <section
+            className="l1 ow-hero-card"
+            aria-label="自动整理控制栏"
+            data-testid="auto-organize-control-panel"
+          >
             <div className="ow-control-head">
               <div className="ow-control-badges">
-                <StatusDot tone={isRunning ? 'ok' : hasError ? 'danger' : 'neutral'} live={isRunning} />
-                {isRunning
-                  ? status?.phase === 'cancelling'
-                    ? '正在停止…'
-                    : status?.current_run_id === 0 && status?.active_task
-                      ? `正在执行 ${status.active_task}`
-                      : phaseLabel(status?.phase ?? '')
-                  : needsDrive ? '请先连接存储'
-                  : needsFolders ? '请选择收件箱和存放目录'
-                  : !status || !savedConfig ? '正在读取设置…'
-                  : needsSave ? '请先保存更改'
-                  : '整理收件箱'}
+                <StatusDot
+                  tone={isRunning ? 'ok' : hasError ? 'danger' : 'neutral'}
+                  live={isRunning}
+                />
+                <span className="ow-hero-status">
+                  {isRunning
+                    ? status?.phase === 'cancelling'
+                      ? '正在停止…'
+                      : status?.current_run_id === 0 && status?.active_task
+                        ? `正在执行 ${status.active_task}`
+                        : phaseLabel(status?.phase ?? '')
+                    : needsDrive
+                      ? '请先连接存储'
+                      : needsFolders
+                        ? '请先配置收件箱与目标目录'
+                        : !status || !savedConfig
+                          ? '正在读取状态…'
+                          : needsSave
+                            ? '策略有未保存更改'
+                            : '就绪 · 等待执行'}
+                </span>
                 {isRunning && status?.detail ? (
-                  <span className="t-meta" title={status.detail}>
+                  <span className="t-meta trunc" title={status.detail}>
                     · {status.detail}
                   </span>
                 ) : null}
-                {!sseConnected && isRunning && <Badge variant="warn">正在重新连接</Badge>}
+                {!sseConnected && isRunning ? (
+                  <Badge variant="warn">正在重连</Badge>
+                ) : null}
               </div>
 
               <div className="ow-control-actions">
@@ -899,28 +837,35 @@ export function AutoOrganizePage({
                         ? '正在停止…'
                         : status?.current_run_id === 0 && status?.active_task
                           ? `停止${status.active_task}`
-                          : '停止整理'}
+                          : '停止'}
                     </Button>
                   ) : (
                     <Badge variant="warn">
-                      正在执行{status?.active_task ? ` ${status.active_task}` : '后台维护'}…
+                      正在执行
+                      {status?.active_task ? ` ${status.active_task}` : '后台维护'}…
                     </Badge>
                   )
                 ) : needsDrive ? (
-                  <Button variant="primary" onClick={() => onNavigate('settings', 'storage')}>连接存储</Button>
-                ) : needsFolders && !needsSave ? (
-                  <Button variant="primary" onClick={() => onNavigate('settings', 'storage&sub=routes')}>
-                    收件箱与分类目录
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => onNavigate('settings', 'storage')}
+                  >
+                    连接存储
                   </Button>
-                ) : needsSave ? (
-                  <Button variant="primary" onClick={() => onTabChange(routesDirty ? 'routes' : 'schedule')}>
-                    {routesDirty ? '分类路由' : '定时计划'}
+                ) : needsFolders && !needsSave ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => onTabChange('routes')}
+                  >
+                    配置目录与分类
                   </Button>
                 ) : (
                   <>
                     <Button
                       size="sm"
-                      variant="primary"
+                      variant="secondary"
                       loading={runBusy === 'dry'}
                       disabled={!canStart || runBusy !== null}
                       data-testid="auto-organize-dry-btn"
@@ -931,32 +876,69 @@ export function AutoOrganizePage({
                     </Button>
                     <Button
                       size="sm"
+                      variant="primary"
                       loading={runBusy === 'live'}
                       disabled={!canStart || runBusy !== null}
                       data-testid="auto-organize-live-btn"
                       onClick={() => setConfirmLiveOpen(true)}
                     >
                       <Play size={13} aria-hidden="true" />
-                      开始整理
+                      立即执行
                     </Button>
                   </>
                 )}
               </div>
             </div>
 
-            {hasError && (
-              <div className="ow-control-alert">
-                <Callout tone="danger" title="上次整理失败" role="alert">{status?.last_error}</Callout>
+            {isRunning ? (
+              <div className="ow-progress-section">
+                <div className="ow-progress-head">
+                  <span className="ow-progress-stage">
+                    <StatusDot
+                      tone={isCancelling ? 'warn' : 'ok'}
+                      live={!isCancelling}
+                    />
+                    {status?.current_run_id
+                      ? `批次 #${status.current_run_id} · ${phaseLabel(status.phase)}`
+                      : phaseLabel(status?.phase ?? '')}
+                  </span>
+                  <span className="ow-progress-counts mono">
+                    {progressTotal > 0
+                      ? `${progressCurrent} / ${progressTotal} (${progressPct}%)`
+                      : '进行中…'}
+                  </span>
+                </div>
+                <div
+                  className="prism-prog-track"
+                  role="progressbar"
+                  aria-label="自动整理进度"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progressPct}
+                >
+                  <i
+                    className={`prism-prog-fill${isCancelling ? ' is-warn' : ''}`}
+                    style={{ width: `${Math.max(4, progressPct)}%` }}
+                  />
+                </div>
               </div>
-            )}
+            ) : null}
+
+            {hasError ? (
+              <div className="ow-control-alert">
+                <Callout tone="danger" title="上次整理失败" role="alert">
+                  {status?.last_error}
+                </Callout>
+              </div>
+            ) : null}
 
             <div className="ow-control-metrics">
               <div className="ow-metric">
-                <span className="ow-metric-label">下次整理</span>
-                <span className="ow-metric-value mono">
+                <span className="ow-metric-label">定时状态</span>
+                <span className="ow-metric-value">
                   {schedulerEnabled
                     ? status?.next_run_at
-                      ? formatShortTime(status.next_run_at)
+                      ? `下次 ${formatShortTime(status.next_run_at)}`
                       : '等待安排'
                     : '未开启'}
                 </span>
@@ -966,6 +948,17 @@ export function AutoOrganizePage({
                 <span className="ow-metric-label">上次整理</span>
                 <span className="ow-metric-value mono">
                   {formatShortTime(status?.last_run_at)}
+                </span>
+              </div>
+
+              <div className="ow-metric">
+                <span className="ow-metric-label">执行模式</span>
+                <span className="ow-metric-value">
+                  {!savedConfig
+                    ? '—'
+                    : savedConfig.engine.dry_run
+                      ? '仅预览（不移动文件）'
+                      : '正式入库'}
                 </span>
               </div>
 
@@ -986,399 +979,109 @@ export function AutoOrganizePage({
                     aria-valuenow={opsPct}
                   >
                     <i
-                      className={`prism-prog-fill${opsTone === 'danger' ? ' is-danger' : opsTone === 'warn' ? ' is-warn' : ''}`}
+                      className={`prism-prog-fill${
+                        opsTone === 'danger'
+                          ? ' is-danger'
+                          : opsTone === 'warn'
+                            ? ' is-warn'
+                            : ''
+                      }`}
                       style={{ width: `${opsPct}%` }}
                     />
                   </div>
                 </div>
               </div>
-
-              <div className="ow-metric">
-                <div className="ow-scheduler-wrap">
-                  <Toggle
-                    checked={schedulerEnabled}
-                    disabled={schedulerSaving || (!schedulerEnabled && (!canStart || needsSave))}
-                    ariaLabel="定时整理"
-                    label="定时整理"
-                    description={schedulerSaving ? '正在保存…' : !savedConfig ? undefined : savedConfig.engine.dry_run ? '仅预览' : '会移动和清理文件'}
-                    onChange={(next) => void handleToggleScheduler(next)}
-                  />
-                </div>
-              </div>
-            </div>
-          </Panel>
-
-          <section
-            className="crystal-lens ow-optical-shell"
-            aria-label="整理流程"
-            data-testid="auto-organize-optical-rail"
-          >
-            <div className="ow-optical-head">
-              <span className="ow-optical-title">
-                <StatusDot
-                  tone={isCancelling ? 'warn' : isRunning ? 'ok' : hasError ? 'danger' : 'neutral'}
-                  live={isRunning}
-                />
-                整理流程
-              </span>
-              <span className="ow-pill mono tnum">
-                {isRunning
-                  ? `${phaseLabel(status?.phase ?? '')}${progressTotal > 0 ? ` · ${progressPct}%` : ''}`
-                  : hasError
-                    ? '上次运行异常'
-                    : status?.last_run_at
-                      ? `就绪 · 上次 ${formatShortTime(status.last_run_at)}`
-                      : '点击步骤查看或配置'}
-              </span>
-            </div>
-
-            <div
-              className={`ow-optical-rail${isRunning ? ' is-running' : ''}`}
-              role="list"
-              aria-label="整理流程阶段"
-            >
-              {PIPELINE_STAGES.map((stage, idx) => {
-                const StageIcon = stage.Icon;
-                const isStageActive = isRunning && activePipelineIdx === idx;
-                const isStageDone = isRunning && activePipelineIdx > idx;
-                return (
-                  <div key={stage.id} style={{ display: 'contents' }}>
-                    <div
-                      role="listitem"
-                      aria-current={isStageActive ? 'step' : undefined}
-                      className={[
-                        'ow-e-node',
-                        isStageActive
-                          ? isCancelling
-                            ? 'is-cancelling'
-                            : 'is-active'
-                          : isStageDone
-                            ? 'is-done'
-                            : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                    >
-                      <button
-                        type="button"
-                        className="ow-step-link"
-                        title={stage.sub}
-                        onClick={() => onNavigate(stage.page, stage.tab)}
-                      >
-                        <span className="ow-e-icon" aria-hidden="true">
-                          {isStageDone ? <Check size={17} /> : <StageIcon size={17} />}
-                        </span>
-                        <span className="ow-step-copy">
-                          <span className="ow-e-label">{stage.label}</span>
-                          <span className="ow-e-sub">
-                            {isStageActive && status?.detail ? status.detail : stage.sub}
-                          </span>
-                        </span>
-                      </button>
-                    </div>
-                    {idx < PIPELINE_STAGES.length - 1 ? (
-                      <div
-                        className={`ow-e-beam${isRunning && activePipelineIdx > idx ? ' is-passed' : ''}`}
-                        aria-hidden="true"
-                      />
-                    ) : null}
-                  </div>
-                );
-              })}
             </div>
           </section>
 
-          <div className="ow-monitor-grid">
-            <Panel
-              className="ow-lens-panel"
-              title="整理进度"
-              icon={<Terminal size={15} aria-hidden="true" />}
-              actions={
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => onNavigate('ops', 'logs')}
-                >
-                  运行日志
-                  <ArrowRight size={13} aria-hidden="true" />
-                </Button>
-              }
-              flush
-            >
-              {isRunning && (
-                <div className="ow-progress-section">
-                  <div className="ow-progress-head">
-                    <span className="ow-progress-stage">
-                      <StatusDot
-                        tone={isRunning ? 'ok' : hasError ? 'danger' : 'neutral'}
-                        live={isRunning}
-                      />
-                      {isRunning && status?.current_run_id
-                        ? `批次 #${status.current_run_id} · ${phaseLabel(status.phase)}`
-                        : `${phaseLabel(status?.phase ?? '')}`}
-                    </span>
-                    <span className="ow-progress-counts mono">
-                      {progressTotal > 0
-                        ? `${progressCurrent} / ${progressTotal} (${progressPct}%)`
-                        : '进行中…'}
-                    </span>
+          {/* 2. 主双栏均衡 Bento：左侧可编辑自动整理策略 / 右侧最近批次与深色实时日志 */}
+          <div className="ow-workbench-bento">
+            <div className="ow-strategy-col" data-testid="auto-organize-strategy-panel">
+              {config ? (
+                <Panel className="ow-lens-panel ow-strategy-panel">
+                  <EngineCoreSection config={config} onChange={setConfig} />
+
+                  <Divider />
+
+                  <details className="setup-fold ow-fold">
+                    <summary>异常处理策略</summary>
+                    <EnginePolicySection config={config} onChange={setConfig} />
+                  </details>
+
+                  <Divider />
+
+                  <details className="setup-fold ow-fold">
+                    <summary>失效链接巡检</summary>
+                    <EngineDeadlinkSection config={config} onChange={setConfig} />
+                  </details>
+                </Panel>
+              ) : (
+                renderConfigStateFallback()
+              )}
+            </div>
+
+            <div className="ow-right-col">
+              <Panel
+                className="ow-lens-panel"
+                title="最近整理批次"
+                icon={<History size={15} aria-hidden="true" />}
+                actions={
+                  <>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      loading={runsLoading}
+                      onClick={() => void loadRecentRuns()}
+                    >
+                      <RefreshCw size={12} aria-hidden="true" />
+                      刷新
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => onNavigate('ops', 'logs')}
+                    >
+                      查看日志
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => onTabChange('runs')}
+                    >
+                      整理记录
+                      <ArrowRight size={12} aria-hidden="true" />
+                    </Button>
+                  </>
+                }
+                flush
+              >
+                {runsLoading && recentRuns.length === 0 ? (
+                  <div className="panel-body">
+                    <Skeleton size="row" />
+                    <Skeleton size="row" />
                   </div>
-                  {status?.detail ? (
-                    <div className="t-meta trunc" title={status.detail}>
-                      {status.detail}
-                    </div>
-                  ) : null}
-                  <div
-                    className="prism-prog-track"
-                    role="progressbar"
-                    aria-label="自动整理进度"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={progressPct}
-                  >
-                    <i
-                      className={`prism-prog-fill${hasError && !isRunning ? ' is-danger' : isCancelling ? ' is-warn' : ''}`}
-                      style={{ width: `${Math.max(isRunning ? 4 : 0, progressPct)}%` }}
+                ) : runsError && recentRuns.length === 0 ? (
+                  <div className="panel-body">
+                    <EmptyState
+                      compact
+                      icon={<History size={18} />}
+                      title="运行记录加载失败"
+                      description={runsError}
+                      actions={
+                        <Button size="sm" onClick={() => void loadRecentRuns()}>
+                          重试
+                        </Button>
+                      }
                     />
                   </div>
-                </div>
-              )}
-
-              {recentLiveLogs.length > 0 && (
-                <div className="ow-log-head" aria-hidden="true">
-                  <span>时间</span>
-                  <span>级别</span>
-                  <span>模块</span>
-                  <span>内容</span>
-                </div>
-              )}
-
-              <ol
-                ref={logListRef}
-                className="ow-log-list"
-                role="log"
-                aria-label="最近 100 条实时日志"
-                aria-live="off"
-                data-testid="auto-organize-live-logs"
-                onScroll={() => {
-                  const el = logListRef.current;
-                  if (
-                    el &&
-                    autoFollowLogs &&
-                    el.scrollHeight - el.scrollTop - el.clientHeight > 32
-                  ) {
-                    setAutoFollowLogs(false);
-                  }
-                }}
-              >
-                {recentLiveLogs.length === 0 ? (
-                  <li className="ow-log-empty">
-                    <span className="t-meta">{isRunning ? '等待最新进度…' : '开始整理后，这里会显示文件处理进度。'}</span>
-                  </li>
+                ) : recentRuns.length === 0 ? (
+                  <p className="ow-empty-inline t-meta">暂无整理批次记录</p>
                 ) : (
-                  recentLiveLogs.map((entry, idx) => {
-                    const lvl = normalizeLogLevel(entry.level);
-                    const mod = (entry.module || 'core').trim();
-                    return (
-                      <li
-                        key={`${entry.id}-${idx}`}
-                        className="ow-log-row"
-                        data-level={lvl.toLowerCase()}
-                      >
-                        <time
-                          className="mono t-meta tnum"
-                          dateTime={String(entry.ts)}
-                          title={formatTimestamp(entry.ts)}
-                        >
-                          {formatShortTime(entry.ts)}
-                        </time>
-                        <span>
-                          <Badge variant={logLevelBadgeVariant(lvl)}>
-                            {lvl}
-                          </Badge>
-                        </span>
-                        <span className="mono t-meta trunc" title={mod}>
-                          {mod}
-                        </span>
-                        <span className="ow-log-msg">
-                          {entry.run_id ? `[#${entry.run_id}] ` : ''}
-                          {entry.message}
-                        </span>
-                      </li>
-                    );
-                  })
-                )}
-              </ol>
-
-              {!autoFollowLogs && recentLiveLogs.length > 0 && (
-                <div className="ow-log-foot">
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => setAutoFollowLogs(true)}
+                  <div
+                    className="ow-recent-list"
+                    role="list"
+                    data-testid="auto-organize-recent-runs"
                   >
-                    <ArrowDown size={13} aria-hidden="true" />
-                    跳到最新
-                  </Button>
-                </div>
-              )}
-            </Panel>
-
-            <Panel
-              className="ow-lens-panel"
-              title="整理目录"
-              icon={<FolderGit2 size={15} aria-hidden="true" />}
-              actions={
-                <Button size="sm" variant="secondary" onClick={() => onNavigate('settings', 'storage&sub=routes')}>修改目录</Button>
-              }
-              flush
-            >
-              {configLoading && !savedConfig ? (
-                <div className="panel-body">
-                  <Skeleton size="row" />
-                  <Skeleton size="row" />
-                  <Skeleton size="row" />
-                </div>
-              ) : configError && !savedConfig ? (
-                <div className="panel-body">
-                  <EmptyState
-                    compact
-                    icon={<FolderGit2 size={18} />}
-                    title="读取目录失败"
-                    description={configError}
-                    actions={
-                      <Button size="sm" onClick={() => void loadConfig()}>
-                        重试
-                      </Button>
-                    }
-                  />
-                </div>
-              ) : savedConfig ? (
-                <>
-                  <div className="ow-route-list" data-testid="auto-organize-routes-overview">
-                    {savedConfig.article?.inbox && (
-                      <div className="ow-route-row">
-                        <span className="ow-route-name">Article 联动</span>
-                        <div className="ow-route-flow">
-                          <SegmentedRoutePath path={savedConfig.article.inbox} />
-                          <span className="ow-route-arrow" aria-hidden="true">→</span>
-                          <span>按板块和分类整理</span>
-                        </div>
-                      </div>
-                    )}
-                    {savedEnabledCategories.length === 0 ? (
-                      <div className="panel-body">
-                        <EmptyState
-                          compact
-                          icon={<FolderGit2 size={18} />}
-                          title="暂无已启用分类"
-                        />
-                      </div>
-                    ) : (
-                      savedEnabledCategories.map((cat) => {
-                        const colorMeta = getCategoryColorMeta(cat.color);
-                        const sourceInbox = cat.inbox_dir || savedConfig.mixed_inbox ||
-                          (savedConfig.article?.inbox ? 'Article' : '未选收件箱');
-                        return (
-                          <div key={cat.id} className="ow-route-row">
-                            <div className="ow-route-head">
-                              <span className="ow-route-title">
-                                <span
-                                  className="ow-route-dot"
-                                  style={{ backgroundColor: colorMeta.dot, color: colorMeta.dot }}
-                                  aria-hidden="true"
-                                />
-                                <span className="ow-route-name">{cat.name}</span>
-                              </span>
-                            </div>
-                            <div className="ow-route-flow">
-                              <SegmentedRoutePath path={sourceInbox} />
-                              <span className="ow-route-arrow" aria-hidden="true">
-                                →
-                              </span>
-                              {cat.library_dir ? (
-                                <SegmentedRoutePath path={cat.library_dir} />
-                              ) : (
-                                <span className="ow-route-path is-missing">
-                                  未选存放目录
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </>
-              ) : null}
-            </Panel>
-          </div>
-
-          <Panel
-            className="ow-lens-panel"
-            title="最近整理"
-            icon={<History size={15} aria-hidden="true" />}
-            actions={
-              <>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  loading={runsLoading}
-                  onClick={() => void loadRecentRuns()}
-                >
-                  <RefreshCw size={13} aria-hidden="true" />
-                  刷新
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => onTabChange('runs')}
-                >
-                  查看全部
-                  <ArrowRight size={13} aria-hidden="true" />
-                </Button>
-              </>
-            }
-            flush
-          >
-            {runsLoading && recentRuns.length === 0 ? (
-              <div className="panel-body">
-                <Skeleton size="row" />
-                <Skeleton size="row" />
-                <Skeleton size="row" />
-              </div>
-            ) : runsError && recentRuns.length === 0 ? (
-              <div className="panel-body">
-                <EmptyState
-                  compact
-                  icon={<History size={18} />}
-                  title="运行记录加载失败"
-                  description={runsError}
-                  actions={
-                    <Button size="sm" onClick={() => void loadRecentRuns()}>
-                      重试
-                    </Button>
-                  }
-                />
-              </div>
-            ) : recentRuns.length === 0 ? (
-              <p className="ow-log-empty t-meta">暂无整理记录</p>
-            ) : (
-              <TableWrap>
-                <table
-                  className="ow-table"
-                  data-testid="auto-organize-recent-runs"
-                >
-                  <thead>
-                    <tr>
-                      <th>批次</th>
-                      <th>触发方式</th>
-                      <th>状态</th>
-                      <th>耗时</th>
-                      <th>结果</th>
-                    </tr>
-                  </thead>
-                  <tbody>
                     {recentRuns.slice(0, 5).map((run) => {
                       const [stText, stTone] =
                         RUN_STATUS_META[(run.status || '').toLowerCase()] ?? [
@@ -1388,116 +1091,208 @@ export function AutoOrganizePage({
                       const ingested = runIngestedCount(run);
                       const isDry = run.mode === 'dry_run';
                       return (
-                        <tr key={run.id}>
-                          <td>
-                            <div className="u-flex u-items-center u-gap-2 u-wrap">
+                        <div key={run.id} role="listitem" className="ow-recent-row">
+                          <div className="ow-recent-main">
+                            <div className="ow-recent-top">
                               <span className="badge mono">#{run.id}</span>
-                              <span className="t-meta mono tnum">
-                                {formatShortTime(run.started_at)}
-                              </span>
-                            </div>
-                          </td>
-                          <td>
-                            <div className="u-flex u-items-center u-gap-2 u-wrap">
-                              <span>{triggerLabel(run.trigger)}</span>
+                              <span className={`badge ${stTone}`}>{stText}</span>
                               <Badge variant={isDry ? 'warn' : 'neutral'}>
                                 {isDry ? '预览' : '正式'}
                               </Badge>
+                              <span className="t-meta">{triggerLabel(run.trigger)}</span>
                             </div>
-                          </td>
-                          <td>
-                            <span className={`badge ${stTone}`}>{stText}</span>
-                          </td>
-                          <td className="mono tnum t-meta">
-                            {run.status === 'running'
-                              ? '进行中'
-                              : formatDuration(run.started_at, run.finished_at)}
-                          </td>
-                          <td>
-                            <div className="ow-run-stats mono">
+                            <div className="ow-recent-stats mono">
                               <span>入库 {ingested}</span>
                               <span>待确认 {run.review_count}</span>
                               <span>跳过 {run.skipped_count}</span>
                             </div>
                             {run.error_msg ? (
-                              <div className="t-meta u-danger u-break-word u-mt-1">
+                              <div className="t-meta u-danger u-break-word">
                                 {run.error_msg}
                               </div>
                             ) : null}
-                          </td>
-                        </tr>
+                          </div>
+                          <div className="ow-recent-meta mono tnum">
+                            <span>
+                              {run.status === 'running'
+                                ? '进行中'
+                                : formatDuration(run.started_at, run.finished_at)}
+                            </span>
+                            <span className="t-meta">
+                              {formatShortTime(run.started_at)}
+                            </span>
+                          </div>
+                        </div>
                       );
                     })}
-                  </tbody>
-                </table>
-              </TableWrap>
-            )}
-          </Panel>
-        </div>
-      ) : null}
-
-      {currentTab === 'routes' ? (
-        <div className="ow-routes-stack" data-testid="auto-organize-routes-tab">
-          {config ? (
-            <Panel className="ow-lens-panel">
-              {!hasDriveAccess(config) && (
-                <div className="setup-drive">
-                  <span>连接存储后即可浏览目录。</span>
-                  <Button size="sm" onClick={() => onNavigate('settings', 'storage')}>连接存储</Button>
-                </div>
-              )}
-              <OrganizingFolders config={config} onChange={setConfig} onPickDir={handlePickDir}
-                onArticle={() => {
-                  if (needsSave) toast.warning('请先保存或撤销整理更改');
-                  else onTabChange('article');
-                }} />
-              {!routesDirty && hasDriveAccess(config) && hasOrganizingFolders(config) && (
-                <div className="setup-next">
-                  <Button onClick={() => onTabChange('run')}>返回整理</Button>
-                </div>
-              )}
-            </Panel>
-          ) : (
-            renderConfigStateFallback()
-          )}
-        </div>
-      ) : null}
-
-      {currentTab === 'schedule' ? (
-        <div
-          className="ow-schedule-stack"
-          data-testid="auto-organize-schedule-tab"
-        >
-          {config ? (
-            <>
-              <div className="settings-grid-2 ow-schedule-grid">
-                <Panel className="ow-lens-panel">
-                  <EngineCoreSection config={config} onChange={setConfig} />
-                </Panel>
-                <Panel className="ow-lens-panel">
-                  <EnginePolicySection config={config} onChange={setConfig} />
-                </Panel>
-              </div>
-              <Panel className="ow-lens-panel">
-                <EngineDeadlinkSection config={config} onChange={setConfig} />
+                  </div>
+                )}
               </Panel>
-            </>
-          ) : (
-            renderConfigStateFallback()
-          )}
+
+              <section
+                className="ow-log-terminal"
+                aria-label="实时日志流"
+              >
+                <header className="ow-log-term-head">
+                  <div className="ow-log-term-title">
+                    <Terminal size={14} aria-hidden="true" />
+                    <span>实时日志</span>
+                    <StatusDot
+                      tone={isRunning ? 'ok' : sseConnected ? 'neutral' : 'warn'}
+                      live={isRunning}
+                    />
+                  </div>
+                  <div className="ow-log-term-actions">
+                    {!autoFollowLogs && recentLiveLogs.length > 0 ? (
+                      <button
+                        type="button"
+                        className="ow-term-btn"
+                        onClick={() => setAutoFollowLogs(true)}
+                      >
+                        <ArrowDown size={12} aria-hidden="true" />
+                        跳到最新
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="ow-term-btn"
+                      onClick={() => onNavigate('ops', 'logs')}
+                    >
+                      完整日志
+                      <ArrowRight size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+                </header>
+
+                <ol
+                  ref={logListRef}
+                  className="ow-log-term-list"
+                  role="log"
+                  aria-label="最近 100 条实时日志"
+                  aria-live="off"
+                  data-testid="auto-organize-live-logs"
+                  onScroll={() => {
+                    const el = logListRef.current;
+                    if (
+                      el &&
+                      autoFollowLogs &&
+                      el.scrollHeight - el.scrollTop - el.clientHeight > 32
+                    ) {
+                      setAutoFollowLogs(false);
+                    }
+                  }}
+                >
+                  {recentLiveLogs.length === 0 ? (
+                    <li className="ow-log-term-empty">
+                      {isRunning
+                        ? '等待最新进度…'
+                        : '开始整理后，这里会实时输出文件处理日志。'}
+                    </li>
+                  ) : (
+                    recentLiveLogs.map((entry, idx) => {
+                      const lvl = normalizeLogLevel(entry.level);
+                      const mod = (entry.module || 'core').trim();
+                      return (
+                        <li
+                          key={`${entry.id}-${idx}`}
+                          className="ow-log-term-row"
+                          data-level={lvl.toLowerCase()}
+                        >
+                          <time
+                            className="ow-log-term-time"
+                            dateTime={String(entry.ts)}
+                            title={formatTimestamp(entry.ts)}
+                          >
+                            {formatShortTime(entry.ts)}
+                          </time>
+                          <span
+                            className={`ow-log-term-lvl ${terminalLevelClass(lvl)}`}
+                          >
+                            {lvl}
+                          </span>
+                          <span className="ow-log-term-mod" title={mod}>
+                            {mod}
+                          </span>
+                          <span className="ow-log-term-msg">
+                            {entry.run_id ? `[#${entry.run_id}] ` : ''}
+                            {entry.message}
+                          </span>
+                        </li>
+                      );
+                    })
+                  )}
+                </ol>
+              </section>
+            </div>
+          </div>
         </div>
       ) : null}
 
-      {currentTab === 'article' ? (
-        <div className="stack" data-testid="organize-article-tab">
-          <ArticlePage
-            embedded
-            onNavigate={onNavigate}
-            onRefreshAll={onRefreshAll}
-            onPreview={() => onTriggerRun(true)}
-            running={isRunning}
-            registerDirtyGuard={registerDirtyGuard}
-          />
+      {isRoutesSpace ? (
+        <div
+          className="prism-reading-shell ow-routes-shell"
+          data-testid={
+            currentTab === 'routes'
+              ? 'auto-organize-routes-tab'
+              : 'organize-article-tab'
+          }
+        >
+          <div className="ow-subbar">
+            <SectionTabs<OrganizeTabId>
+              id="organize-routes"
+              label="目录与分类视图"
+              className="prism-seg-glass"
+              active={currentTab === 'article' ? 'article' : 'routes'}
+              onChange={handleRoutesSpaceSwitch}
+              tabs={[
+                { id: 'routes', label: '收件箱与分类目录' },
+                { id: 'article', label: 'Article 联动' },
+              ]}
+            />
+          </div>
+
+          {currentTab === 'routes' ? (
+            config ? (
+              <Panel className="ow-lens-panel">
+                {!hasDriveAccess(config) ? (
+                  <div className="setup-drive">
+                    <span>连接存储后即可浏览目录。</span>
+                    <Button
+                      size="sm"
+                      onClick={() => onNavigate('settings', 'storage')}
+                    >
+                      连接存储
+                    </Button>
+                  </div>
+                ) : null}
+                <OrganizingFolders
+                  config={config}
+                  onChange={setConfig}
+                  onPickDir={handlePickDir}
+                />
+                {!routesDirty &&
+                hasDriveAccess(config) &&
+                hasOrganizingFolders(config) ? (
+                  <div className="setup-next">
+                    <Button size="sm" onClick={() => onTabChange('run')}>
+                      返回自动整理
+                    </Button>
+                  </div>
+                ) : null}
+              </Panel>
+            ) : (
+              renderConfigStateFallback()
+            )
+          ) : (
+            <ArticlePage
+              embedded
+              onNavigate={onNavigate}
+              onRefreshAll={onRefreshAll}
+              onPreview={() => onTriggerRun(true)}
+              running={isRunning}
+              registerDirtyGuard={registerDirtyGuard}
+            />
+          )}
         </div>
       ) : null}
 
@@ -1514,8 +1309,8 @@ export function AutoOrganizePage({
 
       <FloatingSaveBar
         open={currentTab === 'routes' && routesDirty && !scheduleDirty}
-        label="分类路由有未保存更改"
-        ariaLabel="未保存的分类路由更改"
+        label="目录与分类有未保存更改"
+        ariaLabel="未保存的目录与分类更改"
       >
         <Button
           size="sm"
@@ -1534,14 +1329,14 @@ export function AutoOrganizePage({
           onClick={() => void handleSaveRoutes()}
         >
           <Save size={14} aria-hidden="true" />
-          保存分类路由
+          保存目录与分类
         </Button>
       </FloatingSaveBar>
 
       <FloatingSaveBar
-        open={currentTab === 'schedule' && scheduleDirty && !routesDirty}
-        label="定时计划有未保存更改"
-        ariaLabel="未保存的定时计划更改"
+        open={currentTab === 'run' && scheduleDirty && !routesDirty}
+        label="自动整理策略有未保存更改"
+        ariaLabel="未保存的自动整理策略更改"
       >
         <Button
           size="sm"
@@ -1560,7 +1355,7 @@ export function AutoOrganizePage({
           onClick={() => void handleSaveSchedule()}
         >
           <Save size={14} aria-hidden="true" />
-          保存定时计划
+          保存策略
         </Button>
       </FloatingSaveBar>
 
@@ -1568,23 +1363,23 @@ export function AutoOrganizePage({
         open={
           anyDirty &&
           !(currentTab === 'routes' && routesDirty && !scheduleDirty) &&
-          !(currentTab === 'schedule' && scheduleDirty && !routesDirty)
+          !(currentTab === 'run' && scheduleDirty && !routesDirty)
         }
-        label={`${[routesDirty ? '分类路由' : '', scheduleDirty ? '定时计划' : '']
+        label={`${[routesDirty ? '目录与分类' : '', scheduleDirty ? '自动整理策略' : '']
           .filter(Boolean)
           .join(' / ')}有未保存更改，未保存前整理任务将按旧配置执行`}
         ariaLabel="未保存的自动整理更改"
         data-testid="auto-organize-cross-tab-dirty-bar"
       >
         {(currentTab !== 'routes' && routesDirty) ||
-        (currentTab !== 'schedule' && scheduleDirty) ? (
+        (currentTab !== 'run' && scheduleDirty) ? (
           <Button
             size="sm"
             variant="ghost"
             disabled={savingAny}
             onClick={() =>
               onTabChange(
-                currentTab !== 'routes' && routesDirty ? 'routes' : 'schedule',
+                currentTab !== 'routes' && routesDirty ? 'routes' : 'run',
               )
             }
           >
@@ -1614,9 +1409,9 @@ export function AutoOrganizePage({
 
       <ConfirmDialog
         open={confirmLiveOpen}
-        title="确认开始整理"
+        title="确认立即执行整理"
         tone="warning"
-        confirmLabel="开始整理"
+        confirmLabel="立即执行"
         busyLabel="正在启动…"
         busy={runBusy === 'live'}
         description="将整理所有已启用的收件箱，重命名并移动文件，冗余文件会移到云盘回收站。"

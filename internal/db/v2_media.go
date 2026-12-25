@@ -165,6 +165,7 @@ type MediaFilter struct {
 	MissingAssetKinds []string `json:"missing_asset_kinds"`
 	MinRating         float64  `json:"min_rating"`
 	HasSubtitle       *bool    `json:"has_subtitle"`
+	Sort              string   `json:"sort,omitempty"`
 }
 
 // MissingAssetSummary aggregates counts of items missing each asset kind.
@@ -1159,10 +1160,27 @@ func (d *DB) QueryMediaItems(ctx context.Context, f MediaFilter) ([]MediaItem, i
 	}
 
 	offset := (page - 1) * pageSize
+	orderBy := ` ORDER BY m.ingested_at DESC, m.id DESC`
+	if strings.EqualFold(strings.TrimSpace(f.Sort), "random") {
+		orderBy = ` ORDER BY CASE WHEN (
+			EXISTS (
+				SELECT 1 FROM media_assets ma
+				WHERE ma.media_item_id = m.id
+				  AND LOWER(TRIM(ma.kind)) IN ('poster', 'thumb', 'fanart')
+				  AND LOWER(TRIM(ma.status)) = 'present'
+			)
+			OR TRIM(m.emby_item_id) != ''
+			OR EXISTS (
+				SELECT 1 FROM history h
+				WHERE h.id = m.history_id
+				  AND (TRIM(h.cover_file) != '' OR TRIM(h.jav_cover_url) != '' OR TRIM(h.jav_id) != '')
+			)
+		) THEN 0 ELSE 1 END, RANDOM()`
+	}
 	queryArgs := append(append([]any{}, args...), pageSize, offset)
 	rows, err := tx.QueryContext(
 		ctx,
-		`SELECT`+mediaItemSelectCols+` FROM media_items m `+whereSQL+` ORDER BY m.ingested_at DESC, m.id DESC LIMIT ? OFFSET ?`,
+		`SELECT`+mediaItemSelectCols+` FROM media_items m `+whereSQL+orderBy+` LIMIT ? OFFSET ?`,
 		queryArgs...,
 	)
 	if err != nil {

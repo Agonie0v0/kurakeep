@@ -5,6 +5,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
@@ -18,10 +20,9 @@ import {
   FolderOpen,
   Inbox,
   RefreshCw,
-  ScanEye,
+  Shuffle,
   Sparkles,
 } from 'lucide-react';
-import { coverSources } from '../../components/HistoryDetailDrawer';
 import { OpticVeil } from '../../components/OpticVeil';
 import { useCategories } from '../../lib/categories';
 import { formatBytes, formatShortTime, phaseLabel } from '../../lib/format';
@@ -32,50 +33,50 @@ import {
   usePrismState,
   type PrismPalette,
 } from '../../lib/prism-bus';
-import type { HistoryItem, NavPage, PanelResponse, SystemStatus } from '../../types/api';
+import type {
+  HistoryItem,
+  NavPage,
+  PanelResponse,
+  SystemStatus,
+} from '../../types/api';
+
+export interface HeroSlide {
+  key: string;
+  mediaItemId?: number;
+  historyItem?: HistoryItem;
+  categoryId: string;
+  code: string;
+  title: string;
+  actors: string[];
+  qualityBadge: string | null;
+  rating: number;
+  fileSize: number;
+  coverUrls: string[];
+  paletteSeed: string | number;
+}
 
 export interface PrismCoverflowProps {
-  items: HistoryItem[];
+  slides: HeroSlide[];
+  shuffling: boolean;
+  onShuffle: () => void;
+  onInspectSlide: (slide: HeroSlide) => void;
   status: SystemStatus | null;
   panel: PanelResponse | null;
   refreshing: boolean;
   onRefresh: () => void;
-  onConfirmRun: () => void;
-  onCancelRun: () => Promise<void>;
   onNavigate: (page: NavPage, tab?: string) => void;
   onNewOffline: () => void;
-  onOpenLibrary: (opts: { focusId: number }) => void;
   onOpenSetupWizard?: () => void;
 }
 
-function itemDisplayTitle(item: HistoryItem): string {
-  return (item.jav_title || item.original_name || item.jav_number || `#${item.id}`).trim();
-}
-
-function itemDisplayCode(item: HistoryItem, categoryName: string): string {
-  const num = (item.jav_number || '').trim();
-  if (num) return num.toUpperCase();
-  return categoryName || `#${item.id}`;
-}
-
-function itemQualityBadge(item: HistoryItem): string | null {
-  const q = (item.quality_tier || '').trim();
-  const suf = (item.jav_suffix || '').trim().replace(/^-+/, '');
-  if (q && suf) return `${q}·${suf}`;
-  if (q) return q;
-  if (suf) return suf;
-  return null;
-}
-
 function ArcPosterImage({
-  item,
+  slide,
   palette,
 }: {
-  item: HistoryItem;
+  slide: HeroSlide;
   palette: PrismPalette;
 }) {
-  const sources = useMemo(() => coverSources(item, 'poster'), [item]);
-  const sourceKey = sources.join('|');
+  const sourceKey = slide.coverUrls.join('|');
   const [idx, setIdx] = useState(0);
   const [loaded, setLoaded] = useState(false);
 
@@ -84,7 +85,7 @@ function ArcPosterImage({
     setLoaded(false);
   }, [sourceKey]);
 
-  const src = sources[idx];
+  const src = slide.coverUrls[idx];
   const fallbackBg = `radial-gradient(circle at 22% 18%, ${palette.a}, transparent 58%), radial-gradient(circle at 80% 78%, ${palette.c}, transparent 56%), linear-gradient(155deg, ${palette.b}, #0f172a)`;
 
   return (
@@ -93,7 +94,7 @@ function ArcPosterImage({
         <img
           key={src}
           src={src}
-          alt={itemDisplayTitle(item)}
+          alt={slide.title}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
@@ -115,59 +116,64 @@ function ArcPosterImage({
 }
 
 export function PrismCoverflow({
-  items,
+  slides,
+  shuffling,
+  onShuffle,
+  onInspectSlide,
   status,
   panel,
   refreshing,
   onRefresh,
   onNavigate,
   onNewOffline,
-  onOpenLibrary,
   onOpenSetupWizard,
 }: PrismCoverflowProps) {
-  const arcItems = useMemo(() => items.slice(0, 9), [items]);
-  const count = arcItems.length;
+  const arcSlides = useMemo(() => slides.slice(0, 9), [slides]);
+  const count = arcSlides.length;
+  const batchSignature = useMemo(() => arcSlides.map((s) => s.key).join(','), [arcSlides]);
   const { privacyLevel } = usePrismState();
   const { getMeta } = useCategories();
 
-  const [arcIdx, setArcIdx] = useState<number>(() =>
-    count >= 5 ? Math.min(4, Math.floor(count / 2)) : count >= 3 ? 1 : 0,
+  const defaultCenterIndex = useCallback(
+    (len: number) => (len >= 5 ? Math.min(4, Math.floor(len / 2)) : len >= 3 ? 1 : 0),
+    [],
   );
+
+  const [arcIdx, setArcIdx] = useState<number>(() => defaultCenterIndex(count));
   const [peekFront, setPeekFront] = useState(false);
 
   const arenaRef = useRef<HTMLDivElement | null>(null);
   const dragStartXRef = useRef<number | null>(null);
   const didDragRef = useRef(false);
   const wheelLockRef = useRef(0);
-  const initializedRef = useRef(false);
+  const prevBatchRef = useRef<string>('');
 
   useEffect(() => {
     if (count === 0) {
       setArcIdx(0);
+      prevBatchRef.current = '';
       return;
     }
-    if (!initializedRef.current) {
-      initializedRef.current = true;
-      setArcIdx(count >= 5 ? Math.min(4, Math.floor(count / 2)) : count >= 3 ? 1 : 0);
+    if (prevBatchRef.current !== batchSignature) {
+      prevBatchRef.current = batchSignature;
+      setArcIdx(defaultCenterIndex(count));
+      setPeekFront(false);
       return;
     }
     setArcIdx((prev) => (prev >= count ? Math.max(0, count - 1) : prev));
-  }, [count]);
+  }, [count, batchSignature, defaultCenterIndex]);
 
   const safeIdx = count > 0 ? ((arcIdx % count) + count) % count : 0;
-  const focusedItem = count > 0 ? arcItems[safeIdx] : undefined;
-  const focusedCategory = focusedItem ? getMeta(focusedItem.media_type) : null;
+  const focusedSlide = count > 0 ? arcSlides[safeIdx] : undefined;
+  const focusedCategory = focusedSlide ? getMeta(focusedSlide.categoryId) : null;
 
   useEffect(() => {
     setPeekFront(false);
   }, [privacyLevel]);
 
   const activePalette = useMemo(
-    () =>
-      focusedItem
-        ? paletteForKey(focusedItem.jav_number || focusedItem.id || focusedItem.original_name)
-        : null,
-    [focusedItem],
+    () => (focusedSlide ? paletteForKey(focusedSlide.paletteSeed) : null),
+    [focusedSlide],
   );
 
   useEffect(() => {
@@ -269,6 +275,33 @@ export function PrismCoverflow({
     }
   };
 
+  const handleCardActivate = (slide: HeroSlide, idx: number, isFront: boolean) => {
+    if (didDragRef.current) return;
+    if (isFront) {
+      onInspectSlide(slide);
+    } else {
+      setArcIdx(idx);
+      setPeekFront(false);
+    }
+  };
+
+  const handleCardKeyDown = (
+    e: ReactKeyboardEvent<HTMLDivElement>,
+    slide: HeroSlide,
+    idx: number,
+    isFront: boolean,
+  ) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handleCardActivate(slide, idx, isFront);
+    }
+  };
+
+  const handleTogglePeek = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setPeekFront((v) => !v);
+  };
+
   const running = Boolean(status?.running);
   const configured = Boolean(status?.configured);
   const hasDrive = Boolean(panel?.storage_configured);
@@ -277,8 +310,8 @@ export function PrismCoverflow({
 
   return (
     <section
-      className={focusedItem ? 'coverflow-stage' : 'coverflow-stage is-empty'}
-      aria-label={focusedItem ? '最近入库封面轮播' : '入库准备'}
+      className={focusedSlide ? 'coverflow-stage' : 'coverflow-stage is-empty'}
+      aria-label={focusedSlide ? '媒体库随机封面轮播' : '入库准备'}
     >
       <div className="coverflow-halo" aria-hidden="true" />
       <div className="coverflow-floor" aria-hidden="true" />
@@ -286,7 +319,7 @@ export function PrismCoverflow({
       {count > 0 ? (
         <div
           ref={arenaRef}
-          className="coverflow-arena"
+          className={`coverflow-arena${shuffling ? ' is-shuffling' : ''}`}
           data-testid="overview-poster-wall"
           onPointerMove={handleArenaPointerMove}
           onPointerLeave={handleArenaPointerLeave}
@@ -294,18 +327,18 @@ export function PrismCoverflow({
           onPointerUp={handleArenaPointerUp}
           onPointerCancel={() => { dragStartXRef.current = null; }}
         >
-          {arcItems.map((item, idx) => {
+          {arcSlides.map((slide, idx) => {
             let off = (idx - safeIdx + count) % count;
             if (off > count / 2) off -= count;
             const d = Math.abs(off);
             const hide = d > 4;
             const isFront = off === 0;
-            const pal = paletteForKey(item.jav_number || item.id || item.original_name);
-            const itemCat = getMeta(item.media_type);
-            const qualityBadge = itemQualityBadge(item);
+            const pal = paletteForKey(slide.paletteSeed);
+            const itemCat = getMeta(slide.categoryId);
+            const displayCode = slide.code || itemCat.name || '媒体库';
             const actorsText =
-              item.jav_actors?.length
-                ? item.jav_actors.slice(0, 2).join(' / ')
+              slide.actors.length > 0
+                ? slide.actors.slice(0, 2).join(' / ')
                 : itemCat.name || '媒体库';
 
             const cardStyle = {
@@ -317,26 +350,20 @@ export function PrismCoverflow({
             } as CSSProperties;
 
             return (
-              <button
-                key={item.id}
-                type="button"
+              <div
+                key={slide.key}
+                role="button"
+                tabIndex={isFront ? 0 : -1}
                 className={`arc-card${isFront && peekFront ? ' is-peek' : ''}${
                   d === 4 ? ' is-outer-4' : d === 3 ? ' is-outer-3' : d === 2 ? ' is-outer-2' : ''
                 }`}
                 data-testid="overview-poster-card"
-                tabIndex={isFront ? 0 : -1}
                 data-front={isFront ? 'true' : 'false'}
                 style={cardStyle}
-                title={itemDisplayTitle(item)}
-                onClick={() => {
-                  if (didDragRef.current) return;
-                  if (isFront) {
-                    onOpenLibrary({ focusId: item.id });
-                  } else {
-                    setArcIdx(idx);
-                    setPeekFront(false);
-                  }
-                }}
+                title={isFront ? `${slide.title}（点击查看详情）` : slide.title}
+                aria-label={isFront ? `查看 ${slide.title} 详情` : `切换到 ${slide.title}`}
+                onClick={() => handleCardActivate(slide, idx, isFront)}
+                onKeyDown={(e) => handleCardKeyDown(e, slide, idx, isFront)}
               >
                 <OpticVeil
                   className="arc-veil-box"
@@ -344,7 +371,7 @@ export function PrismCoverflow({
                   peek={isFront && peekFront}
                   mini={!isFront}
                 >
-                  <ArcPosterImage item={item} palette={pal} />
+                  <ArcPosterImage slide={slide} palette={pal} />
                 </OpticVeil>
 
                 <div className="arc-grad" aria-hidden="true" />
@@ -352,24 +379,39 @@ export function PrismCoverflow({
 
                 <div className="arc-top-badges">
                   <span className="prism-badge b-dark mono trunc">
-                    {itemDisplayCode(item, itemCat.name)}
+                    {displayCode}
                   </span>
-                  {qualityBadge ? (
+                  {slide.qualityBadge ? (
                     <span className="prism-badge b-prism mono">
-                      {qualityBadge}
+                      {slide.qualityBadge}
                     </span>
                   ) : null}
                 </div>
 
+                {/* Direct on-poster privacy peek lock micro-orb (hover mode only, front poster only) */}
+                {isFront && privacyLevel === 'hover' ? (
+                  <button
+                    type="button"
+                    className={`arc-peek-orb${peekFront ? ' is-active' : ''}`}
+                    onClick={handleTogglePeek}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    aria-pressed={peekFront}
+                    aria-label={peekFront ? '恢复封面遮罩' : '锁定显示封面'}
+                    title={peekFront ? '恢复封面遮罩' : '锁定显示封面'}
+                  >
+                    {peekFront ? <EyeOff size={13} /> : <Eye size={13} />}
+                  </button>
+                ) : null}
+
                 <div className="arc-meta">
-                  <strong className="trunc">{itemDisplayTitle(item)}</strong>
+                  <strong className="trunc">{slide.title}</strong>
                   <small className="trunc">
                     {actorsText}
-                    {item.user_rating && item.user_rating > 0 ? ` · ★ ${item.user_rating}` : ''}
-                    {item.file_size && item.file_size > 0 ? ` · ${formatBytes(item.file_size)}` : ''}
+                    {slide.rating > 0 ? ` · ★ ${slide.rating}` : ''}
+                    {slide.fileSize > 0 ? ` · ${formatBytes(slide.fileSize)}` : ''}
                   </small>
                 </div>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -379,10 +421,10 @@ export function PrismCoverflow({
             <Clapperboard size={26} />
           </div>
           <div className="coverflow-empty-copy">
-            <h2>{configured ? '还没有最近入库记录' : hasDrive ? '设置整理目录' : '连接你的存储'}</h2>
+            <h2>{configured ? '还没有媒体库藏品' : hasDrive ? '设置整理目录' : '连接你的存储'}</h2>
             <p>
               {configured
-                ? '从收件箱选择文件，或新建离线下载。入库后就能在这里浏览封面。'
+                ? '从收件箱整理文件、扫描现有媒体库，或新建离线下载，入库后将在此随机展示封面。'
                 : hasDrive
                   ? '指定收件箱和分类目录后，就可以预览文件去向。'
                   : '选择本地目录、CloudDrive2 或 115 网盘，然后设置收件箱和存放目录。'}
@@ -402,7 +444,7 @@ export function PrismCoverflow({
               <button
                 type="button"
                 className="p-btn is-sm is-prism"
-                onClick={() => onNavigate('settings', 'storage&sub=routes')}
+                onClick={() => onNavigate('organize', 'routes')}
               >
                 <FolderOpen size={14} />
                 设置整理目录
@@ -433,10 +475,10 @@ export function PrismCoverflow({
         </div>
       )}
 
-      {/* Floating Frosted Glass Hero Control Ribbon */}
+      {/* Compact Floating Cinema Hero Control Ribbon */}
       <div className="hero-ribbon" aria-label="轮播控制条">
         <div className="hero-ribbon-left">
-          {count > 1 && (
+          {count > 1 ? (
             <div className="coverflow-step-group">
               <button
                 type="button"
@@ -455,38 +497,26 @@ export function PrismCoverflow({
                 <ChevronRight size={15} />
               </button>
             </div>
-          )}
+          ) : null}
 
-          {focusedItem ? (
+          {focusedSlide ? (
             <div className="coverflow-strip-meta">
               <span className="prism-badge b-accent mono">
-                {itemDisplayCode(focusedItem, focusedCategory?.name ?? '')}
+                {focusedSlide.code || focusedCategory?.name || '媒体库'}
               </span>
-              <strong className="coverflow-strip-title trunc" title={itemDisplayTitle(focusedItem)}>
-                {itemDisplayTitle(focusedItem)}
+              <strong className="coverflow-strip-title trunc" title={focusedSlide.title}>
+                {focusedSlide.title}
               </strong>
-              {focusedCategory ? (
-                <span
-                  className="prism-badge cat-pill"
-                  style={{
-                    background: focusedCategory.colorMeta.bg,
-                    color: focusedCategory.colorMeta.text,
-                    borderColor: focusedCategory.colorMeta.border,
-                  }}
-                >
-                  {focusedCategory.name}
-                </span>
-              ) : null}
-              {focusedItem.file_size && focusedItem.file_size > 0 ? (
+              {focusedSlide.fileSize > 0 ? (
                 <span className="coverflow-strip-size mono tnum">
-                  {formatBytes(focusedItem.file_size)}
+                  {formatBytes(focusedSlide.fileSize)}
                 </span>
               ) : null}
               {count > 1 ? (
                 <span className="arc-dots" role="group" aria-label="选择封面">
-                  {arcItems.map((m, i) => (
+                  {arcSlides.map((m, i) => (
                     <button
-                      key={m.id}
+                      key={m.key}
                       type="button"
                       aria-pressed={i === safeIdx}
                       className={i === safeIdx ? 'is-on' : ''}
@@ -494,7 +524,7 @@ export function PrismCoverflow({
                         setArcIdx(i);
                         setPeekFront(false);
                       }}
-                      aria-label={itemDisplayTitle(m)}
+                      aria-label={m.title}
                     />
                   ))}
                 </span>
@@ -516,26 +546,21 @@ export function PrismCoverflow({
         </div>
 
         <div className="hero-ribbon-actions">
-          {focusedItem && privacyLevel === 'hover' ? (
-            <button
-              type="button"
-              className={`p-btn is-xs${peekFront ? ' is-ok' : ''}`}
-              onClick={() => setPeekFront((v) => !v)}
-            >
-              {peekFront ? <EyeOff size={13} /> : <Eye size={13} />}
-              {peekFront ? '恢复遮罩' : '查看封面'}
-            </button>
-          ) : null}
-
-          {focusedItem ? (
-            <button
-              type="button"
-              className="p-btn is-xs"
-              onClick={() => onOpenLibrary({ focusId: focusedItem.id })}
-            >
-              <ScanEye size={13} />
-              查看详情
-            </button>
+          {count > 0 ? (
+            <>
+              <span className="hero-ribbon-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="hero-shuffle-btn"
+                data-testid="overview-shuffle-btn"
+                disabled={shuffling}
+                onClick={onShuffle}
+                title="从媒体库随机换一批影片"
+              >
+                <Shuffle size={13} className={shuffling ? 'kk-spin' : ''} />
+                <span>换一批</span>
+              </button>
+            </>
           ) : null}
 
           <button
@@ -543,7 +568,7 @@ export function PrismCoverflow({
             className="overview-link-btn"
             onClick={() => onNavigate('library')}
           >
-            进入媒体库 ›
+            媒体库 ›
           </button>
 
           <button
@@ -553,7 +578,7 @@ export function PrismCoverflow({
             disabled={refreshing}
             onClick={onRefresh}
             aria-label="刷新概览"
-            title="刷新概览"
+            title="刷新概览数据"
           >
             <RefreshCw size={13} className={refreshing ? 'kk-spin' : ''} />
           </button>
