@@ -641,10 +641,17 @@ type mockCD2FullServer struct {
 	listByPathReqs     []cd2OfflineFileRequest
 	listAllPages       map[string][]cd2OfflineFileListAllResult
 	listAllCalls       int
+	listAllReqs        []cd2OfflineFileListAllRequest
 	listAllErr         error
+	listAllErrByPath   map[string]error
 	quotaByCloud       map[string]cd2OfflineQuotaInfo
 	quotaCalls         int
+	quotaReqs          []cd2OfflineQuotaRequest
 	quotaErr           error
+	removeReqs         []cd2RemoveOfflineFilesRequest
+	removeErrByPath    map[string]error
+	clearReqs          []cd2ClearOfflineFileRequest
+	clearErrByPath     map[string]error
 	restartReqs        []cd2RestartOfflineFileRequest
 	restartResp        *cd2RestartOfflineResult
 	restartErr         error
@@ -711,8 +718,12 @@ func startMockCD2FullServer(t *testing.T, m *mockCD2FullServer) string {
 					m.mu.Lock()
 					defer m.mu.Unlock()
 					m.listAllCalls++
+					m.listAllReqs = append(m.listAllReqs, req)
 					if m.listAllErr != nil {
 						return nil, m.listAllErr
+					}
+					if err, ok := m.listAllErrByPath[req.Path]; ok && err != nil {
+						return nil, err
 					}
 					pages, ok := m.listAllPages[req.CloudName+"|"+req.CloudAccountID]
 					if !ok {
@@ -739,6 +750,7 @@ func startMockCD2FullServer(t *testing.T, m *mockCD2FullServer) string {
 					m.mu.Lock()
 					defer m.mu.Unlock()
 					m.quotaCalls++
+					m.quotaReqs = append(m.quotaReqs, req)
 					if m.quotaErr != nil {
 						return nil, m.quotaErr
 					}
@@ -746,6 +758,38 @@ func startMockCD2FullServer(t *testing.T, m *mockCD2FullServer) string {
 						return &q, nil
 					}
 					return nil, status.Error(codes.Unimplemented, "quota not supported")
+				},
+			},
+			{
+				MethodName: "RemoveOfflineFiles",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2RemoveOfflineFilesRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.removeReqs = append(m.removeReqs, req)
+					if err, ok := m.removeErrByPath[req.Path]; ok && err != nil {
+						return nil, err
+					}
+					return &fileOperationResult{Success: true}, nil
+				},
+			},
+			{
+				MethodName: "ClearOfflineFiles",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					var req cd2ClearOfflineFileRequest
+					if err := dec(&req); err != nil {
+						return nil, err
+					}
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					m.clearReqs = append(m.clearReqs, req)
+					if err, ok := m.clearErrByPath[req.Path]; ok && err != nil {
+						return nil, err
+					}
+					return &cd2Empty{}, nil
 				},
 			},
 			{
@@ -1707,5 +1751,259 @@ func TestCD2FiltersVirtualSearchFoldersAndNormalizesSearchHits(t *testing.T) {
 	}
 	if len(collected) != 1 || collected[0].Name != "real.mp4" {
 		t.Fatalf("expected CollectResourceExcluding to skip [Search]352, got %+v", collected)
+	}
+}
+
+func TestCD2ScopedTokenDetectedViaFindRoot(t *testing.T) {
+	ctx := context.Background()
+	const scopedRoot = "/115open(19961199)"
+	globalMounts := []cd2CloudAPI{
+		{Name: "xunlei", UserName: "xl1", Path: "/迅雷下载"},
+		{Name: "local", UserName: "s1", Path: "/ssd1"},
+		{Name: "115open", UserName: "19961199", Path: scopedRoot},
+		{Name: "local", UserName: "s2", Path: "/ssd2"},
+		{Name: "local", UserName: "h1", Path: "/hdd1"},
+		{Name: "aliyun", UserName: "ali1", Path: "/阿里云盘"},
+	}
+	notFoundErrs := make(map[string]error, len(globalMounts))
+	for _, m := range globalMounts {
+		notFoundErrs[m.Path] = status.Errorf(codes.NotFound, `find by path: "%s%s" not found under "%s"`, scopedRoot, m.Path, scopedRoot)
+	}
+
+	srv := &mockCD2FullServer{
+		cloudAPIs:        globalMounts,
+		listAllErrByPath: notFoundErrs,
+		listErrors:       notFoundErrs,
+		removeErrByPath:  notFoundErrs,
+		clearErrByPath:   notFoundErrs,
+		findFiles: map[string]cd2File{
+			"/": {
+				Name:             "",
+				FullPathName:     "/",
+				IsDirectory:      true,
+				IsRoot:           true,
+				IsCloudRoot:      true,
+				IsCloudDirectory: true,
+				CloudAPI:         &cd2CloudAPI{Name: "115open", UserName: "19961199", Path: scopedRoot},
+			},
+		},
+		listAllPages: map[string][]cd2OfflineFileListAllResult{
+			"115open|19961199": {
+				{
+					PageNo:    1,
+					PageCount: 1,
+					OfflineFiles: []cd2OfflineFile{
+						{Name: "movie.mp4", InfoHash: "h1", Status: 1, PercentDone: 42, ParentID: scopedRoot + "/下载"},
+						{Name: "root_task.mp4", InfoHash: "h2", Status: 2, PercentDone: 100, ParentID: scopedRoot},
+						{Name: "opaque_task.mp4", InfoHash: "h3", Status: 1, PercentDone: 10, ParentID: "dir-opaque-123"},
+					},
+				},
+			},
+		},
+		quotaByCloud: map[string]cd2OfflineQuotaInfo{
+			"115open|19961199": {Total: 500, Used: 20, Left: 480},
+		},
+	}
+
+	addr := startMockCD2FullServer(t, srv)
+	client, err := NewCd2Client(addr, "scoped-tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client error = %v", err)
+	}
+	defer client.Close()
+
+	// Verify FindFileInfo populates IsCloudDirectory.
+	rootInfo, err := client.FindFileInfo(ctx, "/")
+	if err != nil || !rootInfo.IsCloudRoot || !rootInfo.IsCloudDirectory {
+		t.Fatalf("FindFileInfo(/) = (%+v, %v), want IsCloudRoot=true IsCloudDirectory=true", rootInfo, err)
+	}
+
+	// 1. ListOfflineTasksInPaths probes "/" once without touching any of the 6 global mounts,
+	// strips scopedRoot prefix from ParentID, and resolves quota.
+	res, err := client.ListOfflineTasksInPaths(ctx, []string{"/下载", "/kurakeep"})
+	if err != nil {
+		t.Fatalf("ListOfflineTasksInPaths error = %v", err)
+	}
+	if len(res.Tasks) != 3 {
+		t.Fatalf("len(Tasks) = %d, want 3: %+v", len(res.Tasks), res.Tasks)
+	}
+	if res.Tasks[0].SavePath != "/下载" || res.Tasks[0].CloudName != "115open" || res.Tasks[0].CloudAccountID != "19961199" {
+		t.Fatalf("task[0] = %+v, want SavePath=/下载 CloudName=115open CloudAccountID=19961199", res.Tasks[0])
+	}
+	if res.Tasks[1].SavePath != "/" {
+		t.Fatalf("task[1].SavePath = %q, want /", res.Tasks[1].SavePath)
+	}
+	if res.Tasks[2].SavePath != "/" {
+		t.Fatalf("task[2].SavePath = %q, want /", res.Tasks[2].SavePath)
+	}
+	if res.QuotaTotal != 500 || res.QuotaRemain != 480 || res.Quota == nil || res.Quota.Used != 20 {
+		t.Fatalf("unexpected quota: total=%d remain=%d quota=%+v", res.QuotaTotal, res.QuotaRemain, res.Quota)
+	}
+	srv.mu.Lock()
+	if len(srv.listAllReqs) != 1 || srv.listAllReqs[0].Path != "/" || srv.listAllReqs[0].CloudName != "115open" {
+		srv.mu.Unlock()
+		t.Fatalf("expected single ListAllOfflineFiles(Path=/), got %+v", srv.listAllReqs)
+	}
+	if len(srv.listByPathCalls) != 0 {
+		srv.mu.Unlock()
+		t.Fatalf("expected 0 ListOfflineFilesByPath calls, got %v", srv.listByPathCalls)
+	}
+	srv.mu.Unlock()
+
+	// 2. GetOfflineQuotaInfo with path "/" resolves cloud account via FindFileInfo("/").
+	q, err := client.GetOfflineQuotaInfo(ctx, "", "", "/")
+	if err != nil || q.Total != 500 || q.Left != 480 {
+		t.Fatalf("GetOfflineQuotaInfo(/) = (%+v, %v)", q, err)
+	}
+
+	// 3. RestartOfflineTask with SavePath "/" resolves cloud account via FindFileInfo("/").
+	if err := client.RestartOfflineTask(ctx, OfflineRetryParams{InfoHash: "h1", SavePath: "/"}); err != nil {
+		t.Fatalf("RestartOfflineTask error = %v", err)
+	}
+	srv.mu.Lock()
+	if len(srv.restartReqs) != 1 || srv.restartReqs[0].CloudName != "115open" || srv.restartReqs[0].CloudAccountID != "19961199" || srv.restartReqs[0].Path != "/" {
+		srv.mu.Unlock()
+		t.Fatalf("unexpected RestartOfflineTask req: %+v", srv.restartReqs)
+	}
+	srv.mu.Unlock()
+
+	// 4. DeleteOfflineTasks sends single scoped RemoveOfflineFiles(Path="/").
+	if err := client.DeleteOfflineTasks(ctx, []string{"h1"}, false); err != nil {
+		t.Fatalf("DeleteOfflineTasks error = %v", err)
+	}
+	srv.mu.Lock()
+	if len(srv.removeReqs) != 1 || srv.removeReqs[0].Path != "/" || srv.removeReqs[0].CloudName != "115open" {
+		srv.mu.Unlock()
+		t.Fatalf("unexpected RemoveOfflineFiles reqs: %+v", srv.removeReqs)
+	}
+	srv.mu.Unlock()
+
+	// 5. ClearOfflineTasks sends single scoped ClearOfflineFiles(Path="/").
+	if err := client.ClearOfflineTasks(ctx, "done"); err != nil {
+		t.Fatalf("ClearOfflineTasks error = %v", err)
+	}
+	srv.mu.Lock()
+	if len(srv.clearReqs) != 1 || srv.clearReqs[0].Path != "/" || srv.clearReqs[0].CloudName != "115open" {
+		srv.mu.Unlock()
+		t.Fatalf("unexpected ClearOfflineFiles reqs: %+v", srv.clearReqs)
+	}
+	srv.mu.Unlock()
+}
+
+func TestCD2ScopedTokenFallbackFromNotFoundUnderRoot(t *testing.T) {
+	// Unit-check extractCD2NotFoundUnderRoot edge cases.
+	if got := extractCD2NotFoundUnderRoot(`rpc error: code = NotFound desc = find by path: "/115open(19961199)/迅雷下载" Not Found Under "/115open(19961199)"`); got != "/115open(19961199)" {
+		t.Fatalf("extractCD2NotFoundUnderRoot = %q, want /115open(19961199)", got)
+	}
+	if got := extractCD2NotFoundUnderRoot(`find by path: "/a" not found under "/"`); got != "" {
+		t.Fatalf("extractCD2NotFoundUnderRoot(root) = %q, want empty", got)
+	}
+	if got := extractCD2NotFoundUnderRoot(`generic not found error`); got != "" {
+		t.Fatalf("extractCD2NotFoundUnderRoot(no marker) = %q, want empty", got)
+	}
+
+	const scopedRoot = "/115open(19961199)"
+	globalMounts := []cd2CloudAPI{
+		{Name: "xunlei", UserName: "xl1", Path: "/迅雷下载"},
+		{Name: "local", UserName: "s1", Path: "/ssd1"},
+		{Name: "115open", UserName: "19961199", Path: scopedRoot},
+		{Name: "local", UserName: "s2", Path: "/ssd2"},
+		{Name: "local", UserName: "h1", Path: "/hdd1"},
+		{Name: "aliyun", UserName: "ali1", Path: "/阿里云盘"},
+	}
+
+	modes := []struct {
+		name      string
+		findErr   error
+		findFiles map[string]cd2File
+	}{
+		{
+			name:    "FindFileByPath_Unimplemented",
+			findErr: status.Error(codes.Unimplemented, "FindFileByPath not supported"),
+		},
+		{
+			name: "FindFileByPath_NoCloudFlags",
+			findFiles: map[string]cd2File{
+				"/": {Name: "", FullPathName: "/", IsDirectory: true, IsRoot: true},
+			},
+		},
+	}
+
+	for _, tc := range modes {
+		t.Run(tc.name, func(t *testing.T) {
+			notFoundErrs := make(map[string]error, len(globalMounts))
+			for _, m := range globalMounts {
+				notFoundErrs[m.Path] = status.Errorf(codes.NotFound, `find by path: "%s%s" not found under "%s"`, scopedRoot, m.Path, scopedRoot)
+			}
+			srv := &mockCD2FullServer{
+				cloudAPIs:        globalMounts,
+				findErr:          tc.findErr,
+				findFiles:        tc.findFiles,
+				listAllErrByPath: notFoundErrs,
+				listErrors:       notFoundErrs,
+				removeErrByPath:  notFoundErrs,
+				clearErrByPath:   notFoundErrs,
+				listAllPages: map[string][]cd2OfflineFileListAllResult{
+					"115open|19961199": {
+						{
+							PageNo:    1,
+							PageCount: 1,
+							Status:    &cd2OfflineStatus{Quota: 90, Total: 100},
+							OfflineFiles: []cd2OfflineFile{
+								{Name: "fallback.mp4", InfoHash: "h-fb", Status: 1, PercentDone: 75, ParentID: scopedRoot + "/下载"},
+							},
+						},
+					},
+				},
+			}
+			addr := startMockCD2FullServer(t, srv)
+			client, err := NewCd2Client(addr, "scoped-tok")
+			if err != nil {
+				t.Fatalf("NewCd2Client error = %v", err)
+			}
+			defer client.Close()
+
+			ctx := context.Background()
+
+			// 1. ListOfflineTasksInPaths falls back to 115open|19961199 at Path="/".
+			res, err := client.ListOfflineTasksInPaths(ctx, []string{"/下载"})
+			if err != nil {
+				t.Fatalf("ListOfflineTasksInPaths error = %v", err)
+			}
+			if len(res.Tasks) != 1 || res.Tasks[0].InfoHash != "h-fb" || res.Tasks[0].SavePath != "/下载" || res.Tasks[0].CloudName != "115open" || res.Tasks[0].CloudAccountID != "19961199" {
+				t.Fatalf("unexpected fallback tasks: %+v", res.Tasks)
+			}
+			if res.QuotaTotal != 100 || res.QuotaRemain != 90 {
+				t.Fatalf("unexpected fallback quota: %+v", res)
+			}
+			srv.mu.Lock()
+			lastLA := srv.listAllReqs[len(srv.listAllReqs)-1]
+			srv.mu.Unlock()
+			if lastLA.Path != "/" || lastLA.CloudName != "115open" || lastLA.CloudAccountID != "19961199" {
+				t.Fatalf("expected fallback ListAllOfflineFiles with Path=/ and 115open|19961199, got %+v", lastLA)
+			}
+
+			// 2. DeleteOfflineTasks retries with matched scoped target Path="/".
+			if err := client.DeleteOfflineTasks(ctx, []string{"h-fb"}, false); err != nil {
+				t.Fatalf("DeleteOfflineTasks fallback error = %v", err)
+			}
+			srv.mu.Lock()
+			lastRm := srv.removeReqs[len(srv.removeReqs)-1]
+			srv.mu.Unlock()
+			if lastRm.Path != "/" || lastRm.CloudName != "115open" || lastRm.CloudAccountID != "19961199" {
+				t.Fatalf("expected fallback RemoveOfflineFiles with Path=/ and 115open|19961199, got %+v", lastRm)
+			}
+
+			// 3. ClearOfflineTasks retries with matched scoped target Path="/".
+			if err := client.ClearOfflineTasks(ctx, "done"); err != nil {
+				t.Fatalf("ClearOfflineTasks fallback error = %v", err)
+			}
+			srv.mu.Lock()
+			lastClr := srv.clearReqs[len(srv.clearReqs)-1]
+			srv.mu.Unlock()
+			if lastClr.Path != "/" || lastClr.CloudName != "115open" || lastClr.CloudAccountID != "19961199" {
+				t.Fatalf("expected fallback ClearOfflineFiles with Path=/ and 115open|19961199, got %+v", lastClr)
+			}
+		})
 	}
 }

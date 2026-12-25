@@ -58,6 +58,7 @@ import {
   TextInput,
 } from '../pages/settings/fields';
 import { DirPickerDialog } from './DirPickerDialog';
+import { LocalDirPickerDialog } from './LocalDirPickerDialog';
 import { useToast } from './Toast';
 import {
   Badge,
@@ -89,6 +90,12 @@ interface DirPickerRequest {
   title: string;
   initialRef: string;
   onSelect: (ref: string) => void;
+}
+
+interface LocalDirPickerRequest {
+  title: string;
+  initialPath: string;
+  onSelect: (path: string) => void;
 }
 
 const WIZARD_STEPS: readonly { step: WizardStep; title: string }[] = [
@@ -188,6 +195,8 @@ export function SetupWizardModal({
   // 步骤 2 状态
   const [folderMode, setFolderMode] = useState<FolderSetupMode>('unified');
   const [dirPicker, setDirPicker] = useState<DirPickerRequest | null>(null);
+  const [localDirPicker, setLocalDirPicker] =
+    useState<LocalDirPickerRequest | null>(null);
 
   // 步骤 3 状态
   const [embyApiKeyInput, setEmbyApiKeyInput] = useState('');
@@ -241,6 +250,7 @@ export function SetupWizardModal({
       loadSeqRef.current += 1;
       setQrModalOpen(false);
       setDirPicker(null);
+      setLocalDirPicker(null);
       return;
     }
     void loadConfig();
@@ -1176,20 +1186,43 @@ export function SetupWizardModal({
                               htmlFor="sw-local-root"
                               hint="直接读写本机或容器挂载目录，支持硬链接与软链接整理模式。"
                             >
-                              <TextInput
-                                id="sw-local-root"
-                                type="text"
-                                mono
-                                value={draft.local_root ?? ''}
-                                onChange={(e) => {
-                                  clearStorageResult();
-                                  updateDraft((prev) => ({
-                                    ...prev,
-                                    local_root: e.target.value,
-                                  }));
-                                }}
-                                placeholder="/media 或 D:\Media"
-                              />
+                              <InlineRow gap="2" className="u-w-full">
+                                <TextInput
+                                  id="sw-local-root"
+                                  type="text"
+                                  mono
+                                  className="u-flex-1"
+                                  value={draft.local_root ?? ''}
+                                  onChange={(e) => {
+                                    clearStorageResult();
+                                    updateDraft((prev) => ({
+                                      ...prev,
+                                      local_root: e.target.value,
+                                    }));
+                                  }}
+                                  placeholder="/media 或 D:\Media"
+                                />
+                                <Button
+                                  size="sm"
+                                  data-testid="sw-pick-local-root-btn"
+                                  onClick={() =>
+                                    setLocalDirPicker({
+                                      title: '选择本地存储根目录',
+                                      initialPath: draft.local_root ?? '',
+                                      onSelect: (p) => {
+                                        clearStorageResult();
+                                        updateDraft((prev) => ({
+                                          ...prev,
+                                          local_root: p,
+                                        }));
+                                      },
+                                    })
+                                  }
+                                >
+                                  <FolderOpen size={14} aria-hidden="true" />
+                                  选择目录
+                                </Button>
+                              </InlineRow>
                             </Field>
                           </div>
                         )}
@@ -1502,16 +1535,36 @@ export function SetupWizardModal({
                             htmlFor="sw-strm-output-root"
                             hint="需与 Docker 挂载目录一致，同时作为封面/NFO 本地落盘目录。"
                           >
-                            <TextInput
-                              id="sw-strm-output-root"
-                              type="text"
-                              mono
-                              value={strm.output_root}
-                              onChange={(e) =>
-                                updateStrm({ output_root: e.target.value })
-                              }
-                              placeholder="/strm"
-                            />
+                            <InlineRow gap="2" className="u-w-full">
+                              <TextInput
+                                id="sw-strm-output-root"
+                                type="text"
+                                mono
+                                className="u-flex-1"
+                                value={strm.output_root}
+                                onChange={(e) =>
+                                  updateStrm({ output_root: e.target.value })
+                                }
+                                placeholder="/strm"
+                              />
+                              <Button
+                                size="sm"
+                                data-testid="sw-pick-strm-output-root-btn"
+                                onClick={() =>
+                                  setLocalDirPicker({
+                                    title: '选择本地 STRM 输出目录',
+                                    initialPath:
+                                      strm.output_root ||
+                                      draft.cover?.local_strm_root ||
+                                      '',
+                                    onSelect: (p) => updateStrm({ output_root: p }),
+                                  })
+                                }
+                              >
+                                <FolderOpen size={14} aria-hidden="true" />
+                                选择目录
+                              </Button>
+                            </InlineRow>
                           </Field>
 
                           <Field
@@ -1843,6 +1896,17 @@ export function SetupWizardModal({
         onSelect={(ref) => {
           dirPicker?.onSelect(ref);
           setDirPicker(null);
+        }}
+      />
+
+      <LocalDirPickerDialog
+        open={Boolean(localDirPicker)}
+        title={localDirPicker?.title ?? '选择本地目录'}
+        initialPath={localDirPicker?.initialPath ?? ''}
+        onClose={() => setLocalDirPicker(null)}
+        onSelect={(p) => {
+          localDirPicker?.onSelect(p);
+          setLocalDirPicker(null);
         }}
       />
     </>

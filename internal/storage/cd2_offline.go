@@ -95,8 +95,22 @@ func (c *Cd2Client) ListOfflineTasksInPathsWithForce(ctx context.Context, candid
 	quotaByAccount := make(map[string]OfflineQuota)
 	var quotaOrder []string
 	var anyOK bool
+	var probedRoot bool
+	var underRoot string
+	allNotFound := true
 	var lastErr error
 	var failedDetails []string
+
+	recordTasks := func(files []cd2OfflineFile, target cd2CloudTarget) {
+		for _, t := range convertCD2OfflineFilesWithTarget(files, target) {
+			key := offlineTaskDedupKey(t)
+			if _, ok := seenIdx[key]; ok {
+				continue
+			}
+			seenIdx[key] = len(res.Tasks)
+			res.Tasks = append(res.Tasks, t)
+		}
+	}
 
 	for _, target := range targets {
 		if err := checkContextCanceled(ctx); err != nil {
@@ -116,12 +130,26 @@ func (c *Cd2Client) ListOfflineTasksInPathsWithForce(ctx context.Context, candid
 		}
 		queriedAccounts[acctKey] = struct{}{}
 
+		if target.Path == "/" || (strings.TrimSpace(target.Path) == "" && strings.TrimSpace(target.CandidatePath) == "") {
+			probedRoot = true
+		}
+
 		pathOK, files, st, pathErr := c.probeOfflineTarget(ctx, target, forceRefresh)
 		if pathErr != nil && isCD2GlobalFatalErr(pathErr) {
 			return OfflineListResult{}, wrapCD2OfflineErr("ListOfflineFiles", pathErr)
 		}
 		if !pathOK {
 			lastErr = pathErr
+			if pathErr != nil {
+				if underRoot == "" {
+					underRoot = extractCD2NotFoundUnderRoot(pathErr.Error())
+				}
+				if !isCloudNotFoundError(pathErr) {
+					allNotFound = false
+				}
+			} else {
+				allNotFound = false
+			}
 			label := target.Path
 			if label == "" {
 				label = firstNonEmptyCD2TargetLabel(target)
@@ -131,14 +159,7 @@ func (c *Cd2Client) ListOfflineTasksInPathsWithForce(ctx context.Context, candid
 		}
 
 		anyOK = true
-		for _, t := range convertCD2OfflineFilesWithTarget(files, target) {
-			key := offlineTaskDedupKey(t)
-			if _, ok := seenIdx[key]; ok {
-				continue
-			}
-			seenIdx[key] = len(res.Tasks)
-			res.Tasks = append(res.Tasks, t)
-		}
+		recordTasks(files, target)
 
 		// Record quota once per cloud account/mount without extra RPCs when status already carries quota.
 		if _, recorded := quotaByAccount[acctKey]; !recorded {
@@ -147,6 +168,57 @@ func (c *Cd2Client) ListOfflineTasksInPathsWithForce(ctx context.Context, candid
 			} else if ok {
 				quotaByAccount[acctKey] = q
 				quotaOrder = append(quotaOrder, acctKey)
+			}
+		}
+	}
+
+	if !anyOK && !probedRoot && (underRoot != "" || (len(failedDetails) > 0 && allNotFound)) {
+		fbTarget := matchCD2ScopedFallbackTarget(underRoot, targets)
+		fbOK, fbFiles, fbStatus, fbErr := c.probeOfflineTarget(ctx, fbTarget, forceRefresh)
+		if fbErr != nil && isCD2GlobalFatalErr(fbErr) {
+			return OfflineListResult{}, wrapCD2OfflineErr("ListOfflineFiles", fbErr)
+		}
+		if fbOK {
+			anyOK = true
+			recordTasks(fbFiles, fbTarget)
+			fbAcctKey := cd2QuotaAccountKey(fbTarget)
+			if _, recorded := quotaByAccount[fbAcctKey]; !recorded {
+				if q, ok, err := c.resolveTargetQuota(ctx, fbTarget, fbStatus, quotaQueried); err != nil {
+					return OfflineListResult{}, err
+				} else if ok {
+					quotaByAccount[fbAcctKey] = q
+					quotaOrder = append(quotaOrder, fbAcctKey)
+				}
+			}
+		} else if underRoot != "" {
+			for _, raw := range candidatePaths {
+				if strings.TrimSpace(raw) == "" {
+					continue
+				}
+				candPath := cleanCD2Path(raw)
+				if candPath == "/" {
+					continue
+				}
+				candResp, candErr := c.listOfflineByPath(ctx, candPath, forceRefresh)
+				if candErr != nil && isCD2GlobalFatalErr(candErr) {
+					return OfflineListResult{}, wrapCD2OfflineErr("ListOfflineFilesByPath", candErr)
+				}
+				if candErr == nil {
+					anyOK = true
+					candTarget := fbTarget
+					candTarget.CandidatePath = candPath
+					recordTasks(candResp.OfflineFiles, candTarget)
+					candAcctKey := cd2QuotaAccountKey(candTarget)
+					if _, recorded := quotaByAccount[candAcctKey]; !recorded {
+						if q, ok, err := c.resolveTargetQuota(ctx, candTarget, candResp.Status, quotaQueried); err != nil {
+							return OfflineListResult{}, err
+						} else if ok {
+							quotaByAccount[candAcctKey] = q
+							quotaOrder = append(quotaOrder, candAcctKey)
+						}
+					}
+				}
+				break
 			}
 		}
 	}
@@ -242,7 +314,7 @@ func (c *Cd2Client) GetOfflineQuotaInfo(ctx context.Context, cloudName, cloudAcc
 	}
 	cloudName = strings.TrimSpace(cloudName)
 	cloudAccountID = strings.TrimSpace(cloudAccountID)
-	if (cloudName == "" || cloudAccountID == "") && p != "" && p != "/" {
+	if (cloudName == "" || cloudAccountID == "") && p != "" {
 		cn, ca, err := c.resolveCloudAccountForPath(ctx, p)
 		if err != nil {
 			return nil, err
@@ -303,7 +375,7 @@ func (c *Cd2Client) RestartOfflineTask(ctx context.Context, params OfflineRetryP
 		if lookupPath == "" && strings.HasPrefix(parentID, "/") {
 			lookupPath = cleanCD2Path(parentID)
 		}
-		if lookupPath != "" && lookupPath != "/" {
+		if lookupPath != "" {
 			cn, ca, err := c.resolveCloudAccountForPath(ctx, lookupPath)
 			if err != nil {
 				return err
@@ -376,11 +448,16 @@ func (c *Cd2Client) DeleteOfflineTasks(ctx context.Context, hashes []string, del
 	var anyOK bool
 	var explicitErr error
 	var unimplementedErr error
+	var underRoot string
+	var probedRoot bool
 	explicitAllNotFound := true
 
 	for _, target := range targets {
 		if err := checkContextCanceled(ctx); err != nil {
 			return err
+		}
+		if cleanCD2Path(target.Path) == "/" {
+			probedRoot = true
 		}
 		callCtx, cancel := c.callContext(ctx)
 		req := cd2RemoveOfflineFilesRequest{
@@ -397,6 +474,9 @@ func (c *Cd2Client) DeleteOfflineTasks(ctx context.Context, hashes []string, del
 			if isCD2GlobalFatalErr(err) {
 				return wrapCD2OfflineErr("RemoveOfflineFiles", err)
 			}
+			if underRoot == "" {
+				underRoot = extractCD2NotFoundUnderRoot(err.Error())
+			}
 			if isGRPCUnimplemented(err) {
 				unimplementedErr = err
 				continue
@@ -408,6 +488,9 @@ func (c *Cd2Client) DeleteOfflineTasks(ctx context.Context, hashes []string, del
 			continue
 		}
 		if !resp.Success {
+			if underRoot == "" {
+				underRoot = extractCD2NotFoundUnderRoot(resp.ErrorMessage)
+			}
 			explicitErr = &StopRunError{Message: fmt.Sprintf("CD2 删除离线任务失败: %s", resp.ErrorMessage)}
 			if cloudRiskMessage(resp.ErrorMessage) {
 				return explicitErr
@@ -418,6 +501,32 @@ func (c *Cd2Client) DeleteOfflineTasks(ctx context.Context, hashes []string, del
 			continue
 		}
 		anyOK = true
+	}
+
+	if !anyOK && !probedRoot && underRoot != "" {
+		fbTarget := matchCD2ScopedFallbackTarget(underRoot, targets)
+		callCtx, cancel := c.callContext(ctx)
+		req := cd2RemoveOfflineFilesRequest{
+			CloudName:      fbTarget.CloudName,
+			CloudAccountID: fbTarget.CloudAccountID,
+			DeleteFiles:    deleteFiles,
+			InfoHashes:     cleaned,
+			Path:           fbTarget.Path,
+		}
+		var resp fileOperationResult
+		err := c.conn.Invoke(callCtx, cd2MethodRemoveOfflineFiles, &req, &resp)
+		cancel()
+		if err == nil && resp.Success {
+			return nil
+		}
+		if err != nil {
+			if isCD2GlobalFatalErr(err) {
+				return wrapCD2OfflineErr("RemoveOfflineFiles", err)
+			}
+			explicitErr = err
+		} else {
+			explicitErr = &StopRunError{Message: fmt.Sprintf("CD2 删除离线任务失败: %s", resp.ErrorMessage)}
+		}
 	}
 
 	if !anyOK {
@@ -496,12 +605,17 @@ func (c *Cd2Client) ClearOfflineTasks(ctx context.Context, scope string) error {
 	var anyOK bool
 	var needFallback bool
 	var lastErr error
+	var underRoot string
+	var probedRoot bool
 	clearedAccounts := make(map[string]struct{})
 	clearedPaths := make(map[string]struct{})
 
 	for _, target := range targets {
 		if err := checkContextCanceled(ctx); err != nil {
 			return err
+		}
+		if cleanCD2Path(target.Path) == "/" {
+			probedRoot = true
 		}
 		callCtx, cancel := c.callContext(ctx)
 		req := cd2ClearOfflineFileRequest{
@@ -522,12 +636,41 @@ func (c *Cd2Client) ClearOfflineTasks(ctx context.Context, scope string) error {
 			if isCD2GlobalFatalErr(err) {
 				return wrapCD2OfflineErr("ClearOfflineFiles", err)
 			}
+			if underRoot == "" {
+				underRoot = extractCD2NotFoundUnderRoot(err.Error())
+			}
 			lastErr = err
 			continue
 		}
 		anyOK = true
 		clearedAccounts[cd2QuotaAccountKey(target)] = struct{}{}
 		clearedPaths[cleanCD2Path(target.Path)] = struct{}{}
+	}
+
+	if !anyOK && !probedRoot && underRoot != "" {
+		fbTarget := matchCD2ScopedFallbackTarget(underRoot, targets)
+		callCtx, cancel := c.callContext(ctx)
+		req := cd2ClearOfflineFileRequest{
+			CloudName:      fbTarget.CloudName,
+			CloudAccountID: fbTarget.CloudAccountID,
+			Filter:         filter,
+			DeleteFiles:    false,
+			Path:           fbTarget.Path,
+		}
+		var resp cd2Empty
+		err := c.conn.Invoke(callCtx, cd2MethodClearOfflineFiles, &req, &resp)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if isGRPCUnimplemented(err) {
+			needFallback = true
+			lastErr = nil
+		} else if isCD2GlobalFatalErr(err) {
+			return wrapCD2OfflineErr("ClearOfflineFiles", err)
+		} else {
+			lastErr = err
+		}
 	}
 
 	if !needFallback {
@@ -600,6 +743,130 @@ type cd2CloudTarget struct {
 	CloudAccountID string
 	Path           string
 	CandidatePath  string
+	ScopedRoot     string
+}
+
+func (c *Cd2Client) detectScopedRootTarget(ctx context.Context) (cd2CloudTarget, bool, error) {
+	findCtx, cancel := withTimeoutCap(ctx, cd2OfflineRPCTimeout)
+	info, err := c.FindFileInfo(findCtx, "/")
+	cancel()
+	if err != nil {
+		if isCD2GlobalFatalErr(err) {
+			return cd2CloudTarget{}, false, wrapCD2OfflineErr("FindFileByPath", err)
+		}
+		return cd2CloudTarget{}, false, nil
+	}
+	if info == nil || !(info.IsCloudRoot || info.IsCloudDirectory || info.CloudName != "" || info.CanOfflineDownload || info.SupportOfflineDownloadManagement) {
+		return cd2CloudTarget{}, false, nil
+	}
+
+	target := cd2CloudTarget{
+		CloudName:      strings.TrimSpace(info.CloudName),
+		CloudAccountID: strings.TrimSpace(info.CloudAccountID),
+		Path:           "/",
+	}
+	if strings.TrimSpace(info.CloudPath) != "" {
+		if cp := cleanCD2Path(info.CloudPath); cp != "/" {
+			target.ScopedRoot = cp
+		}
+	}
+	if target.ScopedRoot == "" && strings.TrimSpace(info.FullPath) != "" {
+		if fp := cleanCD2Path(info.FullPath); fp != "/" {
+			target.ScopedRoot = fp
+		}
+	}
+
+	if target.CloudName == "" {
+		apis, apiErr := c.listCloudAPIs(ctx)
+		if apiErr != nil && isCD2GlobalFatalErr(apiErr) {
+			return cd2CloudTarget{}, false, wrapCD2OfflineErr("GetAllCloudApis", apiErr)
+		}
+		if apiErr == nil && len(apis) > 0 {
+			if target.ScopedRoot != "" {
+				bestLen := -1
+				for _, a := range apis {
+					ap := cleanCD2Path(a.Path)
+					if ap == "/" {
+						continue
+					}
+					if target.ScopedRoot == ap || strings.HasPrefix(target.ScopedRoot, ap+"/") {
+						if len(ap) > bestLen {
+							bestLen = len(ap)
+							target.CloudName = strings.TrimSpace(a.Name)
+							target.CloudAccountID = strings.TrimSpace(a.UserName)
+						}
+					}
+				}
+			}
+			if target.CloudName == "" && len(apis) == 1 {
+				target.CloudName = strings.TrimSpace(apis[0].Name)
+				target.CloudAccountID = strings.TrimSpace(apis[0].UserName)
+				if target.ScopedRoot == "" && strings.TrimSpace(apis[0].Path) != "" {
+					if ap := cleanCD2Path(apis[0].Path); ap != "/" {
+						target.ScopedRoot = ap
+					}
+				}
+			}
+		}
+	}
+	target.Path = "/"
+	return target, true, nil
+}
+
+func extractCD2NotFoundUnderRoot(errText string) string {
+	const marker = `not found under "`
+	idx := -1
+	for i := 0; i+len(marker) <= len(errText); i++ {
+		if strings.EqualFold(errText[i:i+len(marker)], marker) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return ""
+	}
+	rest := errText[idx+len(marker):]
+	end := strings.IndexByte(rest, '"')
+	if end <= 0 {
+		return ""
+	}
+	raw := strings.TrimSpace(rest[:end])
+	if raw == "" {
+		return ""
+	}
+	p := cleanCD2Path(raw)
+	if p == "/" {
+		return ""
+	}
+	return p
+}
+
+func matchCD2ScopedFallbackTarget(underRoot string, targets []cd2CloudTarget) cd2CloudTarget {
+	fb := cd2CloudTarget{
+		Path:       "/",
+		ScopedRoot: underRoot,
+	}
+	if underRoot == "" {
+		return fb
+	}
+	bestLen := -1
+	for _, t := range targets {
+		if strings.TrimSpace(t.Path) == "" {
+			continue
+		}
+		tp := cleanCD2Path(t.Path)
+		if tp == "/" {
+			continue
+		}
+		if underRoot == tp || strings.HasPrefix(underRoot, tp+"/") {
+			if len(tp) > bestLen {
+				bestLen = len(tp)
+				fb.CloudName = strings.TrimSpace(t.CloudName)
+				fb.CloudAccountID = strings.TrimSpace(t.CloudAccountID)
+			}
+		}
+	}
+	return fb
 }
 
 func firstNonEmptyCD2TargetLabel(t cd2CloudTarget) string {
@@ -612,6 +879,12 @@ func firstNonEmptyCD2TargetLabel(t cd2CloudTarget) string {
 }
 
 func (c *Cd2Client) collectOfflineTargets(ctx context.Context, candidatePaths []string) ([]cd2CloudTarget, error) {
+	if scopedTarget, scoped, err := c.detectScopedRootTarget(ctx); err != nil {
+		return nil, err
+	} else if scoped {
+		return []cd2CloudTarget{scopedTarget}, nil
+	}
+
 	cleanCandidates := make([]string, 0, len(candidatePaths))
 	for _, raw := range candidatePaths {
 		if strings.TrimSpace(raw) == "" {
@@ -802,33 +1075,65 @@ func (c *Cd2Client) ListOfflineSnapshot(ctx context.Context, requiredPath string
 	if c == nil || c.conn == nil || cleanCD2Path(requiredPath) == "/" {
 		return OfflineListResult{}, &StopRunError{Message: "CloudDrive2 离线任务查询需要有效的 Article 目录"}
 	}
+	readTarget := func(target cd2CloudTarget) (OfflineListResult, error) {
+		return readOfflineSnapshot(ctx, c.BackendName(), func(page int) (offlinePage, error) {
+			if target.CloudName != "" {
+				resp, err := c.offlinePage(ctx, cd2OfflineFileListAllRequest{
+					CloudName: target.CloudName, CloudAccountID: target.CloudAccountID, Path: target.Path, Page: uint32(page),
+				})
+				if err == nil {
+					return offlinePage{index: int(resp.PageNo), pages: int(resp.PageCount), total: int(resp.TotalCount),
+						tasks: convertCD2OfflineFilesWithTarget(resp.OfflineFiles, target)}, nil
+				}
+				// Legacy servers only have an unpaged per-path RPC. Never use it
+				// to mask a failed second page or a failed account query.
+				if page != 1 || !isGRPCUnimplemented(err) {
+					return offlinePage{}, wrapCD2OfflineErr("ListAllOfflineFiles", err)
+				}
+			}
+			resp, err := c.listOfflineByPath(ctx, target.Path, true)
+			if err != nil {
+				return offlinePage{}, wrapCD2OfflineErr("ListOfflineFilesByPath", err)
+			}
+			return offlinePage{tasks: convertCD2OfflineFilesWithTarget(resp.OfflineFiles, target)}, nil
+		})
+	}
+
+	if scopedTarget, scoped, err := c.detectScopedRootTarget(ctx); err != nil {
+		return OfflineListResult{}, err
+	} else if scoped {
+		res, err := readTarget(scopedTarget)
+		if err != nil {
+			return OfflineListResult{}, fmt.Errorf("%s: %w", scopedTarget.Path, err)
+		}
+		return res, nil
+	}
+
 	apis, err := c.listCloudAPIs(ctx)
 	if err != nil && !isGRPCUnimplemented(err) {
 		return OfflineListResult{}, wrapCD2OfflineErr("GetAllCloudApis", err)
 	}
 	required := cd2SnapshotTarget(apis, requiredPath)
-	res, err := readOfflineSnapshot(ctx, c.BackendName(), func(page int) (offlinePage, error) {
-		if required.CloudName != "" {
-			resp, err := c.offlinePage(ctx, cd2OfflineFileListAllRequest{
-				CloudName: required.CloudName, CloudAccountID: required.CloudAccountID, Path: required.Path, Page: uint32(page),
-			})
-			if err == nil {
-				return offlinePage{index: int(resp.PageNo), pages: int(resp.PageCount), total: int(resp.TotalCount),
-					tasks: convertCD2OfflineFilesWithTarget(resp.OfflineFiles, required)}, nil
-			}
-			// Legacy servers only have an unpaged per-path RPC. Never use it
-			// to mask a failed second page or a failed account query.
-			if page != 1 || !isGRPCUnimplemented(err) {
-				return offlinePage{}, wrapCD2OfflineErr("ListAllOfflineFiles", err)
-			}
-		}
-		resp, err := c.listOfflineByPath(ctx, required.Path, true)
-		if err != nil {
-			return offlinePage{}, wrapCD2OfflineErr("ListOfflineFilesByPath", err)
-		}
-		return offlinePage{tasks: convertCD2OfflineFilesWithTarget(resp.OfflineFiles, required)}, nil
-	})
+	res, err := readTarget(required)
 	if err != nil {
+		if underRoot := extractCD2NotFoundUnderRoot(err.Error()); underRoot != "" && required.Path != "/" {
+			apiTargets := make([]cd2CloudTarget, 0, len(apis))
+			for _, a := range apis {
+				apiTargets = append(apiTargets, cd2CloudTarget{
+					CloudName:      strings.TrimSpace(a.Name),
+					CloudAccountID: strings.TrimSpace(a.UserName),
+					Path:           cleanCD2Path(a.Path),
+				})
+			}
+			fbTarget := matchCD2ScopedFallbackTarget(underRoot, apiTargets)
+			fbRes, fbErr := readTarget(fbTarget)
+			if fbErr == nil {
+				return fbRes, nil
+			}
+			if isCD2GlobalFatalErr(fbErr) {
+				return OfflineListResult{}, fbErr
+			}
+		}
 		return OfflineListResult{}, fmt.Errorf("%s: %w", required.Path, err)
 	}
 	// Other inboxes can be in this same batch. Keep their usual first page.
@@ -853,7 +1158,7 @@ func (c *Cd2Client) ListOfflineSnapshot(ctx context.Context, requiredPath string
 
 func (c *Cd2Client) resolveCloudAccountForPath(ctx context.Context, targetPath string) (string, string, error) {
 	p := cleanCD2Path(targetPath)
-	if p != "/" {
+	if p != "" {
 		findCtx, cancel := withTimeoutCap(ctx, cd2OfflineRPCTimeout)
 		info, err := c.FindFileInfo(findCtx, p)
 		cancel()
@@ -882,7 +1187,16 @@ func (c *Cd2Client) resolveCloudAccountForPath(ctx context.Context, targetPath s
 				}
 			}
 		}
-		return name, accountID, nil
+		if name != "" {
+			return name, accountID, nil
+		}
+	}
+	if p != "/" {
+		if scopedTarget, scoped, err := c.detectScopedRootTarget(ctx); err != nil {
+			return "", "", err
+		} else if scoped && scopedTarget.CloudName != "" {
+			return scopedTarget.CloudName, scopedTarget.CloudAccountID, nil
+		}
 	}
 	return "", "", nil
 }
@@ -992,6 +1306,11 @@ func (c *Cd2Client) discoverCloudPaths(ctx context.Context) ([]string, error) {
 }
 
 func (c *Cd2Client) resolveCloudTargets(ctx context.Context) ([]cd2CloudTarget, error) {
+	if scopedTarget, scoped, err := c.detectScopedRootTarget(ctx); err != nil {
+		return nil, err
+	} else if scoped {
+		return []cd2CloudTarget{scopedTarget}, nil
+	}
 	if apis, err := c.listCloudAPIs(ctx); isCD2GlobalFatalErr(err) {
 		return nil, wrapCD2OfflineErr("GetAllCloudApis", err)
 	} else if err == nil && len(apis) > 0 {
@@ -1017,9 +1336,23 @@ func convertCD2OfflineFilesWithTarget(files []cd2OfflineFile, target cd2CloudTar
 	for _, f := range files {
 		savePath := ""
 		if strings.HasPrefix(strings.TrimSpace(f.ParentID), "/") {
-			savePath = cleanCD2Path(f.ParentID)
+			sp := cleanCD2Path(f.ParentID)
+			if target.ScopedRoot != "" && target.ScopedRoot != "/" {
+				if strings.EqualFold(sp, target.ScopedRoot) {
+					sp = "/"
+				} else if strings.HasPrefix(strings.ToLower(sp), strings.ToLower(target.ScopedRoot)+"/") {
+					if len(sp) > len(target.ScopedRoot) && sp[len(target.ScopedRoot)] == '/' {
+						sp = cleanCD2Path(sp[len(target.ScopedRoot):])
+					} else {
+						sp = cleanCD2Path(strings.ToLower(sp)[len(strings.ToLower(target.ScopedRoot)):])
+					}
+				}
+			}
+			savePath = sp
 		} else if target.Path != "" && target.Path != "/" {
 			savePath = cleanCD2Path(target.Path)
+		} else if target.Path == "/" && (target.ScopedRoot != "" || target.CloudName != "") {
+			savePath = "/"
 		} else if target.CandidatePath != "" && target.CandidatePath != "/" {
 			savePath = cleanCD2Path(target.CandidatePath)
 		}

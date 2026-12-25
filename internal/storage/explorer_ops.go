@@ -59,6 +59,7 @@ type CloudFileInfo struct {
 	IsDir                            bool
 	IsRoot                           bool
 	IsCloudRoot                      bool
+	IsCloudDirectory                 bool
 	CreateTime                       int64
 	ModTime                          int64
 	AccessTime                       int64
@@ -663,6 +664,7 @@ func cd2FileToCloudFileInfo(f cd2File, fallbackDir string) CloudFileInfo {
 		IsDir:                            f.IsDirectory,
 		IsRoot:                           f.IsRoot,
 		IsCloudRoot:                      f.IsCloudRoot,
+		IsCloudDirectory:                 f.IsCloudDirectory,
 		CreateTime:                       cd2TimestampSeconds(f.CreateTime),
 		ModTime:                          cd2TimestampSeconds(f.WriteTime),
 		AccessTime:                       cd2TimestampSeconds(f.AccessTime),

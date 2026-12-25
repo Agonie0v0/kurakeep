@@ -66,6 +66,8 @@ import type {
   InboxTargetItem,
   LearnCandidate,
   LibrarySummary,
+  LocalDirCreateResponse,
+  LocalDirListResponse,
   LogEntry,
   MediaArtworkCropPayload,
   MediaBatchPurgeRequest,
@@ -1525,6 +1527,20 @@ export const api = {
           body: JSON.stringify({ ref, backend: override.backend }),
         })
       : request<DirListResponse>(`/api/dirs?ref=${encodeURIComponent(ref)}`),
+  listLocalDirs: (dirPath = '', opts?: { fallback?: boolean }) => {
+    const sp = new URLSearchParams();
+    if (dirPath) sp.set('path', dirPath);
+    if (opts?.fallback) sp.set('fallback', '1');
+    const qs = sp.toString();
+    return request<LocalDirListResponse>(
+      qs ? `/api/local/dirs?${qs}` : '/api/local/dirs',
+    );
+  },
+  createLocalDir: (parent: string, name: string) =>
+    request<LocalDirCreateResponse>('/api/local/dirs', {
+      method: 'POST',
+      body: JSON.stringify({ parent, name }),
+    }),
 
   // System Version & Self-Update
   getVersion: () => request<SystemVersionInfo>('/api/system/version'),

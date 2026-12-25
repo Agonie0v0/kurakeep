@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, FolderOpen, FolderTree, QrCode, TestTube2, Workflow } from 'lucide-react';
+import { LocalDirPickerDialog } from '../../components/LocalDirPickerDialog';
 import { useToast } from '../../components/Toast';
 import { Button, InlineRow, Segmented } from '../../components/ui';
 import { api } from '../../lib/api';
@@ -133,6 +134,7 @@ export function StorageSection({
   const [storageResult, setStorageResult] =
     useState<StorageTestResponse | null>(null);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [localPickerOpen, setLocalPickerOpen] = useState(false);
   const testSequence = useRef(0);
   useEffect(() => {
     testSequence.current += 1;
@@ -249,16 +251,27 @@ export function StorageSection({
                 htmlFor="cfg-local-root"
                 hint="直接读写本机挂载目录，支持硬链接与软链接整理模式。"
               >
-                <TextInput
-                  id="cfg-local-root"
-                  type="text"
-                  mono
-                  value={config.local_root ?? ''}
-                  onChange={(e) =>
-                    onChange({ ...config, local_root: e.target.value })
-                  }
-                  placeholder="/media 或 D:\Media"
-                />
+                <InlineRow gap="2" className="u-w-full">
+                  <TextInput
+                    id="cfg-local-root"
+                    type="text"
+                    mono
+                    className="u-flex-1"
+                    value={config.local_root ?? ''}
+                    onChange={(e) =>
+                      onChange({ ...config, local_root: e.target.value })
+                    }
+                    placeholder="/media 或 D:\Media"
+                  />
+                  <Button
+                    size="sm"
+                    data-testid="pick-local-root-btn"
+                    onClick={() => setLocalPickerOpen(true)}
+                  >
+                    <FolderOpen size={14} aria-hidden="true" />
+                    选择目录
+                  </Button>
+                </InlineRow>
               </Field>
             </div>
           ) : (
@@ -335,6 +348,14 @@ export function StorageSection({
           await onP115QRSuccess?.(switchedBackend);
           setQrModalOpen(false);
         }}
+      />
+
+      <LocalDirPickerDialog
+        open={localPickerOpen}
+        title="选择本地存储根目录"
+        initialPath={config.local_root ?? ''}
+        onClose={() => setLocalPickerOpen(false)}
+        onSelect={(p) => onChange({ ...config, local_root: p })}
       />
     </>
   );

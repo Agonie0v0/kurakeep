@@ -472,8 +472,11 @@ func offlineTaskMatchesWorkItem(backend string, task storage.OfflineTask, item i
 			if strings.EqualFold(savePath, normInboxRef) || strings.EqualFold(savePath, normInboxID) {
 				return true
 			}
-			if isCD2 && normEntryPath != "" && strings.HasPrefix(strings.ToLower(normEntryPath), strings.ToLower(savePath)+"/") {
-				return true
+			if isCD2 && normEntryPath != "" {
+				prefix := strings.TrimRight(strings.ToLower(savePath), "/") + "/"
+				if strings.HasPrefix(strings.ToLower(normEntryPath), prefix) {
+					return true
+				}
 			}
 		}
 		// SavePath explicitly targets another folder that does not match this inbox item.

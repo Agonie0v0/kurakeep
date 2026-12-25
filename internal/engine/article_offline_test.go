@@ -54,3 +54,33 @@ func TestArticleSnapshotOnlyForArticleBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestOfflineTaskMatchesScopedCD2RootSavePath(t *testing.T) {
+	task := storage.OfflineTask{
+		Name:     "SSIS-001.mp4",
+		SavePath: "/",
+	}
+	item := inboxWorkItem{
+		inboxRef: "/下载",
+		inboxID:  "/下载",
+		entry: storage.Entry{
+			ID:   "/下载/SSIS-001.mp4",
+			Name: "SSIS-001.mp4",
+		},
+	}
+	if !offlineTaskMatchesWorkItem(config.BackendCD2, task, item) {
+		t.Fatal("expected scoped CD2 root SavePath='/' to match /下载/SSIS-001.mp4")
+	}
+
+	other := inboxWorkItem{
+		inboxRef: "/下载",
+		inboxID:  "/下载",
+		entry: storage.Entry{
+			ID:   "/下载/OTHER.mp4",
+			Name: "OTHER.mp4",
+		},
+	}
+	if offlineTaskMatchesWorkItem(config.BackendCD2, task, other) {
+		t.Fatal("expected different entry name not to match scoped CD2 root SavePath='/'")
+	}
+}

@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { DirPickerDialog } from '../../components/DirPickerDialog';
+import { LocalDirPickerDialog } from '../../components/LocalDirPickerDialog';
 import { TagListInput } from '../../components/TagListInput';
 import { useToast } from '../../components/Toast';
 import {
@@ -182,6 +183,7 @@ export function StrmSection({
   const [confirmRotateOpen, setConfirmRotateOpen] = useState(false);
   const [rotatingSecret, setRotatingSecret] = useState(false);
   const [scheduleDirPickerOpen, setScheduleDirPickerOpen] = useState(false);
+  const [strmOutputPickerOpen, setStrmOutputPickerOpen] = useState(false);
 
   const quickScheduleDirs = useMemo(() => {
     const seen = new Set<string>();
@@ -405,14 +407,25 @@ export function StrmSection({
                   : '留空则沿用「本地 STRM 目录（cover.local_strm_root）」；请填写容器或本机可写目录。'
               }
             >
-              <TextInput
-                id="cfg-strm-output-root"
-                type="text"
-                mono
-                value={strm.output_root}
-                onChange={(e) => updateStrm({ output_root: e.target.value })}
-                placeholder={config.cover?.local_strm_root || '/strm'}
-              />
+              <InlineRow gap="2" className="u-w-full">
+                <TextInput
+                  id="cfg-strm-output-root"
+                  type="text"
+                  mono
+                  className="u-flex-1"
+                  value={strm.output_root}
+                  onChange={(e) => updateStrm({ output_root: e.target.value })}
+                  placeholder={config.cover?.local_strm_root || '/strm'}
+                />
+                <Button
+                  size="sm"
+                  data-testid="pick-strm-output-root-btn"
+                  onClick={() => setStrmOutputPickerOpen(true)}
+                >
+                  <FolderOpen size={14} aria-hidden="true" />
+                  选择目录
+                </Button>
+              </InlineRow>
             </Field>
           </div>
 
@@ -1177,6 +1190,14 @@ export function StrmSection({
           updateStrm({ schedule_target_dir: picked.trim() });
           setScheduleDirPickerOpen(false);
         }}
+      />
+
+      <LocalDirPickerDialog
+        open={strmOutputPickerOpen}
+        title="选择本地 STRM 输出目录"
+        initialPath={strm.output_root || config.cover?.local_strm_root || ''}
+        onClose={() => setStrmOutputPickerOpen(false)}
+        onSelect={(p) => updateStrm({ output_root: p })}
       />
     </Stack>
   );

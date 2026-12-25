@@ -246,7 +246,7 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
         />
       ) : (
         <div className="kk-bar">
-          <span className="t-meta mono">
+          <span className="t-meta mono u-break-all">
             {data?.backup_dir ? `备份目录：${data.backup_dir}` : ''}
           </span>
           <Button variant="primary" loading={creating} onClick={() => void handleCreateBackup()}>
@@ -337,12 +337,12 @@ export function BackupPanel({ embedded = false, onRefreshAll, registerDirtyGuard
               <div className="row" key={item.name}>
                 <div className="row-main">
                   <div className="row-title u-wrap">
-                    <span className="mono t-item">{item.name}</span>
+                    <span className="mono t-item u-break-all">{item.name}</span>
                     <span className="badge mono tnum">{formatBytes(item.size)}</span>
                   </div>
                   <div className="t-meta mono tnum">创建时间：{formatTimestamp(item.created_at)}</div>
                 </div>
-                <div className="row-act">
+                <div className="row-act u-wrap">
                   <a
                     className="btn btn-sm"
                     href={api.backupDownloadUrl(item.name)}

@@ -775,6 +775,8 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/test/tpdb", s.handleTestTPDB)
 			priv.Get("/dirs", s.handleListDirs)
 			priv.Post("/dirs", s.handleListDirs)
+			priv.Get("/local/dirs", s.handleListLocalDirs)
+			priv.Post("/local/dirs", s.handleCreateLocalDir)
 			priv.Get("/tpdb/image", s.handleTPDBImage)
 			priv.Get("/categories/presets", s.handleCategoryPresets)
 

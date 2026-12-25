@@ -116,3 +116,88 @@ func TestCD2ArticleSnapshotChecksRequiredMount(t *testing.T) {
 		t.Fatalf("unexpected fallback calls: %+v", srv.listByPathReqs)
 	}
 }
+
+func TestCD2ArticleSnapshotScopedToken(t *testing.T) {
+	const scopedRoot = "/115open(19961199)"
+	globalMounts := []cd2CloudAPI{
+		{Name: "xunlei", UserName: "xl1", Path: "/迅雷下载"},
+		{Name: "115open", UserName: "19961199", Path: scopedRoot},
+		{Name: "aliyun", UserName: "ali1", Path: "/阿里云盘"},
+	}
+	notFoundErrs := map[string]error{
+		"/98堂":     status.Errorf(codes.NotFound, `find by path: "%s/98堂" not found under "%s"`, scopedRoot, scopedRoot),
+		"/迅雷下载":    status.Errorf(codes.NotFound, `find by path: "%s/迅雷下载" not found under "%s"`, scopedRoot, scopedRoot),
+		scopedRoot: status.Errorf(codes.NotFound, `find by path: "%s%s" not found under "%s"`, scopedRoot, scopedRoot, scopedRoot),
+		"/阿里云盘":    status.Errorf(codes.NotFound, `find by path: "%s/阿里云盘" not found under "%s"`, scopedRoot, scopedRoot),
+	}
+
+	t.Run("DetectedViaFindRoot", func(t *testing.T) {
+		srv := &mockCD2FullServer{
+			cloudAPIs:        globalMounts,
+			listAllErrByPath: notFoundErrs,
+			listErrors:       notFoundErrs,
+			findFiles: map[string]cd2File{
+				"/": {
+					FullPathName: "/",
+					IsDirectory:  true,
+					IsRoot:       true,
+					IsCloudRoot:  true,
+					CloudAPI:     &cd2CloudAPI{Name: "115open", UserName: "19961199", Path: scopedRoot},
+				},
+			},
+			listAllPages: map[string][]cd2OfflineFileListAllResult{
+				"115open|19961199": {
+					{PageNo: 1, PageCount: 2, OfflineFiles: []cd2OfflineFile{{Name: "Done.mp4", Status: 2, ParentID: scopedRoot + "/98堂"}}},
+					{PageNo: 2, PageCount: 2, OfflineFiles: []cd2OfflineFile{{Name: "Busy.mp4", Status: 1, ParentID: "opaque-id"}}},
+				},
+			},
+		}
+		c, err := NewCd2Client(startMockCD2FullServer(t, srv), "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+
+		res, err := c.ListOfflineSnapshot(t.Context(), "/98堂", []string{"/下载", "/kurakeep"})
+		if err != nil || res.SnapshotPartial || len(res.Tasks) != 2 {
+			t.Fatalf("snapshot=%+v err=%v", res, err)
+		}
+		if res.Tasks[0].SavePath != "/98堂" || res.Tasks[1].SavePath != "/" || res.Tasks[1].StatusText != OfflineStatusRunning {
+			t.Fatalf("unexpected tasks: %+v", res.Tasks)
+		}
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		if len(srv.listAllReqs) != 2 || srv.listAllReqs[0].Path != "/" || srv.listAllReqs[1].Path != "/" {
+			t.Fatalf("expected 2 scoped pages at Path=/, got %+v", srv.listAllReqs)
+		}
+	})
+
+	t.Run("FallbackFromNotFoundUnderRoot", func(t *testing.T) {
+		srv := &mockCD2FullServer{
+			cloudAPIs:        globalMounts,
+			findErr:          status.Error(codes.Unimplemented, "FindFileByPath not implemented"),
+			listAllErrByPath: notFoundErrs,
+			listErrors:       notFoundErrs,
+			listAllPages: map[string][]cd2OfflineFileListAllResult{
+				"115open|19961199": {
+					{PageNo: 1, PageCount: 1, OfflineFiles: []cd2OfflineFile{{Name: "Article.mp4", Status: 1, ParentID: scopedRoot + "/98堂"}}},
+				},
+			},
+		}
+		c, err := NewCd2Client(startMockCD2FullServer(t, srv), "tok")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+
+		res, err := c.ListOfflineSnapshot(t.Context(), "/98堂", []string{"/下载"})
+		if err != nil || len(res.Tasks) != 1 || res.Tasks[0].SavePath != "/98堂" || res.Tasks[0].CloudName != "115open" {
+			t.Fatalf("fallback snapshot=%+v err=%v", res, err)
+		}
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		if len(srv.listAllReqs) != 1 || srv.listAllReqs[0].Path != "/" || srv.listAllReqs[0].CloudName != "115open" {
+			t.Fatalf("expected fallback ListAllOfflineFiles(Path=/, 115open), got %+v", srv.listAllReqs)
+		}
+	})
+}

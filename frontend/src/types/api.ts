@@ -1580,6 +1580,29 @@ export interface DirListResponse {
   items: DirEntryItem[];
 }
 
+export interface LocalDirEntry {
+  name: string;
+  path: string;
+  selectable: boolean;
+}
+
+export interface LocalDirListResponse {
+  current: string;
+  parent: string;
+  is_root: boolean;
+  can_select: boolean;
+  select_disabled_reason?: string;
+  can_mkdir: boolean;
+  fallback_from?: string;
+  items: LocalDirEntry[];
+}
+
+export interface LocalDirCreateResponse {
+  path: string;
+  name: string;
+  selectable: boolean;
+}
+
 export interface StorageTestResponse {
   ok: boolean;
   backend: string;

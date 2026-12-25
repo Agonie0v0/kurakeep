@@ -269,7 +269,7 @@ export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
         <span className="t-meta">
           {diagnostics ? `上次检查 ${formatShortTime(diagnostics.checked_at)}` : '暂无检查记录'}
         </span>
-        <InlineRow gap="2">
+        <div className="kk-bar-group">
           <a
             href={api.exportDiagnosticsUrl()}
             download="kurakeep-diagnostics.json"
@@ -299,7 +299,7 @@ export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
             {loading ? <RefreshCw size={14} className="kk-spin" /> : <Stethoscope size={14} />}
             {loading ? '检查中…' : '检查连接'}
           </button>
-        </InlineRow>
+        </div>
       </div>
       {error && <Callout role="alert" tone="danger">{error}</Callout>}
       {diagnostics && (
