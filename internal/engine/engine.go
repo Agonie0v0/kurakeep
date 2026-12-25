@@ -932,6 +932,15 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 	reviewInput := planSnapshotInput{Client: client}
 	reviewInput.applyScope(scope)
 
+	cleanMatcher := newCleanTargetMatcher(client, cfg, aliases)
+	looseNames := make([]string, 0, len(workItems))
+	for _, wi := range workItems {
+		if !wi.entry.IsDir && len(wi.groupedFiles) == 0 && cleaner.IsVideo(wi.entry.Name) {
+			looseNames = append(looseNames, wi.entry.Name)
+		}
+	}
+	cleanMatcher.Precluster(looseNames)
+
 	rec.EntriesTotal = len(workItems)
 	e.updateRunProgress("scanning", 0, len(workItems))
 	e.logf("INFO", "engine", rec.ID, "扫描完成，共发现 %d 个待处理条目", len(workItems))
@@ -1109,6 +1118,7 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 				SourceDirPath:    resolveSourceOSDir(client, unitEntry, unitItem.inboxID),
 				FileRelDirs:      unitRelDirs,
 				GroupFolderTitle: item.groupTitle,
+				CleanMatcher:     cleanMatcher,
 			})
 			if err != nil {
 				return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
@@ -3181,6 +3191,14 @@ func (e *Engine) ScanToWorkbenchDetailed(ctx context.Context) (int, int, []db.Re
 		if _, dedupErr := e.db.DeduplicatePendingReviewItems(ctx); dedupErr != nil {
 			return dedupErr
 		}
+		cleanMatcher := newCleanTargetMatcher(client, cfg, aliases)
+		looseNames := make([]string, 0, len(workItems))
+		for _, wi := range workItems {
+			if !wi.entry.IsDir && len(wi.groupedFiles) == 0 && cleaner.IsVideo(wi.entry.Name) {
+				looseNames = append(looseNames, wi.entry.Name)
+			}
+		}
+		cleanMatcher.Precluster(looseNames)
 		tgPromptsSent := 0
 
 		for _, item := range workItems {
@@ -3257,6 +3275,7 @@ func (e *Engine) ScanToWorkbenchDetailed(ctx context.Context) (int, int, []db.Re
 					SourceDirPath:    resolveSourceOSDir(client, unit.entry, parentID),
 					FileRelDirs:      unitRelDirs,
 					GroupFolderTitle: item.groupTitle,
+					CleanMatcher:     cleanMatcher,
 				}
 				var manualConflictReason string
 				var preservedManualNum, preservedManualTitle, preservedManualType string
@@ -3567,6 +3586,15 @@ func (e *Engine) RescrapeReviewItemDetailed(
 	id int64,
 	opts ReviewRescrapeOptions,
 ) (*db.ReviewItem, error) {
+	return e.rescrapeReviewItemWithMatcher(ctx, id, opts, nil)
+}
+
+func (e *Engine) rescrapeReviewItemWithMatcher(
+	ctx context.Context,
+	id int64,
+	opts ReviewRescrapeOptions,
+	sharedMatcher *cleanTargetMatcher,
+) (*db.ReviewItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -3724,6 +3752,11 @@ func (e *Engine) RescrapeReviewItemDetailed(
 			}
 		}
 
+		cleanMatcher := sharedMatcher
+		if cleanMatcher == nil && strings.EqualFold(catCfg.Pipeline, config.PipelineClean) {
+			cleanMatcher = newCleanTargetMatcher(client, cfg, aliases)
+		}
+
 		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 			OverrideType:   targetType,
 			OverrideTitle:  effectiveManualTitle,
@@ -3733,6 +3766,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 			SourceParentID: sourceParentID,
 			SourceDirPath:  localMediaDir,
 			FileRelDirs:    prior.FileRelDirs,
+			CleanMatcher:   cleanMatcher,
 		})
 		if err != nil {
 			return nil, err
@@ -4237,6 +4271,25 @@ func (e *Engine) StartBatchAssignReviewAsync(ids []int64, mediaType string, manu
 		total := len(uniqueIDs)
 		e.logf("INFO", "workbench", 0, "开始批量设置待确认分类为「%s」(%s): 共 %d 项", catLabel, cat.ID, total)
 
+		var sharedMatcher *cleanTargetMatcher
+		if strings.EqualFold(cat.Pipeline, config.PipelineClean) && strings.TrimSpace(manualTitle) == "" {
+			var batchClient storage.Client
+			if cfg.Configured() && e.storageFactory != nil {
+				if c, cErr := e.storageFactory(cfg); cErr == nil && c != nil {
+					batchClient = c
+					defer closeIfCloser(batchClient)
+				}
+			}
+			sharedMatcher = newCleanTargetMatcher(batchClient, cfg, e.loadTitleAliases(taskCtx))
+			looseNames := make([]string, 0, len(uniqueIDs))
+			for _, id := range uniqueIDs {
+				if it, gErr := e.db.GetReviewItem(taskCtx, id); gErr == nil && it != nil && db.IsNonTerminalReviewStatus(it.Status) && !it.IsDir && cleaner.IsVideo(it.SourceName) {
+					looseNames = append(looseNames, it.SourceName)
+				}
+			}
+			sharedMatcher.Precluster(looseNames)
+		}
+
 		for idx, id := range uniqueIDs {
 			if taskCtx.Err() != nil {
 				break
@@ -4284,11 +4337,11 @@ func (e *Engine) StartBatchAssignReviewAsync(ids []int64, mediaType string, manu
 				s.Message = fmt.Sprintf("正在生成计划 (%d/%d): %s", idx+1, total, label)
 			})
 
-			_, resErr := e.RescrapeReviewItemDetailed(taskCtx, id, ReviewRescrapeOptions{
+			_, resErr := e.rescrapeReviewItemWithMatcher(taskCtx, id, ReviewRescrapeOptions{
 				PlanID:      item.PlanID,
 				MediaType:   cat.ID,
 				ManualTitle: manualTitle,
-			})
+			}, sharedMatcher)
 			if resErr != nil {
 				if taskCtx.Err() != nil {
 					break
@@ -4697,6 +4750,16 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		return norm, ""
 	}
 
+	sandboxMatcher := newCleanTargetMatcher(nil, cfg, aliases)
+	sandboxLoose := make([]string, 0, len(entries))
+	for _, ent := range entries {
+		topDir, _ := splitTopAndRelDir(ent.dirPart)
+		if topDir == "" && cleaner.IsVideo(ent.baseName) {
+			sandboxLoose = append(sandboxLoose, ent.baseName)
+		}
+	}
+	sandboxMatcher.Precluster(sandboxLoose)
+
 	for i, ent := range entries {
 		topDir, _ := splitTopAndRelDir(ent.dirPart)
 		classifyName := ent.baseName
@@ -4740,6 +4803,13 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 			}
 			if cleanTitle == "" {
 				cleanTitle = "未命名视频"
+			}
+			if !titleTranslated {
+				if matchedDir, matchedFile, ok := sandboxMatcher.ResolveCleanSingleFileTarget(ctx, "", ent.baseName, cleanTitle, maxLen); ok && matchedDir != "" && matchedFile != "" {
+					cnRootCleanTitleByIdx[i] = matchedDir
+					cnTargetFileByIdx[i] = matchedFile
+					continue
+				}
 			}
 			targets := planCleanVideoTargetNames(
 				[]cleanVideoSpec{{name: ent.baseName, serial: ent.serial}},

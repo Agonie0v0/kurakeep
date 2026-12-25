@@ -256,8 +256,8 @@ func TestRescrapeReviewItemDetailed_HealsMildSnapshotDrift(t *testing.T) {
 		if updated.ManualType != "cn" || updated.PlanStatus != planStatusPlanned {
 			t.Fatalf("expected planned cn item after heal, got type=%q status=%q reason=%q", updated.ManualType, updated.PlanStatus, updated.Reason)
 		}
-		if path.Base(updated.PreviewTargetDir) != "丝足玩家V6" {
-			t.Fatalf("expected cleaned dir 丝足玩家V6, got %q", updated.PreviewTargetDir)
+		if path.Base(updated.PreviewTargetDir) != "丝足玩家" {
+			t.Fatalf("expected cleaned series dir 丝足玩家, got %q", updated.PreviewTargetDir)
 		}
 
 		hist, err := eng.ApproveReviewItemVersion(ctx, updated.ID, false, updated.PlanID)
@@ -414,8 +414,8 @@ func TestStartBatchAssignReviewAsync_ArticleUnclassifiedToCNAndApproveBatch(t *t
 		}
 		if it.SourceName == "www.98T.la@丝足玩家V6.MP4" {
 			foundSizu = true
-			if path.Base(it.PreviewTargetDir) != "丝足玩家V6" {
-				t.Fatalf("expected ad prefix stripped to 丝足玩家V6, got PreviewTargetDir=%q", it.PreviewTargetDir)
+			if path.Base(it.PreviewTargetDir) != "丝足玩家" {
+				t.Fatalf("expected ad prefix & V6 stripped to 丝足玩家, got PreviewTargetDir=%q", it.PreviewTargetDir)
 			}
 		}
 		planIDs[it.ID] = it.PlanID
@@ -430,7 +430,7 @@ func TestStartBatchAssignReviewAsync_ArticleUnclassifiedToCNAndApproveBatch(t *t
 		t.Fatalf("ApproveReviewBatchVersions = (approved=%d, failed=%d, errs=%v), want (3, 0, [])", approved, failed, errs)
 	}
 
-	if got := testNames(ms.listChildrenByPath("/library/cn/丝足玩家V6")); !slices.Equal(got, []string{"丝足玩家V6.mp4"}) {
-		t.Fatalf("organized 丝足玩家V6 files = %v, want [丝足玩家V6.mp4]", got)
+	if got := testNames(ms.listChildrenByPath("/library/cn/丝足玩家")); !slices.Equal(got, []string{"06.mp4"}) {
+		t.Fatalf("organized 丝足玩家 files = %v, want [06.mp4]", got)
 	}
 }

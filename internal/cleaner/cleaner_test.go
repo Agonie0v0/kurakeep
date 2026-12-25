@@ -1008,3 +1008,466 @@ func TestExtractGroupKeyword(t *testing.T) {
 		}
 	}
 }
+
+func TestStripPackCountTags(t *testing.T) {
+	words := config.DefaultWords()
+	opts := CleanOptions{NormalizeSimplified: true}
+
+	cases := []struct {
+		name      string
+		raw       string
+		wantTitle string
+		wantVideo string
+	}{
+		{
+			name:      "real user sample trailing 12V stripped",
+			raw:       "0016 最新 原版 推特顶级巨乳女神 奶味91tims奶妹 新增作品1 一对车大灯乱颤 最完美性爱 12V",
+			wantTitle: "0016 最新 原版 推特顶级巨乳女神 奶味91tims奶妹 新增作品1 一对车大灯乱颤 最完美性爱",
+			wantVideo: "0016 最新 原版 推特顶级巨乳女神 奶味91tims奶妹 新增作品1 一对车大灯乱颤 最完美性爱",
+		},
+		{
+			name:      "compound 12V+30P stripped",
+			raw:       "某女神私拍合集 12V+30P.mp4",
+			wantTitle: "某女神私拍合集",
+			wantVideo: "某女神私拍合集",
+		},
+		{
+			name:      "compound 12V30P stripped",
+			raw:       "某女神私拍合集 12V30P.mp4",
+			wantTitle: "某女神私拍合集",
+			wantVideo: "某女神私拍合集",
+		},
+		{
+			name:      "compound 30P+12V stripped",
+			raw:       "某女神私拍合集 30P+12V.mp4",
+			wantTitle: "某女神私拍合集",
+			wantVideo: "某女神私拍合集",
+		},
+		{
+			name:      "compound 12V 30P stripped",
+			raw:       "某女神私拍合集 12V 30P.mp4",
+			wantTitle: "某女神私拍合集",
+			wantVideo: "某女神私拍合集",
+		},
+		{
+			name:      "bracketed compound pack count stripped",
+			raw:       "某女神私拍合集 [12V+30P].mp4",
+			wantTitle: "某女神私拍合集",
+			wantVideo: "某女神私拍合集",
+		},
+		{
+			name:      "CJK glued trailing 12V stripped",
+			raw:       "某女神私拍合集12V.mp4",
+			wantTitle: "某女神私拍合集",
+			wantVideo: "某女神私拍合集",
+		},
+		{
+			name:      "plot keyword 3P preserved",
+			raw:       "某主播 3P 实录.mp4",
+			wantTitle: "某主播 3P 实录",
+			wantVideo: "某主播 3P 实录",
+		},
+		{
+			name:      "plot keyword 4P and 5P preserved",
+			raw:       "某主播 4P 5P 实录.mp4",
+			wantTitle: "某主播 4P 5P 实录",
+			wantVideo: "某主播 4P 5P 实录",
+		},
+		{
+			name:      "plot keyword 3P preserved while trailing 12V stripped",
+			raw:       "某主播 3P 12V.mp4",
+			wantTitle: "某主播 3P",
+			wantVideo: "某主播 3P",
+		},
+		{
+			name:      "pure 12V filename not wiped empty",
+			raw:       "12V.mp4",
+			wantTitle: "12V",
+			wantVideo: "12V",
+		},
+		{
+			name:      "domain + pure 12V filename keeps 12V",
+			raw:       "www.98T.la@12V.mp4",
+			wantTitle: "12V",
+			wantVideo: "12V",
+		},
+		{
+			name:      "series V86 not misidentified as pack count",
+			raw:       "www.98T.la@丝足玩家V86.mp4",
+			wantTitle: "丝足玩家V86",
+			wantVideo: "丝足玩家V86",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CleanTitle(tc.raw, 60, words); got != tc.wantTitle {
+				t.Errorf("CleanTitle(%q) = %q, want %q", tc.raw, got, tc.wantTitle)
+			}
+			if got := CleanVideoNameWithOptions(tc.raw, 60, words, opts); got != tc.wantVideo {
+				t.Errorf("CleanVideoNameWithOptions(%q) = %q, want %q", tc.raw, got, tc.wantVideo)
+			}
+		})
+	}
+
+	// Verify ExtractGroupKeyword also strips trailing pack count tags without flagging a series suffix.
+	key, title, hadTrail := ExtractGroupKeyword(
+		"0016 最新 原版 推特顶级巨乳女神 奶味91tims奶妹 新增作品1 一对车大灯乱颤 最完美性爱 12V",
+		words, opts,
+	)
+	if hadTrail || strings.Contains(strings.ToLower(title), "12v") || strings.Contains(key, "12v") {
+		t.Errorf("ExtractGroupKeyword on pack-count sample = (%q, %q, %v), want 12V stripped and hadTrail=false", key, title, hadTrail)
+	}
+}
+
+func TestCJKAttachedSeriesPrefixAndGroupKeyword(t *testing.T) {
+	words := config.DefaultWords()
+	opts := CleanOptions{NormalizeSimplified: true}
+
+	positive := []struct {
+		raw       string
+		wantPfx   string
+		wantKey   string
+		wantTitle string
+	}{
+		{"www.98T.la@丝足玩家V86.mp4", "丝足玩家", "丝足玩家", "丝足玩家"},
+		{"www.98T.la@丝足玩家V85.mp4", "丝足玩家", "丝足玩家", "丝足玩家"},
+		{"www.98T.la@丝足玩家V60.mp4", "丝足玩家", "丝足玩家", "丝足玩家"},
+		{"www.98T.la@丝足玩家V9.MP4", "丝足玩家", "丝足玩家", "丝足玩家"},
+		{"www.98T.la@丝足玩家V6.MP4", "丝足玩家", "丝足玩家", "丝足玩家"},
+		{"主播小美P02.mp4", "主播小美", "主播小美", "主播小美"},
+		{"某系列EP12.mp4", "某系列", "某系列", "某系列"},
+		{"清冷御姐Vol05.mkv", "清冷御姐", "清冷御姐", "清冷御姐"},
+		{"温泉日记Part3.mp4", "温泉日记", "温泉日记", "温泉日记"},
+	}
+
+	for _, tc := range positive {
+		pfx, ok := ExtractSeriesPrefix(tc.raw, words, true)
+		if !ok || pfx != tc.wantPfx {
+			t.Errorf("ExtractSeriesPrefix(%q) = (%q, %v), want (%q, true)", tc.raw, pfx, ok, tc.wantPfx)
+		}
+		key, title, hadTrail := ExtractGroupKeyword(tc.raw, words, opts)
+		if key != tc.wantKey || title != tc.wantTitle || !hadTrail {
+			t.Errorf("ExtractGroupKeyword(%q) = (%q, %q, %v), want (%q, %q, true)",
+				tc.raw, key, title, hadTrail, tc.wantKey, tc.wantTitle)
+		}
+	}
+
+	negativePrefix := []string{
+		"国产AV1部.mp4",
+		"国产AV1.mp4",
+		"合集V12.mp4",
+		"视频P02.mp4",
+		"最新V5.mp4",
+		"原版V2.mp4",
+		"新增作品V1.mp4",
+		"第V1.mp4",
+		"我V1.mp4",
+		"某主播 3P 实录.mp4",
+		"2024-01.mp4",
+	}
+	for _, raw := range negativePrefix {
+		if pfx, ok := ExtractSeriesPrefix(raw, words, true); ok {
+			t.Errorf("ExtractSeriesPrefix(%q) = (%q, true), want false", raw, pfx)
+		}
+	}
+}
+
+func TestExtractSeriesEpisode(t *testing.T) {
+	words := config.DefaultWords()
+	opts := CleanOptions{NormalizeSimplified: true}
+
+	cases := []struct {
+		name string
+		raw  string
+		opts CleanOptions
+		want SeriesEpisodeInfo
+	}{
+		// Real user pure-episode samples (Case A - CJK attached)
+		{
+			name: "丝足玩家V86",
+			raw:  "www.98T.la@丝足玩家V86.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "丝足玩家", SeriesTitle: "丝足玩家", EpisodeOrder: 86},
+		},
+		{
+			name: "丝足玩家V85",
+			raw:  "www.98T.la@丝足玩家V85.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "丝足玩家", SeriesTitle: "丝足玩家", EpisodeOrder: 85},
+		},
+		{
+			name: "丝足玩家V60",
+			raw:  "www.98T.la@丝足玩家V60.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "丝足玩家", SeriesTitle: "丝足玩家", EpisodeOrder: 60},
+		},
+		{
+			name: "丝足玩家V9 uppercase ext",
+			raw:  "www.98T.la@丝足玩家V9.MP4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "丝足玩家", SeriesTitle: "丝足玩家", EpisodeOrder: 9},
+		},
+		{
+			name: "丝足玩家V6 uppercase ext",
+			raw:  "www.98T.la@丝足玩家V6.MP4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "丝足玩家", SeriesTitle: "丝足玩家", EpisodeOrder: 6},
+		},
+		{
+			name: "主播小美P02",
+			raw:  "主播小美P02.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "主播小美", SeriesTitle: "主播小美", EpisodeOrder: 2},
+		},
+		{
+			name: "某系列EP12",
+			raw:  "某系列EP12.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "某系列", SeriesTitle: "某系列", EpisodeOrder: 12},
+		},
+		// Other Case A explicit trailing patterns
+		{
+			name: "space separated V86",
+			raw:  "丝足玩家 V86.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "丝足玩家", SeriesTitle: "丝足玩家", EpisodeOrder: 86},
+		},
+		{
+			name: "parenthesized index",
+			raw:  "某系列(3).mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "某系列", SeriesTitle: "某系列", EpisodeOrder: 3},
+		},
+		{
+			name: "parenthesized CJK part",
+			raw:  "某系列(上).mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "某系列", SeriesTitle: "某系列", EpisodeOrder: 1, EpisodeLabel: "上"},
+		},
+		{
+			name: "CJK set 第3集",
+			raw:  "某系列 第3集.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "某系列", SeriesTitle: "某系列", EpisodeOrder: 3},
+		},
+		{
+			name: "hyphen CJK part 上",
+			raw:  "某系列-上.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "某系列", SeriesTitle: "某系列", EpisodeOrder: 1, EpisodeLabel: "上"},
+		},
+		{
+			name: "space CJK part 上集",
+			raw:  "某系列 上集.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "某系列", SeriesTitle: "某系列", EpisodeOrder: 1, EpisodeLabel: "上"},
+		},
+		{
+			name: "short ASCII series JJ-1",
+			raw:  "JJ-1.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "jj", SeriesTitle: "JJ", EpisodeOrder: 1},
+		},
+		{
+			name: "short ASCII letter suffix JJ-A",
+			raw:  "JJ-A.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "jj", SeriesTitle: "JJ", EpisodeOrder: 1, EpisodeLabel: "A"},
+		},
+		{
+			name: "underscore numeric suffix with tech bracket",
+			raw:  "主播小美_02 (AI增强4K).mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{IsSeries: true, SeriesKey: "主播小美", SeriesTitle: "主播小美", EpisodeOrder: 2},
+		},
+		// Case B: CJK series + V/EP/Part/Vol + episode number + independent plot subtitle
+		{
+			name: "real user sample 丝足玩家V77 with subtitle",
+			raw:  "www.98T.la@丝足玩家V77瑜伽人妻日常，锻炼后换上丝袜让主人玩弄.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{
+				IsSeries:      true,
+				SeriesKey:     "丝足玩家",
+				SeriesTitle:   "丝足玩家",
+				EpisodeOrder:  77,
+				SubtitleTitle: "瑜伽人妻日常 锻炼后换上丝袜让主人玩弄",
+			},
+		},
+		{
+			name: "real user sample 丝足玩家V5 with subtitle",
+			raw:  "www.98T.la@丝足玩家V5这算不算顶级蜜大腿，你们喜欢嘛.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{
+				IsSeries:      true,
+				SeriesKey:     "丝足玩家",
+				SeriesTitle:   "丝足玩家",
+				EpisodeOrder:  5,
+				SubtitleTitle: "这算不算顶级蜜大腿 你们喜欢嘛",
+			},
+		},
+		{
+			name: "space separated series + V77 + subtitle",
+			raw:  "丝足玩家 V77 瑜伽人妻日常.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{
+				IsSeries:      true,
+				SeriesKey:     "丝足玩家",
+				SeriesTitle:   "丝足玩家",
+				EpisodeOrder:  77,
+				SubtitleTitle: "瑜伽人妻日常",
+			},
+		},
+		{
+			name: "EP marker with tech tag in subtitle",
+			raw:  "www.98T.la@丝足玩家EP12温泉旅行实录（AI增强4K）.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{
+				IsSeries:      true,
+				SeriesKey:     "丝足玩家",
+				SeriesTitle:   "丝足玩家",
+				EpisodeOrder:  12,
+				SubtitleTitle: "温泉旅行实录",
+			},
+		},
+		{
+			name: "alias applied to series title in Case B",
+			raw:  "www.98T.la@丝足玩家V77瑜伽人妻日常.mp4",
+			opts: CleanOptions{
+				NormalizeSimplified: true,
+				Aliases:             []TitleAlias{{Pattern: "丝足玩家", Canonical: "丝足大玩家"}},
+			},
+			want: SeriesEpisodeInfo{
+				IsSeries:      true,
+				SeriesKey:     "丝足大玩家",
+				SeriesTitle:   "丝足大玩家",
+				EpisodeOrder:  77,
+				SubtitleTitle: "瑜伽人妻日常",
+			},
+		},
+		// Negative cases (must all return IsSeries: false)
+		{
+			name: "negative - pack count 12V sample",
+			raw:  "0016 最新 原版 推特顶级巨乳女神 奶味91tims奶妹 新增作品1 一对车大灯乱颤 最完美性爱 12V",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - 糖心Vlog christmas special",
+			raw:  "www.98T.la@糖心Vlog【萌宅卡】12.24新作【圣诞特辑】专属圣诞宠物兼职被炮机捆绑SM调教萌狗狗中出.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - 独特主题001剧情实录",
+			raw:  "独特主题001剧情实录.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - 2.8私信 decimal title",
+			raw:  "2.8私信 萝卜插入双洞（AI增强4K）.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - random hash _source",
+			raw:  "温泉旅行_0h22jsrtbpem31p3ht7a7_source.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - short random hash _a1b2c3",
+			raw:  "温泉旅行_a1b2c3.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - 国产AV1部",
+			raw:  "国产AV1部.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - 某主播 3P 实录",
+			raw:  "某主播 3P 实录.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - pure digit prefix 2024-01",
+			raw:  "2024-01.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - bare serial 1.mp4",
+			raw:  "1.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - bare serial 044.mp4",
+			raw:  "044.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - single quantifier remainder 版",
+			raw:  "丝足玩家V1版.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - single quantifier remainder 部",
+			raw:  "丝足玩家V2部.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - version number v2.1",
+			raw:  "演示视频 v2.1 完整教程.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - 4-digit number V2024",
+			raw:  "某系列V2024新年特辑.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - generic stopword prefix 合集-1",
+			raw:  "合集-1.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - generic stopword prefix 最新V5",
+			raw:  "最新V5.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - generic stopword prefix 新增作品V1",
+			raw:  "新增作品V1.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+		{
+			name: "negative - generic stopword prefix 未命名-2",
+			raw:  "未命名-2.mp4",
+			opts: opts,
+			want: SeriesEpisodeInfo{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExtractSeriesEpisode(tc.raw, words, tc.opts)
+			if got != tc.want {
+				t.Errorf("ExtractSeriesEpisode(%q) = %+v, want %+v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

@@ -793,6 +793,15 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 
 		e.logf("INFO", "workbench", 0, "开始预处理收件箱条目: 共 %d 项 (live_scrape=%v, backend=%s)", len(resolved), liveScrape, backend)
 
+		cleanMatcher := newCleanTargetMatcher(client, cfg, e.loadTitleAliases(ctx))
+		looseNames := make([]string, 0, len(resolved))
+		for _, t := range resolved {
+			if !t.IsDir && cleaner.IsVideo(t.SourceName) {
+				looseNames = append(looseNames, t.SourceName)
+			}
+		}
+		cleanMatcher.Precluster(looseNames)
+
 		for _, target := range resolved {
 			displayName := targetDisplayName(target)
 			if ctx.Err() != nil {
@@ -809,7 +818,7 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 				e.logf("WARN", "workbench", 0, "预处理跳过 (%s): 已有指定范围或洗版任务", displayName)
 				continue
 			}
-			rev, _, err := e.prepareTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape)
+			rev, _, err := e.prepareTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, cleanMatcher)
 			if err != nil {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
@@ -907,6 +916,15 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 		modeLabel = "dry_run"
 	}
 	e.logf("INFO", "workbench", runID, "开始手动整理收件箱条目: 共 %d 项 (mode=%s, live_scrape=%v, backend=%s)", len(targets), modeLabel, liveScrape, backend)
+
+	cleanMatcher := newCleanTargetMatcher(client, cfg, e.loadTitleAliases(runCtx))
+	looseNames := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if !t.IsDir && cleaner.IsVideo(t.SourceName) {
+			looseNames = append(looseNames, t.SourceName)
+		}
+	}
+	cleanMatcher.Precluster(looseNames)
 
 	upsertPendingIfLive := func(rev *db.ReviewItem, wasPending bool, plan *resourcePlan, entry storage.Entry) error {
 		if dryRun || rev == nil {
@@ -1023,7 +1041,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 				hist, execErr = e.approveSnapshot(runCtx, latest, false, cfg, client, pacer, runID, reserved)
 			}
 		} else {
-			rev, plan, entry, err := e.planTargetReview(runCtx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, !dryRun)
+			rev, plan, entry, err := e.planTargetReview(runCtx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, !dryRun, cleanMatcher)
 			if err != nil {
 				res.Failed++
 				res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", displayName, err))
@@ -1421,8 +1439,9 @@ func (e *Engine) prepareTargetReview(
 	isCD2 bool,
 	target InboxTargetItem,
 	liveScrape bool,
+	cleanMatcher *cleanTargetMatcher,
 ) (*db.ReviewItem, *resourcePlan, error) {
-	rev, plan, entry, err := e.planTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, false)
+	rev, plan, entry, err := e.planTargetReview(ctx, client, cfg, scraperEng, advisor, reserved, isCD2, target, liveScrape, false, cleanMatcher)
 	if err != nil {
 		return nil, plan, err
 	}
@@ -1474,6 +1493,7 @@ func (e *Engine) planTargetReview(
 	target InboxTargetItem,
 	liveScrape bool,
 	trackAliasHits bool,
+	cleanMatcher *cleanTargetMatcher,
 ) (*db.ReviewItem, *resourcePlan, storage.Entry, error) {
 	backend := effectiveBackendName(cfg, client)
 	sourceID := normalizeSourceID(backend, target.SourceID)
@@ -1595,6 +1615,7 @@ func (e *Engine) planTargetReview(
 		SourceParentID: sourceParentID,
 		SourceDirPath:  resolveSourceOSDir(client, entry, sourceParentID),
 		FileRelDirs:    fileRelDirs,
+		CleanMatcher:   cleanMatcher,
 	}
 	var existingRev *db.ReviewItem
 	var preservedManualNum, preservedManualTitle, preservedManualType, manualConflictReason string

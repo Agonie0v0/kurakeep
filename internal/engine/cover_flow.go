@@ -195,6 +195,26 @@ func (g *remoteCaptureGuard) tryClaimRetry() bool {
 	return true
 }
 
+func buildCoverCaptureOptions(coverCfg config.CoverConfig, allowAntiFake, skipProbeIfDurationKnown bool) cover.CaptureOptions {
+	if coverCfg.CaptureLowBandwidth {
+		offset := float64(coverCfg.CaptureOffsetSec)
+		if offset <= 0 {
+			offset = 10.0
+		} else if offset > 600 {
+			offset = 600.0
+		}
+		return cover.CaptureOptions{
+			FixedOffsetSec:           &offset,
+			CheckAntiFake:            false,
+			SkipProbeIfDurationKnown: true,
+		}
+	}
+	return cover.CaptureOptions{
+		CheckAntiFake:            allowAntiFake && coverCfg.AntiFakeEnabled,
+		SkipProbeIfDurationKnown: skipProbeIfDurationKnown,
+	}
+}
+
 func (e *Engine) captureWithSingleTransientRetry(
 	ctx context.Context,
 	client storage.Client,
@@ -226,6 +246,8 @@ func (e *Engine) captureWithSingleTransientRetry(
 		}
 		return res, true, nil, err
 	}
+	// Retry uses shallow head-of-file fallback with LargerProbe and no FixedOffsetSec so both
+	// low-bandwidth and percentage captures stay shallow and never invoke ffprobe on retry.
 	retryRes, retryErr := e.coverSvc.CaptureBestWithOptions(ctx, retrySrc, percents, cover.CaptureOptions{
 		CheckAntiFake:            false,
 		SkipProbeIfDurationKnown: true,
@@ -386,6 +408,22 @@ func formatMultiVideoNFOTitle(cleanTitle, stem string) string {
 		return st
 	}
 	return clean + " " + st
+}
+
+func isSharedSeriesSingleVideo(entry storage.Entry, plan *resourcePlan, videos []movedVideoEntry) bool {
+	if entry.IsDir || plan == nil || len(videos) != 1 {
+		return false
+	}
+	v := videos[0]
+	if v.subDir != "" {
+		return false
+	}
+	stem := strings.TrimSpace(v.stem)
+	title := strings.TrimSpace(plan.CleanTitle)
+	if stem == "" || title == "" {
+		return false
+	}
+	return normalizeCompactFold(stem) != normalizeCompactFold(title)
 }
 
 func (e *Engine) executeIngestWithCover(
@@ -617,6 +655,7 @@ func (e *Engine) executeIngestWithCover(
 		nfoDelivered      []string
 		nfoBytes          []byte
 		singleNFOFileName = "movie.nfo"
+		singleNFOAssetKey = "nfo"
 		hasPoster         bool
 		hasFanart         bool
 		coverFatalErr     error
@@ -846,14 +885,8 @@ func (e *Engine) executeIngestWithCover(
 								capErr  error
 								retried bool
 							)
-							if vi == 0 {
-								capRes, capErr = e.coverSvc.CaptureBestDetailed(captureCtx, src, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
-							} else {
-								capRes, capErr = e.coverSvc.CaptureBestWithOptions(captureCtx, src, cfg.Cover.CapturePercents, cover.CaptureOptions{
-									CheckAntiFake:            false,
-									SkipProbeIfDurationKnown: true,
-								})
-							}
+							capOpts := buildCoverCaptureOptions(cfg.Cover, vi == 0, vi > 0)
+							capRes, capErr = e.coverSvc.CaptureBestWithOptions(captureCtx, src, cfg.Cover.CapturePercents, capOpts)
 
 							if captureCtx.Err() != nil {
 								outcomes[ji] = captureOutcome{videoIdx: vi, res: capRes, err: captureCtx.Err()}
@@ -919,9 +952,12 @@ func (e *Engine) executeIngestWithCover(
 							curStep := int(stepDone.Add(1))
 							e.updateStepProgress("cover", fmt.Sprintf("已提取封面 (%d/%d): %s", curStep, totalVideos, v.targetName), curStep, totalVideos)
 							if capRes != nil && capRes.Image != nil {
-								if retried {
+								switch {
+								case retried:
 									e.logf("INFO", "cover", runID, "视频封面重试抽帧完成 (%d/%d) [%.1fs]: %s/%s", done, totalToCapture, capRes.Timestamp, plan.RelDir, joinRelSubDir(v.subDir, v.targetName))
-								} else {
+								case cfg.Cover.CaptureLowBandwidth:
+									e.logf("INFO", "cover", runID, "视频封面省流抽帧完成 (%d/%d) [%.1fs]: %s/%s", done, totalToCapture, capRes.Timestamp, plan.RelDir, joinRelSubDir(v.subDir, v.targetName))
+								default:
 									e.logf("INFO", "cover", runID, "视频封面抽帧完成 (%d/%d) [%.1fs]: %s/%s", done, totalToCapture, capRes.Timestamp, plan.RelDir, joinRelSubDir(v.subDir, v.targetName))
 								}
 							} else {
@@ -1324,10 +1360,11 @@ func (e *Engine) executeIngestWithCover(
 							}
 							e.logf("WARN", "cover", runID, "获取视频直链失败，跳过自动抽帧 (%s): %v", plan.RelDir, srcErr)
 						} else {
+							capOpts := buildCoverCaptureOptions(cfg.Cover, true, false)
 							capRes, retried, retryStopErr, capErr := e.captureWithSingleTransientRetry(
 								ctx, client, acc, primaryFileID, dlOpts, src, cfg.Cover.CapturePercents,
 								func(s *storage.DownloadSource) (*cover.CaptureResult, error) {
-									return e.coverSvc.CaptureBestDetailed(ctx, s, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
+									return e.coverSvc.CaptureBestWithOptions(ctx, s, cfg.Cover.CapturePercents, capOpts)
 								},
 							)
 							if retryStopErr != nil {
@@ -1343,9 +1380,14 @@ func (e *Engine) executeIngestWithCover(
 								if capRes.Image != nil {
 									chosenImg = capRes.Image
 									coverSource = "ffmpeg"
-									if retried {
+									switch {
+									case cfg.Cover.CaptureLowBandwidth && retried:
+										e.logf("INFO", "cover", runID, "远程省流抽帧重试完成 (%.1fs): %s", capRes.Timestamp, plan.RelDir)
+									case cfg.Cover.CaptureLowBandwidth:
+										e.logf("INFO", "cover", runID, "远程省流抽帧完成 (%.1fs): %s", capRes.Timestamp, plan.RelDir)
+									case retried:
 										e.logf("INFO", "cover", runID, "远程抽帧重试择优完成 (%.1fs): %s", capRes.Timestamp, plan.RelDir)
-									} else {
+									default:
 										e.logf("INFO", "cover", runID, "远程抽帧择优完成 (%.1fs): %s", capRes.Timestamp, plan.RelDir)
 									}
 								}
@@ -1400,24 +1442,59 @@ func (e *Engine) executeIngestWithCover(
 				}
 			}
 
-			// Also write local <stem>-poster.jpg reusing the exact same posterJPEG bytes when mode writes locally (0 extra ffmpeg, no extra cloud upload).
-			if coverEnabled && coverFatalErr == nil && len(posterJPEG) > 0 && len(videos) == 1 && videos[0].stem != "" && wantLocal && strings.TrimSpace(coverCfg.LocalStrmRoot) != "" {
+			// For single videos landing into a shared series directory (e.g. /cn/Series/86.mp4),
+			// deliver per-video <stem>-poster.jpg according to coverCfg (local + cloud) and write
+			// <stem>.nfo so each episode keeps its own artwork and metadata without overwriting others.
+			// For regular standalone single videos, keep existing local-only <stem>-poster.jpg and movie.nfo.
+			sharedSeriesSingle := isSharedSeriesSingleVideo(entry, plan, videos)
+			dedicatedPosterName := ""
+			hasDedicatedPoster := false
+			if coverEnabled && coverFatalErr == nil && len(posterJPEG) > 0 && len(videos) == 1 && videos[0].stem != "" {
 				posterName := videos[0].stem + "-poster.jpg"
-				localOnlyCfg := coverCfg
-				localOnlyCfg.Mode = config.CoverModeLocalStrm
-				vDelivered, vWarns, _ := e.coverSvc.DeliverNamedPosterWithError(ctx, localOnlyCfg, strmRelDir, execRes.TargetDirID, posterName, posterJPEG, nil, nil)
-				for _, w := range vWarns {
-					e.logf("WARN", "cover", runID, "%s: %s", plan.RelDir, w)
-				}
-				if vTok := filterDeliveredTokens(vDelivered, posterName); len(vTok) > 0 {
-					extraCNArts = append(extraCNArts, ingestedArtifactRecord{
-						Kind:      "poster",
-						AssetKey:  "poster:" + videos[0].stem,
-						RelPath:   posterName,
-						Provider:  coverSource,
-						Delivered: vTok,
-						Data:      posterJPEG,
-					})
+				if sharedSeriesSingle {
+					if hasDestination {
+						vDelivered, vWarns, vFatalErr := e.coverSvc.DeliverNamedPosterWithError(ctx, coverCfg, strmRelDir, execRes.TargetDirID, posterName, posterJPEG, client, pacer)
+						for _, w := range vWarns {
+							e.logf("WARN", "cover", runID, "%s: %s", plan.RelDir, w)
+						}
+						if slices.Contains(vDelivered, posterName) || slices.Contains(vDelivered, "cloud:"+posterName) {
+							dedicatedPosterName = posterName
+							hasDedicatedPoster = true
+						}
+						if slices.Contains(vDelivered, "cloud:"+posterName) {
+							hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, posterName)
+						}
+						if vTok := filterDeliveredTokens(vDelivered, posterName); len(vTok) > 0 {
+							extraCNArts = append(extraCNArts, ingestedArtifactRecord{
+								Kind:      "poster",
+								AssetKey:  "poster:" + videos[0].stem,
+								RelPath:   posterName,
+								Provider:  coverSource,
+								Delivered: vTok,
+								Data:      posterJPEG,
+							})
+						}
+						if vFatalErr != nil {
+							coverFatalErr = vFatalErr
+						}
+					}
+				} else if wantLocal && strings.TrimSpace(coverCfg.LocalStrmRoot) != "" {
+					localOnlyCfg := coverCfg
+					localOnlyCfg.Mode = config.CoverModeLocalStrm
+					vDelivered, vWarns, _ := e.coverSvc.DeliverNamedPosterWithError(ctx, localOnlyCfg, strmRelDir, execRes.TargetDirID, posterName, posterJPEG, nil, nil)
+					for _, w := range vWarns {
+						e.logf("WARN", "cover", runID, "%s: %s", plan.RelDir, w)
+					}
+					if vTok := filterDeliveredTokens(vDelivered, posterName); len(vTok) > 0 {
+						extraCNArts = append(extraCNArts, ingestedArtifactRecord{
+							Kind:      "poster",
+							AssetKey:  "poster:" + videos[0].stem,
+							RelPath:   posterName,
+							Provider:  coverSource,
+							Delivered: vTok,
+							Data:      posterJPEG,
+						})
+					}
 				}
 			}
 
@@ -1426,13 +1503,28 @@ func (e *Engine) executeIngestWithCover(
 				primaryVideoName = videos[0].targetName
 			}
 			singleNFOFileName = config.ResolveNFOFileName(cfg.Artwork.NFOFileMode, primaryVideoName, "")
+			nfoTitle := plan.CleanTitle
+			nfoHasPoster := hasPoster
+			nfoPosterRef := ""
+			if sharedSeriesSingle {
+				singleNFOFileName = videos[0].stem + ".nfo"
+				singleNFOAssetKey = "nfo:" + videos[0].stem
+				nfoTitle = formatMultiVideoNFOTitle(plan.CleanTitle, videos[0].stem)
+				if hasDedicatedPoster && dedicatedPosterName != "" {
+					nfoHasPoster = true
+					nfoPosterRef = dedicatedPosterName
+				} else if hasPoster {
+					nfoHasPoster = true
+					nfoPosterRef = "poster.jpg"
+				}
+			}
 			if nfoEnabled && coverFatalErr == nil {
 				e.updateStepProgress("cover", fmt.Sprintf("正在写入 NFO 文件: %s", plan.RelDir), 1, max(1, len(videos)))
 				nfoDelivered, nfoBytes, coverFatalErr = e.deliverCNNamedNFODetailed(
 					ctx, runID, cfg, hist,
-					singleNFOFileName, originalName, "", plan.CleanTitle,
+					singleNFOFileName, originalName, "", nfoTitle,
 					strmRelDir, execRes.TargetDirID,
-					hasPoster, "", hasFanart,
+					nfoHasPoster, nfoPosterRef, hasFanart,
 					client, pacer,
 				)
 			}
@@ -1496,7 +1588,7 @@ func (e *Engine) executeIngestWithCover(
 		if nTok := filterDeliveredTokens(nfoDelivered, singleNFOFileName); len(nTok) > 0 {
 			cnArts = append(cnArts, ingestedArtifactRecord{
 				Kind:      "nfo",
-				AssetKey:  "nfo",
+				AssetKey:  singleNFOAssetKey,
 				RelPath:   singleNFOFileName,
 				Delivered: nTok,
 				Data:      nfoBytes,
@@ -1701,7 +1793,7 @@ func (e *Engine) RecaptureHistoryCover(ctx context.Context, historyID int64, tim
 					}
 					return &cover.CaptureResult{Image: img, Timestamp: *timestampSec}, nil
 				}
-				return e.coverSvc.CaptureBestDetailed(ctx, s, cfg.Cover.CapturePercents, false)
+				return e.coverSvc.CaptureBestWithOptions(ctx, s, cfg.Cover.CapturePercents, buildCoverCaptureOptions(cfg.Cover, false, false))
 			},
 		)
 		if err != nil {

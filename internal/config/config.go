@@ -202,17 +202,19 @@ type WordsConfig struct {
 
 // CoverConfig configures automatic cover extraction and delivery for CN media.
 type CoverConfig struct {
-	Enabled            bool   `json:"enabled"`
-	Mode               string `json:"mode"` // local_strm | cloud | both
-	LocalStrmRoot      string `json:"local_strm_root"`
-	PreferBundledImage bool   `json:"prefer_bundled_image"`
-	CaptureEnabled     bool   `json:"capture_enabled"`
-	CapturePercents    []int  `json:"capture_percents"`
-	GenerateFanart     bool   `json:"generate_fanart"`
-	Cd2HttpBaseURL     string `json:"cd2_http_base_url"`
-	LocalMountPrefix   string `json:"local_mount_prefix"`
-	GenerateNfo        bool   `json:"generate_nfo"`
-	AntiFakeEnabled    bool   `json:"anti_fake_enabled"`
+	Enabled             bool   `json:"enabled"`
+	Mode                string `json:"mode"` // local_strm | cloud | both
+	LocalStrmRoot       string `json:"local_strm_root"`
+	PreferBundledImage  bool   `json:"prefer_bundled_image"`
+	CaptureEnabled      bool   `json:"capture_enabled"`
+	CaptureLowBandwidth bool   `json:"capture_low_bandwidth"`
+	CaptureOffsetSec    int    `json:"capture_offset_sec"`
+	CapturePercents     []int  `json:"capture_percents"`
+	GenerateFanart      bool   `json:"generate_fanart"`
+	Cd2HttpBaseURL      string `json:"cd2_http_base_url"`
+	LocalMountPrefix    string `json:"local_mount_prefix"`
+	GenerateNfo         bool   `json:"generate_nfo"`
+	AntiFakeEnabled     bool   `json:"anti_fake_enabled"`
 }
 
 // BackupConfig configures scheduled SQLite database backups and retention.
@@ -463,17 +465,19 @@ type WordsConfigPatch struct {
 
 // CoverConfigPatch represents a partial update payload for CoverConfig.
 type CoverConfigPatch struct {
-	Enabled            *bool   `json:"enabled"`
-	Mode               *string `json:"mode"`
-	LocalStrmRoot      *string `json:"local_strm_root"`
-	PreferBundledImage *bool   `json:"prefer_bundled_image"`
-	CaptureEnabled     *bool   `json:"capture_enabled"`
-	CapturePercents    *[]int  `json:"capture_percents"`
-	GenerateFanart     *bool   `json:"generate_fanart"`
-	Cd2HttpBaseURL     *string `json:"cd2_http_base_url"`
-	LocalMountPrefix   *string `json:"local_mount_prefix"`
-	GenerateNfo        *bool   `json:"generate_nfo"`
-	AntiFakeEnabled    *bool   `json:"anti_fake_enabled"`
+	Enabled             *bool   `json:"enabled"`
+	Mode                *string `json:"mode"`
+	LocalStrmRoot       *string `json:"local_strm_root"`
+	PreferBundledImage  *bool   `json:"prefer_bundled_image"`
+	CaptureEnabled      *bool   `json:"capture_enabled"`
+	CaptureLowBandwidth *bool   `json:"capture_low_bandwidth"`
+	CaptureOffsetSec    *int    `json:"capture_offset_sec"`
+	CapturePercents     *[]int  `json:"capture_percents"`
+	GenerateFanart      *bool   `json:"generate_fanart"`
+	Cd2HttpBaseURL      *string `json:"cd2_http_base_url"`
+	LocalMountPrefix    *string `json:"local_mount_prefix"`
+	GenerateNfo         *bool   `json:"generate_nfo"`
+	AntiFakeEnabled     *bool   `json:"anti_fake_enabled"`
 }
 
 // BackupConfigPatch represents a partial update payload for BackupConfig.
@@ -707,14 +711,16 @@ func DefaultConfig() AppConfig {
 		},
 		Words: DefaultWords(),
 		Cover: CoverConfig{
-			Enabled:            true,
-			Mode:               CoverModeLocalStrm,
-			PreferBundledImage: true,
-			CaptureEnabled:     true,
-			CapturePercents:    []int{15, 30, 50},
-			GenerateFanart:     true,
-			GenerateNfo:        true,
-			AntiFakeEnabled:    false,
+			Enabled:             true,
+			Mode:                CoverModeLocalStrm,
+			PreferBundledImage:  true,
+			CaptureEnabled:      true,
+			CaptureLowBandwidth: true,
+			CaptureOffsetSec:    10,
+			CapturePercents:     []int{15, 30, 50},
+			GenerateFanart:      true,
+			GenerateNfo:         true,
+			AntiFakeEnabled:     false,
 		},
 		Backup: BackupConfig{
 			Enabled:   true,
@@ -921,6 +927,21 @@ func (c *AppConfig) UnmarshalJSON(data []byte) error {
 				legacy = nil
 			}
 		}
+		if has("cover") {
+			var coverKeys map[string]json.RawMessage
+			if err := json.Unmarshal(keys["cover"], &coverKeys); err == nil {
+				hasCoverKey := func(k string) bool {
+					raw, ok := coverKeys[k]
+					return ok && len(raw) > 0 && string(raw) != "null"
+				}
+				if !hasCoverKey("capture_low_bandwidth") {
+					c.Cover.CaptureLowBandwidth = !c.Cover.AntiFakeEnabled
+				}
+				if !hasCoverKey("capture_offset_sec") {
+					c.Cover.CaptureOffsetSec = 10
+				}
+			}
+		}
 		c.migrateLegacyFromFlags(
 			true,
 			legacy,
@@ -1087,6 +1108,11 @@ func (c *AppConfig) normalize(runLegacyMigration bool) {
 	c.Cover.Cd2HttpBaseURL = strings.TrimRight(strings.TrimSpace(c.Cover.Cd2HttpBaseURL), "/")
 	c.Cover.LocalMountPrefix = strings.TrimSpace(c.Cover.LocalMountPrefix)
 	c.Cover.CapturePercents = normalizePercents(c.Cover.CapturePercents)
+	if c.Cover.CaptureOffsetSec <= 0 {
+		c.Cover.CaptureOffsetSec = 10
+	} else if c.Cover.CaptureOffsetSec > 600 {
+		c.Cover.CaptureOffsetSec = 600
+	}
 
 	c.Scraper.normalize()
 	c.Translator.normalize()
@@ -1672,6 +1698,12 @@ func (c *AppConfig) applyCoverPatch(p CoverConfigPatch) {
 	}
 	if p.CaptureEnabled != nil {
 		c.Cover.CaptureEnabled = *p.CaptureEnabled
+	}
+	if p.CaptureLowBandwidth != nil {
+		c.Cover.CaptureLowBandwidth = *p.CaptureLowBandwidth
+	}
+	if p.CaptureOffsetSec != nil {
+		c.Cover.CaptureOffsetSec = *p.CaptureOffsetSec
 	}
 	if p.CapturePercents != nil {
 		c.Cover.CapturePercents = slices.Clone(*p.CapturePercents)

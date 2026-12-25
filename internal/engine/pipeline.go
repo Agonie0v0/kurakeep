@@ -185,6 +185,7 @@ type planOptions struct {
 	SourceDirPath    string
 	FileRelDirs      map[string]string
 	GroupFolderTitle string
+	CleanMatcher     *cleanTargetMatcher
 }
 
 type keptVideo struct {
@@ -1515,10 +1516,18 @@ func planCleanVideoTargetNames(
 		Aliases:             aliases,
 	}
 
+	seriesSubtitles := make([]string, n)
 	useSerial := make([]bool, n)
 	serialCount := 0
 	for i, v := range ordered {
 		serial := false
+		if ep := cleaner.ExtractSeriesEpisode(v.name, cfg.Words, cleanOpts); ep.IsSeries && ep.SubtitleTitle != "" {
+			if (normFolder != "" && ep.SeriesKey == normFolder) || (normFullFolder != "" && ep.SeriesKey == normFullFolder) {
+				seriesSubtitles[i] = ep.SubtitleTitle
+				useSerial[i] = false
+				continue
+			}
+		}
 		switch {
 		case v.serial.IsSerial:
 			serial = true
@@ -1568,9 +1577,14 @@ func planCleanVideoTargetNames(
 		ext := filepathExtLower(v.name)
 		var targetFile string
 		if !useSerial[i] {
-			rawStem := cleanCNVideoNameWithAliases(v.name, maxLen, cfg.Words, aliases, trackHits, incrementHit)
-			rawStem = stripRedundantFolderPrefix(rawStem, folderTitle)
-			cleanStem := sanitizeCNTitle(rawStem, maxLen)
+			var cleanStem string
+			if seriesSubtitles[i] != "" {
+				cleanStem = sanitizeCNTitle(seriesSubtitles[i], maxLen)
+			} else {
+				rawStem := cleanCNVideoNameWithAliases(v.name, maxLen, cfg.Words, aliases, trackHits, incrementHit)
+				rawStem = stripRedundantFolderPrefix(rawStem, folderTitle)
+				cleanStem = sanitizeCNTitle(rawStem, maxLen)
+			}
 			if cleanStem != "" {
 				targetFile = deduplicateFileName(cleanStem+ext, usedNames)
 			}
@@ -1718,6 +1732,9 @@ func stripRedundantFolderPrefix(cleanedVideoStem, folderTitle string) string {
 	}
 	if fullValidChars >= 2 {
 		if rest, ok := matchNormalizedFolderPrefix(stemRunes, tokens, false); ok {
+			if _, afterEp, hasEp := parseLeadingExplicitEpisode(rest); hasEp && isValidStrippedStem(afterEp) {
+				return afterEp
+			}
 			if isValidStrippedStem(rest) {
 				return rest
 			}
@@ -1790,16 +1807,17 @@ type cleanTreeSubTarget struct {
 }
 
 type cleanTreePlanOptions struct {
-	rootRawName       string
-	rootIsDir         bool
-	rootCleanTitle    string
-	preferRootTitle   bool
-	allowSubDirs      bool
-	maxLen            int
-	cfg               config.AppConfig
-	aliases           []cleaner.TitleAlias
-	trackAliasHits    bool
-	incrementHit      func(string)
+	rootRawName           string
+	rootIsDir             bool
+	rootCleanTitle        string
+	preferRootTitle       bool
+	singleVideoTargetName string
+	allowSubDirs          bool
+	maxLen                int
+	cfg                   config.AppConfig
+	aliases               []cleaner.TitleAlias
+	trackAliasHits        bool
+	incrementHit          func(string)
 }
 
 type cleanDirNode struct {
@@ -1931,10 +1949,11 @@ var genericSeriesStopwords = map[string]struct{}{
 var (
 	weakGenericTrailingNumRe = regexp.MustCompile(`(?i)^(?:新建文件夹|new\s*folder|untitled|folder|video|videos|clips?)\s*(?:\(\d+\)|\d+)$`)
 	seriesTailRe             = regexp.MustCompile(`(?i)^(?:\d{1,3}|(?:p|ep|part|cd|disc|no|vol|v)\s*\d{1,3}|第\s*\d{1,3}\s*(?:集|部|段|期|节|话|辑|篇|p)|(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|上辑|中辑|下辑|前篇|后篇|前集|后集|续集|续篇|番外篇|完结篇|终章|番外|续|终|完结|上|中|下)(?:\s*\d{1,3})?|[a-z])$`)
-	attachedSeriesMarkerRe   = regexp.MustCompile(`(?i)^(?:\d{1,3}|(?:part|ep|cd|disc|vol)\s*\d{1,3}|第\s*\d{1,3}\s*(?:集|部|段|期|节|话|辑|篇|p)|(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|上辑|中辑|下辑|前篇|后篇|前集|后集|续集|续篇|番外篇|完结篇|终章|番外)(?:\d{1,3})?)$`)
+	attachedSeriesMarkerRe   = regexp.MustCompile(`(?i)^(?:\d{1,3}|(?:part|ep|cd|disc|vol|no|p|v)\s*\d{1,3}|第\s*\d{1,3}\s*(?:集|部|段|期|节|话|辑|篇|p)|(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|上辑|中辑|下辑|前篇|后篇|前集|后集|续集|续篇|番外篇|完结篇|终章|番外)(?:\d{1,3})?)$`)
 	epTrailParenNumRe        = regexp.MustCompile(`(?i)[\(\[（【]\s*(?:(?:p|ep|part|cd|disc|no|vol|v)\s*)?(\d{1,3})\s*[\)\]）】]\s*$`)
 	epTrailCJKSetRe          = regexp.MustCompile(`(?i)第\s*(\d{1,3})\s*(?:集|部|段|期|节|话|辑|篇|p)\s*$`)
 	epTrailSepNumRe          = regexp.MustCompile(`(?i)[\s._\-—–]+(?:(?:p|ep|part|cd|disc|no|vol|v)\s*)?(\d{1,3})\s*$`)
+	epTrailCJKAttachedRe     = regexp.MustCompile(`(?i)[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}](?:ep|part|disc|vol|no|cd|p|v)\s*(\d{1,3})\s*$`)
 	epTrailBracketAdjNumRe   = regexp.MustCompile(`[》】」』）\)\]]\s*(\d{1,3})\s*$`)
 	epTrailSequelWordRe      = regexp.MustCompile(`(?:[\s._\-—–\(\[（【《]+)(续集|续篇|续|番外篇|番外|完结篇|完结|终章|终)[\)\]）】》]*\s*$`)
 	epTrailLetterRe          = regexp.MustCompile(`[\s._\-—–]+([A-Za-z])\s*$`)
@@ -2186,7 +2205,7 @@ func extractSeriesEpisodeOrder(
 	}
 	// Strip trailing tech-only parentheses like "(AI增强4K)" so trailing numbers/parts remain visible.
 	cleaned = strings.TrimSpace(epTrailTechBracketRe.ReplaceAllString(cleaned, ""))
-	for _, re := range []*regexp.Regexp{epTrailParenNumRe, epTrailCJKSetRe, epTrailSepNumRe, epTrailBracketAdjNumRe} {
+	for _, re := range []*regexp.Regexp{epTrailParenNumRe, epTrailCJKSetRe, epTrailSepNumRe, epTrailCJKAttachedRe, epTrailBracketAdjNumRe} {
 		if m := re.FindStringSubmatch(cleaned); len(m) == 2 {
 			if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 && n <= 999 {
 				return 1, n, true
@@ -2984,21 +3003,26 @@ func planCleanDirectoryTree(
 					part:   cv.part,
 				}
 			}
-			targets := planCleanVideoTargetNames(
-				specs,
-				node.rawName,
-				nodeIsDir,
-				node.cleanName,
-				normNode,
-				normFullNode,
-				isRoot && opts.preferRootTitle,
-				len(partMap),
-				maxLen,
-				opts.cfg,
-				opts.aliases,
-				opts.trackAliasHits,
-				opts.incrementHit,
-			)
+			var targets []string
+			if isRoot && len(ordered) == 1 && opts.singleVideoTargetName != "" {
+				targets = []string{opts.singleVideoTargetName}
+			} else {
+				targets = planCleanVideoTargetNames(
+					specs,
+					node.rawName,
+					nodeIsDir,
+					node.cleanName,
+					normNode,
+					normFullNode,
+					isRoot && opts.preferRootTitle,
+					len(partMap),
+					maxLen,
+					opts.cfg,
+					opts.aliases,
+					opts.trackAliasHits,
+					opts.incrementHit,
+				)
+			}
 			for i, cv := range ordered {
 				recordVideoTarget(cv, outSubDir, targets[i])
 			}
@@ -3351,6 +3375,22 @@ func buildCleanPlan(
 		}
 	}
 
+	var sharedSingleVideoTarget string
+	if !entry.IsDir && len(qualifyingVideos) == 1 && manualOverride == "" && strings.TrimSpace(opts.GroupFolderTitle) == "" && len(partMap) < 2 && !titleTranslated {
+		matcher := opts.CleanMatcher
+		if matcher == nil {
+			matcher = newCleanTargetMatcher(nil, cfg, opts.Aliases)
+		}
+		matchLibRef := libDir
+		if strings.EqualFold(strings.TrimSpace(plan.OrganizeMode), config.OrganizeModeInplace) {
+			matchLibRef = ""
+		}
+		if matchedDir, matchedFile, ok := matcher.ResolveCleanSingleFileTarget(ctx, matchLibRef, entry.Name, folderTitle, maxLen); ok && matchedDir != "" && matchedFile != "" {
+			folderTitle = matchedDir
+			sharedSingleVideoTarget = matchedFile
+		}
+	}
+
 	plan.CleanTitle = folderTitle
 	plan.RelDir = folderTitle
 	plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
@@ -3387,16 +3427,17 @@ func buildCleanPlan(
 
 	allowSubDirs := entry.IsDir && !strings.EqualFold(strings.TrimSpace(plan.OrganizeMode), config.OrganizeModeInplace)
 	vidTargets, subTargets := planCleanDirectoryTree(treeVideos, treeSubs, cleanTreePlanOptions{
-		rootRawName:     entry.Name,
-		rootIsDir:       entry.IsDir,
-		rootCleanTitle:  folderTitle,
-		preferRootTitle: manualOverride != "" || plan.AiUsed || titleTranslated,
-		allowSubDirs:    allowSubDirs,
-		maxLen:          maxLen,
-		cfg:             cfg,
-		aliases:         opts.Aliases,
-		trackAliasHits:  opts.TrackAliasHits,
-		incrementHit:    opts.IncrementHit,
+		rootRawName:           entry.Name,
+		rootIsDir:             entry.IsDir,
+		rootCleanTitle:        folderTitle,
+		preferRootTitle:       manualOverride != "" || plan.AiUsed || titleTranslated,
+		singleVideoTargetName: sharedSingleVideoTarget,
+		allowSubDirs:          allowSubDirs,
+		maxLen:                maxLen,
+		cfg:                   cfg,
+		aliases:               opts.Aliases,
+		trackAliasHits:        opts.TrackAliasHits,
+		incrementHit:          opts.IncrementHit,
 	})
 
 	keptIDs := make(map[string]struct{}, len(vidTargets)+len(subTargets))

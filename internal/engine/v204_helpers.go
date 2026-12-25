@@ -676,9 +676,16 @@ func groupDirectoryEntries(
 				}
 				si := cleaner.ParseSerialVideoWithOptions(e.Name, cfg.Words, cfg.Words.NormalizeSimplified)
 				hasKW := cleaner.HasMeaningfulKeyword(e.Name, cfg.Words, cfg.Words.NormalizeSimplified)
-				gKey, gTitle, hadTrail := cleaner.ExtractGroupKeyword(e.Name, cfg.Words, cleaner.CleanOptions{
+				cleanOpts := cleaner.CleanOptions{
 					NormalizeSimplified: cfg.Words.NormalizeSimplified,
-				})
+				}
+				gKey, gTitle, hadTrail := cleaner.ExtractGroupKeyword(e.Name, cfg.Words, cleanOpts)
+				if ep := cleaner.ExtractSeriesEpisode(e.Name, cfg.Words, cleanOpts); ep.IsSeries && ep.SeriesKey != "" && ep.SeriesTitle != "" &&
+					!isCleanLibraryMergeStopword(ep.SeriesTitle, cfg.Words, cfg.Words.NormalizeSimplified) {
+					gKey = ep.SeriesKey
+					gTitle = ep.SeriesTitle
+					hadTrail = true
+				}
 				looseClean = append(looseClean, looseVideoInfo{
 					idx:          i,
 					entry:        e,

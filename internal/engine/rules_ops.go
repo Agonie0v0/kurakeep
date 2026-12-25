@@ -150,7 +150,23 @@ func computePlanFingerprint(rawName string, plan *resourcePlan) string {
 		}
 		return mt + ":" + num
 	}
-	return cleaner.ComputeCNFingerprint(rawName, strings.TrimSpace(plan.CleanTitle))
+	cleanTitle := strings.TrimSpace(plan.CleanTitle)
+	var videoMoves []fileMovePlan
+	for _, mv := range plan.Moves {
+		if cleaner.IsVideo(mv.Source.Name) || cleaner.IsVideo(mv.TargetName) {
+			videoMoves = append(videoMoves, mv)
+		}
+	}
+	if len(videoMoves) == 1 && cleaner.IsVideo(rawName) {
+		targetName := strings.TrimSpace(videoMoves[0].TargetName)
+		ext := filepathExtLower(targetName)
+		stem := strings.TrimSpace(strings.TrimSuffix(targetName, ext))
+		if stem != "" && normalizeCompactFold(stem) != normalizeCompactFold(cleanTitle) {
+			combined := strings.TrimSpace(cleanTitle + " " + stem)
+			return cleaner.ComputeCNFingerprint(rawName, combined)
+		}
+	}
+	return cleaner.ComputeCNFingerprint(rawName, cleanTitle)
 }
 
 func appendUniqueFold(list []string, val string) ([]string, bool) {

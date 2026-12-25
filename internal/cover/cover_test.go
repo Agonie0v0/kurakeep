@@ -1189,6 +1189,16 @@ func TestFakeMediaBinHelper(t *testing.T) {
 		} else {
 			os.Exit(1)
 		}
+	case "short_video_eof_fallback":
+		ssNum, parseErr := strconv.ParseFloat(ssVal, 64)
+		if parseErr != nil {
+			os.Exit(1)
+		}
+		if ssNum > 5.0 {
+			// Simulate seeking past EOF on a short clip: exit 0 with empty stdout.
+			os.Exit(0)
+		}
+		img = makeRichImage(640, 360)
 	default:
 		img = makeRichImage(640, 360)
 	}
@@ -1815,6 +1825,117 @@ func TestCaptureBestWithOptions_AntiRiskShortCircuitAndShallowFallback(t *testin
 			if got <= 0 || got > 10.0 {
 				t.Errorf("shallowFallbackTimestamp(%.1f) = %.6f out of (0, 10] bounds", tc.dur, got)
 			}
+		}
+	})
+}
+
+func TestCaptureBestWithOptions_FixedOffsetLowBandwidthMode(t *testing.T) {
+	ffmpegShim, ffprobeShim := makeFakeMediaShims(t)
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer remoteSrv.Close()
+	remoteURL := remoteSrv.URL + "/movie.mp4"
+
+	newCap := func() *Capturer {
+		return &Capturer{
+			FFmpegPath:     ffmpegShim,
+			FFprobePath:    ffprobeShim,
+			ProbeTimeout:   10 * time.Second,
+			CaptureTimeout: 10 * time.Second,
+		}
+	}
+
+	t.Run("single_ffmpeg_zero_ffprobe_and_exact_offset", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			inSec  float64
+			wantSS string
+			wantTS float64
+		}{
+			{name: "custom_10s", inSec: 10.0, wantSS: "10.000", wantTS: 10.0},
+			{name: "custom_25s", inSec: 25.0, wantSS: "25.000", wantTS: 25.0},
+			{name: "clamp_low_to_0_5s", inSec: 0.1, wantSS: "0.500", wantTS: 0.5},
+			{name: "clamp_high_to_600s", inSec: 999.0, wantSS: "600.000", wantTS: 600.0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				logDir := t.TempDir()
+				t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+				t.Setenv("KURAKEEP_FAKE_BIN_MODE", "early_stop_rich")
+				t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+				offset := tc.inSec
+				res, err := newCap().CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+					URL: remoteURL,
+				}, []int{15, 30, 50}, CaptureOptions{
+					CheckAntiFake:  true, // Must be bypassed when FixedOffsetSec is set.
+					FixedOffsetSec: &offset,
+				})
+				if err != nil {
+					t.Fatalf("CaptureBestWithOptions err = %v", err)
+				}
+				if res == nil || res.Image == nil || res.FrameCount != 1 || res.Probe != nil || math.Abs(res.Timestamp-tc.wantTS) > 1e-9 {
+					t.Fatalf("unexpected res: %+v (want ts=%.3f)", res, tc.wantTS)
+				}
+				calls := readFakeBinCalls(t, logDir)
+				if len(calls) != 1 || calls[0].tool != "ffmpeg" || calls[0].ss != tc.wantSS {
+					t.Fatalf("expected 0 ffprobe + 1 ffmpeg with -ss %s, got %+v", tc.wantSS, calls)
+				}
+			})
+		}
+	})
+
+	t.Run("short_video_falls_back_once_to_1_5s_without_ffprobe", func(t *testing.T) {
+		logDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "short_video_eof_fallback")
+		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+		offset := 15.0
+		res, err := newCap().CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			URL: remoteURL,
+		}, []int{15, 30, 50}, CaptureOptions{
+			FixedOffsetSec: &offset,
+		})
+		if err != nil {
+			t.Fatalf("expected 1.5s fallback to succeed, got err = %v", err)
+		}
+		if res == nil || res.Image == nil || res.FrameCount != 1 || res.Probe != nil || math.Abs(res.Timestamp-1.5) > 1e-9 {
+			t.Fatalf("unexpected fallback res: %+v", res)
+		}
+		calls := readFakeBinCalls(t, logDir)
+		if len(calls) != 2 {
+			t.Fatalf("expected exactly 2 ffmpeg calls (15.000 then 1.500) and 0 ffprobe calls, got %+v", calls)
+		}
+		if calls[0].tool != "ffmpeg" || calls[0].ss != "15.000" || calls[1].tool != "ffmpeg" || calls[1].ss != "1.500" {
+			t.Fatalf("unexpected call sequence: %+v", calls)
+		}
+	})
+
+	t.Run("rate_limit_does_not_trigger_fallback", func(t *testing.T) {
+		logDir := t.TempDir()
+		t.Setenv("KURAKEEP_FAKE_BIN_DIR", logDir)
+		t.Setenv("KURAKEEP_FAKE_BIN_MODE", "remote_429")
+		t.Setenv("KURAKEEP_FAKE_SLEEP_MS", "0")
+
+		offset := 10.0
+		res, err := newCap().CaptureBestWithOptions(context.Background(), &storage.DownloadSource{
+			URL: remoteURL,
+		}, []int{15, 30, 50}, CaptureOptions{
+			FixedOffsetSec: &offset,
+		})
+		if err == nil {
+			t.Fatal("expected error on remote 429 rate-limit")
+		}
+		if !IsRateLimitCaptureError(err) {
+			t.Fatalf("expected IsRateLimitCaptureError(err)==true, got %v", err)
+		}
+		if res == nil || res.FrameCount != 0 || res.SuspectReason != "" {
+			t.Fatalf("expected FrameCount=0 and empty SuspectReason, got %+v", res)
+		}
+		calls := readFakeBinCalls(t, logDir)
+		if len(calls) != 1 || calls[0].tool != "ffmpeg" || calls[0].ss != "10.000" {
+			t.Fatalf("expected strictly 1 ffmpeg call with no fallback on 429, got %+v", calls)
 		}
 	})
 }

@@ -800,16 +800,21 @@ func (e *Engine) captureScrapeFallbackFrame(
 		e.logf("WARN", "cover", runID, "获取视频直链失败，跳过无海报刮削条目抽帧回退 (%s): %v", st.RelDir, srcErr)
 		return nil, nil
 	}
+	capOpts := buildCoverCaptureOptions(cfg.Cover, true, false)
 	capRes, _, retryStopErr, capErr := e.captureWithSingleTransientRetry(
 		ctx, client, acc, st.PrimaryFileID, dlOpts, src, cfg.Cover.CapturePercents,
 		func(s *storage.DownloadSource) (*cover.CaptureResult, error) {
-			return e.coverSvc.CaptureBestDetailed(ctx, s, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
+			return e.coverSvc.CaptureBestWithOptions(ctx, s, cfg.Cover.CapturePercents, capOpts)
 		},
 	)
 	if capRes != nil {
 		mergeProbeIntoHistory(hist, st.Quality, capRes.Probe)
 		if capRes.Image != nil {
-			e.logf("INFO", "cover", runID, "刮削无海报已回退视频抽帧封面 (%.1fs): %s", capRes.Timestamp, st.RelDir)
+			if cfg.Cover.CaptureLowBandwidth {
+				e.logf("INFO", "cover", runID, "刮削无海报已回退远程省流抽帧封面 (%.1fs): %s", capRes.Timestamp, st.RelDir)
+			} else {
+				e.logf("INFO", "cover", runID, "刮削无海报已回退视频抽帧封面 (%.1fs): %s", capRes.Timestamp, st.RelDir)
+			}
 			return capRes.Image, retryStopErr
 		}
 	}

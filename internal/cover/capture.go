@@ -36,6 +36,7 @@ type CaptureOptions struct {
 	SkipProbeIfDurationKnown bool
 	LargerProbe              bool
 	ShallowFallbackOnly      bool
+	FixedOffsetSec           *float64
 }
 
 var (
@@ -398,6 +399,65 @@ func (c *Capturer) CaptureBestWithOptions(ctx context.Context, src *storage.Down
 	}
 	if src == nil {
 		return nil, errors.New("视频源为空")
+	}
+	if opts.FixedOffsetSec != nil {
+		offset := *opts.FixedOffsetSec
+		if math.IsNaN(offset) || offset < 0.5 {
+			offset = 0.5
+		} else if offset > 600.0 {
+			offset = 600.0
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		img, err := c.captureAtWithOptions(ctx, src, offset, opts.LargerProbe)
+		if err == nil && img != nil {
+			return &CaptureResult{
+				Image:      img,
+				Timestamp:  offset,
+				FrameCount: 1,
+			}, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if IsRateLimitCaptureError(err) {
+			return &CaptureResult{
+				FrameCount: 0,
+			}, err
+		}
+		lastErr := err
+		if offset > 2.0 {
+			const shallowFallbackSec = 1.5
+			sImg, sErr := c.captureAtWithOptions(ctx, src, shallowFallbackSec, opts.LargerProbe)
+			if sErr == nil && sImg != nil {
+				return &CaptureResult{
+					Image:      sImg,
+					Timestamp:  shallowFallbackSec,
+					FrameCount: 1,
+				}, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if sErr != nil {
+				lastErr = sErr
+			}
+		}
+		if IsRateLimitCaptureError(lastErr) || IsTimeoutCaptureError(lastErr) || errors.Is(lastErr, ErrCaptureTransient) {
+			return &CaptureResult{
+				FrameCount: 0,
+			}, lastErr
+		}
+		const decodeReason = "视频无法解码或文件损坏"
+		res := &CaptureResult{
+			SuspectReason: decodeReason,
+			FrameCount:    0,
+		}
+		if lastErr != nil {
+			return res, fmt.Errorf("%s: %w", decodeReason, lastErr)
+		}
+		return res, errors.New(decodeReason)
 	}
 	if len(percents) == 0 {
 		percents = []int{15, 30, 50}

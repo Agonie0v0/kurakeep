@@ -38,6 +38,7 @@ import {
   MediaAiSection,
   MediaArtworkSection,
   MediaCoverSection,
+  normalizeCaptureOffsetSec,
   parseCapturePercents,
 } from './settings/MediaSection';
 import { DEFAULT_OPENAPI_CONFIG, OpenApiSection } from './settings/OpenApiSection';
@@ -118,6 +119,11 @@ function normalizeScraperConfig(rawCfg: PublicAppConfig): PublicAppConfig {
       watermark_custom_rules:
         rawCfg.artwork?.watermark_custom_rules ?? DEFAULT_ARTWORK_CONFIG.watermark_custom_rules,
     },
+    cover: {
+      ...rawCfg.cover,
+      capture_low_bandwidth: rawCfg.cover?.capture_low_bandwidth ?? true,
+      capture_offset_sec: normalizeCaptureOffsetSec(rawCfg.cover?.capture_offset_sec),
+    },
     openapi: {
       ...DEFAULT_OPENAPI_CONFIG,
       ...(rawCfg.openapi ?? {}),
@@ -189,6 +195,8 @@ function buildCenterPatchSnapshot(
     cover: {
       ...config.cover,
       capture_percents: parseCapturePercents(capturePercentsText),
+      capture_low_bandwidth: config.cover.capture_low_bandwidth ?? true,
+      capture_offset_sec: normalizeCaptureOffsetSec(config.cover.capture_offset_sec),
     },
   };
 

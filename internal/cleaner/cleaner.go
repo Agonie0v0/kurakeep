@@ -104,13 +104,33 @@ var (
 	exportOnlyTokenRe = regexp.MustCompile(`(?i)^(?:source|original|orig|raw|export|output|final|master|main|part|full|copy|rec|record|stream|download|hd|sd|fhd|uhd|topaz|upscale|upscaled|enhanced|encoded|reencode|ahq|amq|alq|ghq|gcg|chf|chr|apo|apf|prob|iris|nyx|rhea|apollo|chronos|proteus|gaia|artemis|theia|dionysus|video|movie|clip|file|media|untitled|default|temp|tmp|unknown|new)$`)
 	exportModelCodeRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:ahq|amq|alq|ghq|gcg|chf|chr|apo|apf|prob|iris|nyx|rhea|apollo|chronos|proteus|gaia|artemis|theia|dionysus|thd|thf|thm|dtv|ddv|dtd)[-_]?\d{1,3}|(?:ahq|amq|alq|ghq|gcg|chf))(?:$|[^a-z0-9])`)
 
-	// Trailing series/part suffixes used to detect same-prefix multi-part collections (e.g. JJ-1/JJ-2, 主播_01/主播_02, JJ-上/JJ-下).
-	seriesTrailNumRe     = regexp.MustCompile(`(?i)^(.+?)[\s._\-—–]+(?:(?:p|ep|part|cd|disc|no|vol|v)\s*)?(\d{1,3})$`)
-	seriesTrailParenRe   = regexp.MustCompile(`^(.+?)\s*[\(\[（【]\s*(\d{1,3})\s*[\)\]）】]$`)
-	seriesTrailCJKSetRe  = regexp.MustCompile(`(?i)^(.+?)[\s._\-—–]*第\s*(\d{1,3})\s*(?:集|部|段|期|节|话|辑|篇|p)$`)
-	seriesTrailCJKPartRe = regexp.MustCompile(`^(.+?)[\s._\-—–]+(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|前篇|后篇|上|中|下)$`)
-	seriesTrailCJKParBRe = regexp.MustCompile(`^(.+?)\s*[\(\[（【]\s*(?:上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|前篇|后篇|上|中|下)\s*[\)\]）】]$`)
-	seriesTrailLetterRe  = regexp.MustCompile(`^(.+?)[\s._\-—–]+([A-Za-z])$`)
+	// Pack / collection count watermarks such as "12V+30P", "12V30P", "30P+12V", "12V 30P", or standalone "12V".
+	// Deliberately never strips standalone "\d+P" so plot keywords like "3P"/"4P"/"5P" remain intact.
+	packCountPairRe  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(\d{1,3}v(?:\s*[+＋&/_-]\s*|\s*)\d{1,3}p|\d{1,3}p\s*[+＋&/_-]\s*\d{1,3}v|\d{1,3}p\d{1,3}v|\d{2,3}p\s+\d{1,3}v)(?:$|[^a-z0-9])`)
+	packVideoCountRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(\d{1,3}v)(?:$|[^a-z0-9])`)
+
+	// Trailing series/part suffixes used to detect same-prefix multi-part collections (e.g. JJ-1/JJ-2, 主播_01/主播_02, JJ-上/JJ-下, 丝足玩家V86).
+	seriesTrailNumRe         = regexp.MustCompile(`(?i)^(.+?)[\s._\-—–]+(?:(?:p|ep|part|cd|disc|no|vol|v)\s*)?(\d{1,3})$`)
+	seriesTrailCJKAttachedRe = regexp.MustCompile(`(?i)^(.*[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}])(?:ep|part|disc|vol|no|cd|p|v)\s*(\d{1,3})$`)
+	seriesTrailParenRe       = regexp.MustCompile(`^(.+?)\s*[\(\[（【]\s*(\d{1,3})\s*[\)\]）】]$`)
+	seriesTrailCJKSetRe      = regexp.MustCompile(`(?i)^(.+?)[\s._\-—–]*第\s*(\d{1,3})\s*(?:集|部|段|期|节|话|辑|篇|p)$`)
+	seriesTrailCJKPartRe     = regexp.MustCompile(`^(.+?)[\s._\-—–]+(上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|前篇|后篇|上|中|下)$`)
+	seriesTrailCJKParBRe     = regexp.MustCompile(`^(.+?)\s*[\(\[（【]\s*(上集|中集|下集|上部|中部|下部|上篇|中篇|下篇|前篇|后篇|上|中|下)\s*[\)\]）】]$`)
+	seriesTrailLetterRe      = regexp.MustCompile(`^(.+?)[\s._\-—–]+([A-Za-z])$`)
+
+	// Inline CJK series name + explicit episode marker (V/EP/Part/Vol + digits) + independent subtitle.
+	seriesInlineCJKRe = regexp.MustCompile(`(?i)^([\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}][\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}\s]{0,14}[\p{Han}\p{Hiragana}\p{Katakana}\p{Hangul}])[\s._\-—–]*(?:ep|part|vol|v)\s*(\d{1,3})(.+)$`)
+
+	seriesPrefixStopwords = map[string]struct{}{
+		"合集": {}, "特辑": {}, "视频": {}, "新作": {}, "原版": {}, "最新": {},
+		"资源": {}, "影片": {}, "合辑": {}, "全集": {}, "精选": {}, "新增作品": {},
+		"未命名": {}, "未命名视频": {}, "第": {}, "新片": {}, "首发": {}, "独家": {},
+		"重磅": {}, "正片": {}, "作品": {}, "系列": {},
+	}
+
+	singleQuantifierOrVersion = map[string]struct{}{
+		"版": {}, "集": {}, "部": {}, "期": {}, "篇": {}, "季": {}, "话": {}, "辑": {}, "段": {}, "节": {},
+	}
 
 	bracketRe         = regexp.MustCompile(`[【\[「『（(｟{]([^】\]」』）)｠}]*)[】\]」』）)｠}]`)
 	emojiRe           = regexp.MustCompile(`[\x{1F000}-\x{1FAFF}\x{2600}-\x{27BF}\x{2190}-\x{21FF}\x{FE0F}\x{200D}]`)
@@ -291,6 +311,30 @@ func stripPlatformWatermarks(s string) string {
 	}
 	candidate := platformWatermarkRe.ReplaceAllString(s, " ")
 	if strings.TrimSpace(sepRe.ReplaceAllString(candidate, " ")) == "" {
+		return s
+	}
+	return candidate
+}
+
+func hasAnyLetterOrDigit(s string) bool {
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripPackCountTags strips collection/pack count watermarks such as "12V+30P", "12V30P",
+// "30P+12V", "12V 30P", and standalone "\d{1,3}V" while leaving standalone "\d+P" untouched
+// (protecting plot terms like "3P"/"4P"/"5P") and keeping pure count filenames like "12V.mp4".
+func stripPackCountTags(s string) string {
+	if !packCountPairRe.MatchString(s) && !packVideoCountRe.MatchString(s) {
+		return s
+	}
+	candidate := stripCaptureGroup1(s, packCountPairRe)
+	candidate = stripCaptureGroup1(candidate, packVideoCountRe)
+	if !hasAnyLetterOrDigit(candidate) {
 		return s
 	}
 	return candidate
@@ -709,11 +753,12 @@ func cleanNameCore(raw string, maxLen int, words config.WordsConfig, opts CleanO
 		return match
 	})
 
-	// 3) Strip domains, tech specs, Topaz model codes, ad/custom tokens, dates, machine noise, and emojis.
+	// 3) Strip domains, tech specs, Topaz model codes, ad/custom tokens, dates, machine noise, pack count tags, and emojis.
 	text = stripNoise(text, customTokRe)
 	text = stripPreDateNoise(text)
 	text = stripDates(text)
 	text = stripMachineNoise(text, true)
+	text = stripPackCountTags(text)
 	text = emojiRe.ReplaceAllString(text, " ")
 
 	// 4) Strip trailing duplicate download copy indices like "(1)" / "(2)" when real title precedes them.
@@ -862,8 +907,77 @@ func HasMeaningfulKeyword(raw string, words config.WordsConfig, normalizeSimplif
 	return false
 }
 
+func countCJKRunes(s string) int {
+	n := 0
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) ||
+			unicode.Is(unicode.Hiragana, r) ||
+			unicode.Is(unicode.Katakana, r) ||
+			unicode.Is(unicode.Hangul, r) {
+			n++
+		}
+	}
+	return n
+}
+
+func countEffectiveRunes(s string) int {
+	n := 0
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			n++
+		}
+	}
+	return n
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isSeriesStopword(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return true
+	}
+	if _, ok := seriesPrefixStopwords[trimmed]; ok {
+		return true
+	}
+	compact := compactGroupKey(trimmed)
+	if compact == "" {
+		return true
+	}
+	_, ok := seriesPrefixStopwords[compact]
+	return ok
+}
+
+func isValidCJKAttachedPrefix(rawPrefix string) bool {
+	cleaned := strings.Trim(strings.TrimSpace(sepRe.ReplaceAllString(rawPrefix, " ")), " -._")
+	cleaned = stripLeadingPromos(cleaned)
+	cleaned = strings.Trim(strings.TrimSpace(cleaned), " -._")
+	if cleaned == "" || isAllDigits(compactGroupKey(cleaned)) || isSeriesStopword(cleaned) {
+		return false
+	}
+	if countCJKRunes(cleaned) >= 2 {
+		return true
+	}
+	for _, tok := range strings.Fields(cleaned) {
+		if isMeaningfulASCIIWord(tok) {
+			return true
+		}
+	}
+	return false
+}
+
 // ExtractSeriesPrefix detects filenames of the form "<prefix>-1", "<prefix>_02", "<prefix>(1)",
-// "<prefix> 第1集", "<prefix>-上", or "<prefix>-A" and returns a normalized compact prefix key
+// "<prefix> 第1集", "<prefix>-上", "<prefix>V86", or "<prefix>-A" and returns a normalized compact prefix key
 // suitable for grouping same-prefix multi-part videos inside a folder.
 func ExtractSeriesPrefix(raw string, words config.WordsConfig, normalizeSimplified bool) (string, bool) {
 	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
@@ -890,6 +1004,7 @@ func ExtractSeriesPrefix(raw string, words config.WordsConfig, normalizeSimplifi
 	})
 	text = stripNoise(text, customTokRe)
 	text = stripCaptureGroup1(text, exportModelCodeRe)
+	text = stripPackCountTags(text)
 	text = strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
 	if text == "" {
 		return "", false
@@ -907,6 +1022,13 @@ func ExtractSeriesPrefix(raw string, words config.WordsConfig, normalizeSimplifi
 		prefix = seriesTrailCJKPartRe.FindStringSubmatch(text)[1]
 	case seriesTrailNumRe.MatchString(text):
 		prefix = seriesTrailNumRe.FindStringSubmatch(text)[1]
+	case seriesTrailCJKAttachedRe.MatchString(text):
+		m := seriesTrailCJKAttachedRe.FindStringSubmatch(text)
+		if n, err := strconv.Atoi(m[2]); err == nil && n >= 1 && n <= 999 && isValidCJKAttachedPrefix(m[1]) {
+			prefix = m[1]
+		} else {
+			return "", false
+		}
 	case seriesTrailLetterRe.MatchString(text):
 		prefix = seriesTrailLetterRe.FindStringSubmatch(text)[1]
 	default:
@@ -915,18 +1037,7 @@ func ExtractSeriesPrefix(raw string, words config.WordsConfig, normalizeSimplifi
 
 	prefix = strings.TrimSpace(sepRe.ReplaceAllString(prefix, " "))
 	prefix = strings.ReplaceAll(strings.ToLower(prefix), " ", "")
-	if prefix == "" {
-		return "", false
-	}
-	// Pure digits as prefix (e.g. "2024-01") are not a series prefix.
-	allDigits := true
-	for i := 0; i < len(prefix); i++ {
-		if prefix[i] < '0' || prefix[i] > '9' {
-			allDigits = false
-			break
-		}
-	}
-	if allDigits {
+	if prefix == "" || isAllDigits(prefix) {
 		return "", false
 	}
 	return prefix, true
@@ -1003,21 +1114,7 @@ func compactGroupKey(s string) string {
 	return b.String()
 }
 
-// ExtractGroupKeyword extracts a normalized core subject key and clean display title from raw
-// by stripping ad domains/words, tech-only tags/brackets (e.g. (AI增强4K), 4K, 1080p, HEVC),
-// machine noise, and trailing serial/part/random-hash suffixes.
-// hadTrailingSuffix reports whether a trailing serial/part/random-hash/export token was peeled off
-// (distinguishing multi-clip series like "温泉旅行_a1b2.mp4"+"温泉旅行_c3d4.mp4" from identical-stem
-// format duplicates like "影片.mp4"+"影片.mkv").
-// Pure random hashes, bare serials, and export-only filenames return ("", "", false).
-func ExtractGroupKeyword(raw string, words config.WordsConfig, opts CleanOptions) (groupKey string, displayTitle string, hadTrailingSuffix bool) {
-	if ParseSerialVideoWithOptions(raw, words, opts.NormalizeSimplified).IsSerial {
-		return "", "", false
-	}
-	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
-		words = config.DefaultWords()
-	}
-
+func preprocessGroupText(raw string, words config.WordsConfig, opts CleanOptions) string {
 	stem, _ := stripKnownExt(raw)
 	text := norm.NFKC.String(stem)
 	if opts.NormalizeSimplified {
@@ -1026,7 +1123,7 @@ func ExtractGroupKeyword(raw string, words config.WordsConfig, opts CleanOptions
 	customTokRe := buildTokenRegex(words, opts.NormalizeSimplified)
 
 	// 1. Strip spam/ad brackets and tech-only brackets (e.g. (AI增强4K), [4K 60fps]), while keeping
-	// trailing index parentheses like "(1)" / "(上)" for peeling in step 3.
+	// trailing index parentheses like "(1)" / "(上)" for peeling.
 	text = bracketRe.ReplaceAllStringFunc(text, func(match string) string {
 		sub := bracketRe.FindStringSubmatch(match)
 		if len(sub) < 2 {
@@ -1063,8 +1160,8 @@ func ExtractGroupKeyword(raw string, words config.WordsConfig, opts CleanOptions
 		return " " + inner + " "
 	})
 
-	// 2. Strip ads, tech tokens, export model codes, dates, machine noise, and emojis while keeping
-	// decimal dots (e.g. "2.8私信") and separators for trailing-suffix detection.
+	// 2. Strip ads, tech tokens, export model codes, dates, machine noise, pack count tags,
+	// and emojis while keeping decimal dots (e.g. "2.8私信") and separators for trailing-suffix detection.
 	text = stripNoise(text, customTokRe)
 	text = stripCaptureGroup1(text, exportModelCodeRe)
 	text = stripPreDateNoise(text)
@@ -1072,8 +1169,27 @@ func ExtractGroupKeyword(raw string, words config.WordsConfig, opts CleanOptions
 	text = stripCaptureGroup1(text, timecodeRe)
 	text = stripCaptureGroup1(text, numericChainRe)
 	text = stripCaptureGroup1(text, clipSegRe)
+	text = stripPackCountTags(text)
 	text = emojiRe.ReplaceAllString(text, " ")
-	text = strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
+	return strings.TrimSpace(spaceRe.ReplaceAllString(text, " "))
+}
+
+// ExtractGroupKeyword extracts a normalized core subject key and clean display title from raw
+// by stripping ad domains/words, tech-only tags/brackets (e.g. (AI增强4K), 4K, 1080p, HEVC),
+// machine noise, and trailing serial/part/random-hash suffixes.
+// hadTrailingSuffix reports whether a trailing serial/part/random-hash/export token was peeled off
+// (distinguishing multi-clip series like "温泉旅行_a1b2.mp4"+"温泉旅行_c3d4.mp4" from identical-stem
+// format duplicates like "影片.mp4"+"影片.mkv").
+// Pure random hashes, bare serials, and export-only filenames return ("", "", false).
+func ExtractGroupKeyword(raw string, words config.WordsConfig, opts CleanOptions) (groupKey string, displayTitle string, hadTrailingSuffix bool) {
+	if ParseSerialVideoWithOptions(raw, words, opts.NormalizeSimplified).IsSerial {
+		return "", "", false
+	}
+	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
+		words = config.DefaultWords()
+	}
+
+	text := preprocessGroupText(raw, words, opts)
 	if text == "" {
 		return "", "", false
 	}
@@ -1099,6 +1215,12 @@ func ExtractGroupKeyword(raw string, words config.WordsConfig, opts CleanOptions
 		case seriesTrailNumRe.MatchString(cur):
 			next = seriesTrailNumRe.FindStringSubmatch(cur)[1]
 			strippedTrail = true
+		case seriesTrailCJKAttachedRe.MatchString(cur):
+			m := seriesTrailCJKAttachedRe.FindStringSubmatch(cur)
+			if n, err := strconv.Atoi(m[2]); err == nil && n >= 1 && n <= 999 && isValidCJKAttachedPrefix(m[1]) {
+				next = m[1]
+				strippedTrail = true
+			}
 		case seriesTrailLetterRe.MatchString(cur):
 			next = seriesTrailLetterRe.FindStringSubmatch(cur)[1]
 			strippedTrail = true
@@ -1163,21 +1285,204 @@ func ExtractGroupKeyword(raw string, words config.WordsConfig, opts CleanOptions
 	}
 
 	key := compactGroupKey(text)
-	if key == "" {
-		return "", "", false
-	}
-	// Reject pure-digit keys (e.g. "202401").
-	allDigits := true
-	for _, r := range key {
-		if r < '0' || r > '9' {
-			allDigits = false
-			break
-		}
-	}
-	if allDigits {
+	if key == "" || isAllDigits(key) {
 		return "", "", false
 	}
 	return key, text, strippedTrail
+}
+
+// SeriesEpisodeInfo describes a clean-pipeline filename that belongs to a named multi-episode series.
+type SeriesEpisodeInfo struct {
+	IsSeries      bool   `json:"is_series"`
+	SeriesKey     string `json:"series_key,omitempty"`
+	SeriesTitle   string `json:"series_title,omitempty"`
+	EpisodeOrder  int    `json:"episode_order,omitempty"`
+	EpisodeLabel  string `json:"episode_label,omitempty"`
+	SubtitleTitle string `json:"subtitle_title,omitempty"`
+}
+
+func parseCJKPartEpisode(part string) (order int, label string) {
+	switch part {
+	case "上", "上集", "上部", "上辑", "上篇":
+		return 1, "上"
+	case "中", "中集", "中部", "中辑", "中篇":
+		return 2, "中"
+	case "下", "下集", "下部", "下辑", "下篇":
+		return 3, "下"
+	case "前篇", "前集":
+		return 1, "前篇"
+	case "后篇", "后集":
+		return 2, "后篇"
+	default:
+		return 0, part
+	}
+}
+
+func cleanSeriesTitle(rawPrefix string, opts CleanOptions) string {
+	t := videoNoiseSepRe.ReplaceAllString(rawPrefix, " ")
+	t = strings.TrimSpace(spaceRe.ReplaceAllString(t, " "))
+	fields := strings.Fields(t)
+	kept := make([]string, 0, len(fields))
+	for _, tok := range fields {
+		tok = strings.Trim(tok, "-._")
+		if tok == "" || isGarbageToken(tok) || exportOnlyTokenRe.MatchString(tok) {
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	t = strings.Trim(strings.Join(kept, " "), " -._")
+	t = stripLeadingPromos(t)
+	t = strings.Trim(t, " -._")
+	if t == "" {
+		return ""
+	}
+	if len(opts.Aliases) > 0 {
+		t = strings.TrimSpace(applyTitleAliases(t, opts.Aliases, opts.NormalizeSimplified))
+	}
+	return t
+}
+
+func isValidSeriesTitle(title string, words config.WordsConfig, normalizeSimplified bool) bool {
+	if title == "" {
+		return false
+	}
+	key := compactGroupKey(title)
+	if key == "" || isAllDigits(key) || isSeriesStopword(title) {
+		return false
+	}
+	if countCJKRunes(title) >= 2 || isShortCleanASCIIPrefix(title) || HasMeaningfulKeyword(title, words, normalizeSimplified) {
+		return true
+	}
+	return false
+}
+
+// ExtractSeriesEpisode detects whether a clean-pipeline filename belongs to a named multi-episode series,
+// either as a pure numbered/labeled episode (e.g. "丝足玩家V86.mp4", "主播小美_02.mp4", "JJ-A.mp4")
+// or as a named CJK series + explicit episode marker + independent plot subtitle
+// (e.g. "丝足玩家V77瑜伽人妻日常，锻炼后换上丝袜让主人玩弄.mp4").
+func ExtractSeriesEpisode(raw string, words config.WordsConfig, opts CleanOptions) SeriesEpisodeInfo {
+	if ParseSerialVideoWithOptions(raw, words, opts.NormalizeSimplified).IsSerial {
+		return SeriesEpisodeInfo{}
+	}
+	if words.AdWords == nil && words.BracketHints == nil && words.TechTokens == nil {
+		words = config.DefaultWords()
+	}
+
+	text := preprocessGroupText(raw, words, opts)
+	cur := strings.Trim(strings.TrimSpace(text), " -._")
+	if cur == "" {
+		return SeriesEpisodeInfo{}
+	}
+
+	// Case A: explicit trailing episode number/label without an independent subtitle.
+	var (
+		rawPrefix    string
+		episodeOrder int
+		episodeLabel string
+		matchedA     bool
+	)
+	switch {
+	case seriesTrailParenRe.MatchString(cur):
+		m := seriesTrailParenRe.FindStringSubmatch(cur)
+		if n, err := strconv.Atoi(m[2]); err == nil && n >= 1 && n <= 999 {
+			rawPrefix, episodeOrder, matchedA = m[1], n, true
+		}
+	case seriesTrailCJKParBRe.MatchString(cur):
+		m := seriesTrailCJKParBRe.FindStringSubmatch(cur)
+		order, label := parseCJKPartEpisode(m[2])
+		rawPrefix, episodeOrder, episodeLabel, matchedA = m[1], order, label, true
+	case seriesTrailCJKSetRe.MatchString(cur):
+		m := seriesTrailCJKSetRe.FindStringSubmatch(cur)
+		if n, err := strconv.Atoi(m[2]); err == nil && n >= 1 && n <= 999 {
+			rawPrefix, episodeOrder, matchedA = m[1], n, true
+		}
+	case seriesTrailCJKPartRe.MatchString(cur):
+		m := seriesTrailCJKPartRe.FindStringSubmatch(cur)
+		order, label := parseCJKPartEpisode(m[2])
+		rawPrefix, episodeOrder, episodeLabel, matchedA = m[1], order, label, true
+	case seriesTrailNumRe.MatchString(cur):
+		m := seriesTrailNumRe.FindStringSubmatch(cur)
+		if n, err := strconv.Atoi(m[2]); err == nil && n >= 1 && n <= 999 {
+			rawPrefix, episodeOrder, matchedA = m[1], n, true
+		}
+	case seriesTrailCJKAttachedRe.MatchString(cur):
+		m := seriesTrailCJKAttachedRe.FindStringSubmatch(cur)
+		if n, err := strconv.Atoi(m[2]); err == nil && n >= 1 && n <= 999 && isValidCJKAttachedPrefix(m[1]) {
+			rawPrefix, episodeOrder, matchedA = m[1], n, true
+		}
+	case seriesTrailLetterRe.MatchString(cur):
+		m := seriesTrailLetterRe.FindStringSubmatch(cur)
+		upper := strings.ToUpper(m[2])
+		rawPrefix, episodeOrder, episodeLabel, matchedA = m[1], int(upper[0]-'A')+1, upper, true
+	}
+
+	if matchedA {
+		title := cleanSeriesTitle(rawPrefix, opts)
+		if isValidSeriesTitle(title, words, opts.NormalizeSimplified) {
+			return SeriesEpisodeInfo{
+				IsSeries:     true,
+				SeriesKey:    compactGroupKey(title),
+				SeriesTitle:  title,
+				EpisodeOrder: episodeOrder,
+				EpisodeLabel: episodeLabel,
+			}
+		}
+		return SeriesEpisodeInfo{}
+	}
+
+	// Case B: CJK series name + explicit V/EP/Part/Vol + episode number + independent plot subtitle.
+	inlineProbe := strings.Trim(stripLeadingPromos(cur), " -._")
+	if m := seriesInlineCJKRe.FindStringSubmatch(inlineProbe); len(m) == 4 {
+		rawSeries := strings.TrimSpace(m[1])
+		order, err := strconv.Atoi(m[2])
+		rest := m[3]
+		if err != nil || order < 1 || order > 999 || rest == "" {
+			return SeriesEpisodeInfo{}
+		}
+		// Reject split 4+ digit numbers (e.g. V2024...) or decimal versions (e.g. v2.1...).
+		if isASCIIDigitRune(rune(rest[0])) || (rest[0] == '.' && len(rest) > 1 && isASCIIDigitRune(rune(rest[1]))) {
+			return SeriesEpisodeInfo{}
+		}
+
+		cjkCount := countCJKRunes(rawSeries)
+		if cjkCount < 2 || cjkCount > 12 || isSeriesStopword(rawSeries) {
+			return SeriesEpisodeInfo{}
+		}
+		seriesTitle := cleanSeriesTitle(rawSeries, opts)
+		if seriesTitle == "" || isSeriesStopword(seriesTitle) {
+			return SeriesEpisodeInfo{}
+		}
+		seriesCJK := countCJKRunes(seriesTitle)
+		if seriesCJK < 2 || seriesCJK > 12 {
+			return SeriesEpisodeInfo{}
+		}
+
+		trimmedRest := strings.Trim(strings.TrimSpace(rest), " -._—–·•|/\\:：;；,，、~～!！?？")
+		if trimmedRest == "" {
+			return SeriesEpisodeInfo{}
+		}
+		if _, isQuant := singleQuantifierOrVersion[trimmedRest]; isQuant {
+			return SeriesEpisodeInfo{}
+		}
+
+		subtitle := CleanVideoNameWithOptions(trimmedRest, 60, words, opts)
+		if subtitle == "" || countEffectiveRunes(subtitle) < 2 {
+			return SeriesEpisodeInfo{}
+		}
+		if !HasMeaningfulKeyword(subtitle, words, opts.NormalizeSimplified) {
+			return SeriesEpisodeInfo{}
+		}
+
+		return SeriesEpisodeInfo{
+			IsSeries:      true,
+			SeriesKey:     compactGroupKey(seriesTitle),
+			SeriesTitle:   seriesTitle,
+			EpisodeOrder:  order,
+			SubtitleTitle: subtitle,
+		}
+	}
+
+	return SeriesEpisodeInfo{}
 }
 
 // SerialInfo describes a video filename that carries only an episode/index marker rather than full title keywords.

@@ -1382,6 +1382,8 @@ export interface CoverConfig {
   prefer_bundled_image: boolean;
   capture_enabled: boolean;
   capture_percents: number[];
+  capture_low_bandwidth?: boolean;
+  capture_offset_sec?: number;
   generate_fanart: boolean;
   cd2_http_base_url: string;
   local_mount_prefix: string;

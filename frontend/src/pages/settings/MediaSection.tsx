@@ -102,6 +102,19 @@ export function parseCapturePercents(raw: string): number[] {
   return out.length > 0 ? out : [15, 30, 50];
 }
 
+export function normalizeCaptureOffsetSec(raw?: number): number {
+  return Number.isFinite(raw) && (raw ?? 0) > 0
+    ? Math.min(600, Math.max(1, Math.round(raw!)))
+    : 10;
+}
+
+const CAPTURE_OFFSET_PRESETS = [5, 10, 30, 60] as const;
+const CAPTURE_PERCENT_PRESETS = [
+  { value: '5', label: '5%' },
+  { value: '10', label: '10%' },
+  { value: '15, 30, 50', label: '默认 15/30/50%' },
+] as const;
+
 const COVER_MODE_OPTIONS = [
   { value: 'local_strm', label: '本地 STRM' },
   { value: 'cloud', label: '回传网盘' },
@@ -1137,6 +1150,9 @@ export function MediaCoverSection({
   onCapturePercentsChange,
 }: MediaCoverSectionProps) {
   void ffmpegAvailable;
+  const lowBandwidth = config.cover.capture_low_bandwidth ?? true;
+  const offsetSec = normalizeCaptureOffsetSec(config.cover.capture_offset_sec);
+  const normalizedPercents = parseCapturePercents(capturePercentsText).join(', ');
   const updateCover = (patch: Partial<CoverConfig>) => {
     onChange({ ...config, cover: { ...config.cover, ...patch } });
   };
@@ -1161,10 +1177,21 @@ export function MediaCoverSection({
         />
         <SwitchRow
           title="没有图片时从视频截图"
-          desc="将从云盘读取三处视频片段。"
+          desc={
+            lowBandwidth
+              ? '省流模式：仅从片头指定位置读取 1 帧。'
+              : '百分比模式：探测时长后按设定进度抽帧择优。'
+          }
           checked={config.cover.capture_enabled}
           onChange={(v) => updateCover({ capture_enabled: v })}
           ariaLabel="没有图片时从视频截图"
+        />
+        <SwitchRow
+          title="省流抽帧模式（推荐）"
+          desc="跳过时长探测，仅从片头指定位置截 1 帧即断开，大幅降低 CD2 预读下载。"
+          checked={lowBandwidth}
+          onChange={(v) => updateCover({ capture_low_bandwidth: v })}
+          ariaLabel="启用省流抽帧模式"
         />
         <SwitchRow
           title="生成背景图"
@@ -1181,7 +1208,11 @@ export function MediaCoverSection({
         />
         <SwitchRow
           title="标记疑似静止画面"
-          desc="对比三张截图，画面相同时提醒。"
+          desc={
+            lowBandwidth
+              ? '当前处于省流模式（仅截 1 帧），关闭省流模式后才会对比三张截图。'
+              : '对比三张截图，画面相同时提醒。'
+          }
           checked={Boolean(config.cover.anti_fake_enabled)}
           onChange={(v) => updateCover({ anti_fake_enabled: v })}
           ariaLabel="标记疑似静止画面"
@@ -1202,20 +1233,88 @@ export function MediaCoverSection({
           </Field>
         </div>
 
-        <details className="field-span-2 setup-fold">
-          <summary>截图位置与目录</summary>
-          <div className="field-grid">
-            <Field label="截图位置（视频进度百分比）" htmlFor="cfg-cover-percents">
-              <TextInput
-                id="cfg-cover-percents"
-                type="text"
-                mono
-                value={capturePercentsText}
-                onChange={(e) => onCapturePercentsChange(e.target.value)}
-                placeholder="15, 30, 50"
-              />
+        {lowBandwidth ? (
+          <div className="field-span-2">
+            <Field
+              label="片头抽帧位置（秒）"
+              htmlFor="cfg-cover-offset-sec"
+              hint="自定义从片头第几秒截帧（1~600 秒）；若视频短于设定秒数会自动回退到片头 1.5 秒。"
+            >
+              <InlineRow gap="2" wrap>
+                <div style={{ width: '160px' }}>
+                  <NumberUnit
+                    id="cfg-cover-offset-sec"
+                    min={1}
+                    max={600}
+                    fallback={10}
+                    value={offsetSec}
+                    unit="秒"
+                    onChange={(v) =>
+                      updateCover({
+                        capture_offset_sec: normalizeCaptureOffsetSec(v),
+                      })
+                    }
+                  />
+                </div>
+                <div className="u-flex u-wrap u-gap-2">
+                  {CAPTURE_OFFSET_PRESETS.map((sec) => {
+                    const active = offsetSec === sec;
+                    return (
+                      <button
+                        key={sec}
+                        type="button"
+                        className={`chip${active ? ' on' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => updateCover({ capture_offset_sec: sec })}
+                      >
+                        {sec} 秒
+                      </button>
+                    );
+                  })}
+                </div>
+              </InlineRow>
             </Field>
+          </div>
+        ) : (
+          <div className="field-span-2">
+            <Field
+              label="截图位置（视频进度百分比）"
+              htmlFor="cfg-cover-percents"
+              hint="逗号分隔多个位置（1~95），例如 5 或 15, 30, 50；位置越靠前、点数越少越省流。"
+            >
+              <Stack gap="2" className="u-w-full">
+                <TextInput
+                  id="cfg-cover-percents"
+                  type="text"
+                  mono
+                  value={capturePercentsText}
+                  onChange={(e) => onCapturePercentsChange(e.target.value)}
+                  placeholder="15, 30, 50"
+                />
+                <div className="u-flex u-wrap u-gap-2">
+                  {CAPTURE_PERCENT_PRESETS.map((preset) => {
+                    const active = normalizedPercents === preset.value;
+                    return (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        className={`chip${active ? ' on' : ''}`}
+                        aria-pressed={active}
+                        onClick={() => onCapturePercentsChange(preset.value)}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </Stack>
+            </Field>
+          </div>
+        )}
 
+        <details className="field-span-2 setup-fold">
+          <summary>目录与挂载高级设置</summary>
+          <div className="field-grid">
             <Field label="本地 STRM 目录" htmlFor="cfg-cover-strm">
               <TextInput
                 id="cfg-cover-strm"
@@ -1240,7 +1339,11 @@ export function MediaCoverSection({
               />
             </Field>
 
-            <Field label="本地挂载前缀" htmlFor="cfg-cover-mount">
+            <Field
+              label="本地挂载前缀"
+              htmlFor="cfg-cover-mount"
+              hint="使用 CD2 时建议留空以优先走网盘直链，避免触发 CD2 挂载预读下载。"
+            >
               <TextInput
                 id="cfg-cover-mount"
                 type="text"

@@ -477,11 +477,11 @@ func TestCleanRawSourceOverrideStripsAdDomainAndArticlePreservesManualType(t *te
 	if rescraped.PlanStatus != planStatusPlanned {
 		t.Fatalf("expected PlanStatus=planned, got %q (reason=%q)", rescraped.PlanStatus, rescraped.Reason)
 	}
-	if rescraped.PreviewTargetDir != "/media/cn/丝足玩家V9" {
-		t.Fatalf("expected cleaned target dir /media/cn/丝足玩家V9, got %q", rescraped.PreviewTargetDir)
+	if rescraped.PreviewTargetDir != "/media/cn/丝足玩家" {
+		t.Fatalf("expected cleaned series target dir /media/cn/丝足玩家, got %q", rescraped.PreviewTargetDir)
 	}
-	if !strings.Contains(rescraped.PreviewFilesJSON, "丝足玩家V9.mp4") || strings.Contains(rescraped.PreviewFilesJSON, "98T.la") {
-		t.Fatalf("expected cleaned preview file 丝足玩家V9.mp4 without ad domain, got %s", rescraped.PreviewFilesJSON)
+	if !strings.Contains(rescraped.PreviewFilesJSON, "09.mp4") || strings.Contains(rescraped.PreviewFilesJSON, "98T.la") {
+		t.Fatalf("expected cleaned series preview file 09.mp4 without ad domain, got %s", rescraped.PreviewFilesJSON)
 	}
 	if rescraped.ManualTitle != "" {
 		t.Fatalf("expected raw filename not persisted into ManualTitle, got %q", rescraped.ManualTitle)
@@ -501,7 +501,7 @@ func TestCleanRawSourceOverrideStripsAdDomainAndArticlePreservesManualType(t *te
 	if err != nil || len(prep2.Items) != 1 {
 		t.Fatalf("PrepareInboxItems #2 = (%+v, %v)", prep2, err)
 	}
-	if prep2.Items[0].ManualType != "cn" || prep2.Items[0].PlanStatus != planStatusPlanned || prep2.Items[0].PreviewTargetDir != "/media/cn/丝足玩家V9" {
+	if prep2.Items[0].ManualType != "cn" || prep2.Items[0].PlanStatus != planStatusPlanned || prep2.Items[0].PreviewTargetDir != "/media/cn/丝足玩家" {
 		t.Fatalf("PrepareInboxItems #2 clobbered manual Article review: %+v", prep2.Items[0])
 	}
 

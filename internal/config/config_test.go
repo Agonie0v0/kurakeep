@@ -2186,3 +2186,144 @@ func TestArtworkNFOFileModeDefaultNormalizePatchAndResolve(t *testing.T) {
 		t.Fatalf("video mode empty fallback = %q, want movie.nfo", got)
 	}
 }
+
+func TestCoverLowBandwidthAndCaptureOffsetConfig(t *testing.T) {
+	// 1. DefaultConfig values.
+	def := DefaultConfig()
+	if !def.Cover.CaptureLowBandwidth || def.Cover.CaptureOffsetSec != 10 {
+		t.Fatalf("expected default CaptureLowBandwidth=true and CaptureOffsetSec=10, got %+v", def.Cover)
+	}
+	pub := def.ToPublic()
+	if !pub.Cover.CaptureLowBandwidth || pub.Cover.CaptureOffsetSec != 10 {
+		t.Fatalf("expected public CaptureLowBandwidth=true and CaptureOffsetSec=10, got %+v", pub.Cover)
+	}
+
+	// 2. Legacy JSON smooth migration (tested against both zero-value AppConfig and DefaultConfig base).
+	t.Run("legacy_normal_migrates_to_low_bandwidth_true_and_offset_10", func(t *testing.T) {
+		raw := `{"cover":{"enabled":true,"mode":"local_strm","anti_fake_enabled":false}}`
+
+		var fromZero AppConfig
+		if err := json.Unmarshal([]byte(raw), &fromZero); err != nil {
+			t.Fatalf("unmarshal fromZero: %v", err)
+		}
+		if !fromZero.Cover.CaptureLowBandwidth || fromZero.Cover.CaptureOffsetSec != 10 {
+			t.Fatalf("fromZero expected CaptureLowBandwidth=true offset=10, got %+v", fromZero.Cover)
+		}
+		fromZero.Normalize()
+		if !fromZero.Cover.CaptureLowBandwidth || fromZero.Cover.CaptureOffsetSec != 10 {
+			t.Fatalf("fromZero after Normalize unexpected: %+v", fromZero.Cover)
+		}
+
+		fromDef := DefaultConfig()
+		if err := json.Unmarshal([]byte(raw), &fromDef); err != nil {
+			t.Fatalf("unmarshal fromDef: %v", err)
+		}
+		fromDef.Normalize()
+		if !fromDef.Cover.CaptureLowBandwidth || fromDef.Cover.CaptureOffsetSec != 10 {
+			t.Fatalf("fromDef expected CaptureLowBandwidth=true offset=10, got %+v", fromDef.Cover)
+		}
+	})
+
+	t.Run("legacy_with_antifake_enabled_keeps_low_bandwidth_false", func(t *testing.T) {
+		raw := `{"cover":{"enabled":true,"mode":"local_strm","anti_fake_enabled":true}}`
+
+		var fromZero AppConfig
+		if err := json.Unmarshal([]byte(raw), &fromZero); err != nil {
+			t.Fatalf("unmarshal fromZero: %v", err)
+		}
+		if fromZero.Cover.CaptureLowBandwidth || fromZero.Cover.CaptureOffsetSec != 10 {
+			t.Fatalf("fromZero expected CaptureLowBandwidth=false offset=10, got %+v", fromZero.Cover)
+		}
+
+		fromDef := DefaultConfig()
+		if err := json.Unmarshal([]byte(raw), &fromDef); err != nil {
+			t.Fatalf("unmarshal fromDef: %v", err)
+		}
+		if fromDef.Cover.CaptureLowBandwidth || fromDef.Cover.CaptureOffsetSec != 10 {
+			t.Fatalf("fromDef expected CaptureLowBandwidth=false offset=10, got %+v", fromDef.Cover)
+		}
+	})
+
+	t.Run("explicit_low_bandwidth_false_is_preserved", func(t *testing.T) {
+		raw := `{"cover":{"enabled":true,"anti_fake_enabled":false,"capture_low_bandwidth":false,"capture_offset_sec":25}}`
+
+		var fromZero AppConfig
+		if err := json.Unmarshal([]byte(raw), &fromZero); err != nil {
+			t.Fatalf("unmarshal fromZero: %v", err)
+		}
+		fromZero.Normalize()
+		if fromZero.Cover.CaptureLowBandwidth || fromZero.Cover.CaptureOffsetSec != 25 {
+			t.Fatalf("fromZero expected CaptureLowBandwidth=false offset=25, got %+v", fromZero.Cover)
+		}
+
+		fromDef := DefaultConfig()
+		if err := json.Unmarshal([]byte(raw), &fromDef); err != nil {
+			t.Fatalf("unmarshal fromDef: %v", err)
+		}
+		fromDef.Normalize()
+		if fromDef.Cover.CaptureLowBandwidth || fromDef.Cover.CaptureOffsetSec != 25 {
+			t.Fatalf("fromDef expected CaptureLowBandwidth=false offset=25, got %+v", fromDef.Cover)
+		}
+	})
+
+	// 3. Normalize clamping for CaptureOffsetSec.
+	for _, tc := range []struct {
+		in   int
+		want int
+	}{
+		{in: 0, want: 10},
+		{in: -5, want: 10},
+		{in: 1, want: 1},
+		{in: 30, want: 30},
+		{in: 600, want: 600},
+		{in: 999, want: 600},
+	} {
+		cfg := DefaultConfig()
+		cfg.Cover.CaptureOffsetSec = tc.in
+		cfg.Normalize()
+		if cfg.Cover.CaptureOffsetSec != tc.want {
+			t.Fatalf("Normalize CaptureOffsetSec(%d) = %d, want %d", tc.in, cfg.Cover.CaptureOffsetSec, tc.want)
+		}
+	}
+
+	// 4. Patch partial update tests.
+	cfg := DefaultConfig()
+	lowBWFalse := false
+	offset45 := 45
+	cfg.ApplyUpdate(AppConfigPatch{
+		Cover: &CoverConfigPatch{
+			CaptureLowBandwidth: &lowBWFalse,
+			CaptureOffsetSec:    &offset45,
+		},
+	})
+	if cfg.Cover.CaptureLowBandwidth || cfg.Cover.CaptureOffsetSec != 45 {
+		t.Fatalf("expected patched CaptureLowBandwidth=false offset=45, got %+v", cfg.Cover)
+	}
+	if !cfg.Cover.Enabled || !cfg.Cover.CaptureEnabled || !cfg.Cover.GenerateNfo {
+		t.Fatalf("partial cover patch altered untouched fields: %+v", cfg.Cover)
+	}
+
+	// Partial patch omitting new fields preserves existing values.
+	fanartFalse := false
+	cfg.ApplyUpdate(AppConfigPatch{
+		Cover: &CoverConfigPatch{
+			GenerateFanart: &fanartFalse,
+		},
+	})
+	if cfg.Cover.CaptureLowBandwidth || cfg.Cover.CaptureOffsetSec != 45 || cfg.Cover.GenerateFanart {
+		t.Fatalf("partial cover patch unexpectedly modified CaptureLowBandwidth/CaptureOffsetSec: %+v", cfg.Cover)
+	}
+
+	// Out-of-bounds offset in patch is normalized.
+	tooBig := 999
+	lowBWTrue := true
+	cfg.ApplyUpdate(AppConfigPatch{
+		Cover: &CoverConfigPatch{
+			CaptureLowBandwidth: &lowBWTrue,
+			CaptureOffsetSec:    &tooBig,
+		},
+	})
+	if !cfg.Cover.CaptureLowBandwidth || cfg.Cover.CaptureOffsetSec != 600 {
+		t.Fatalf("expected clamped offset=600 and lowBW=true, got %+v", cfg.Cover)
+	}
+}
