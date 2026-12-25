@@ -231,6 +231,36 @@
   box-shadow: 0 0 0 1.5px var(--dyn-b), 0 8px 20px color-mix(in srgb, var(--dyn-b) 16%, transparent);
 }
 
+.prism-browse-scroll {
+  max-height: calc(100dvh - 15.5rem);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
+}
+
+.prism-browse-scroll::-webkit-scrollbar,
+.stitch-review-queue-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.prism-browse-scroll::-webkit-scrollbar-track,
+.stitch-review-queue-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.prism-browse-scroll::-webkit-scrollbar-thumb,
+.stitch-review-queue-scroll::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink-2) 28%, transparent);
+}
+
+.prism-browse-scroll::-webkit-scrollbar-thumb:hover,
+.stitch-review-queue-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink-2) 48%, transparent);
+}
+
 .prism-browse-list {
   display: grid;
 }
@@ -253,6 +283,7 @@
 .stitch-browse-scrape-toggle {
   display: inline-flex;
   align-items: center;
+  gap: 0.5rem;
   padding: 0.375rem 0.875rem;
   flex-shrink: 0;
 }
@@ -306,6 +337,33 @@
   border-radius: 50%;
   background: linear-gradient(135deg, var(--dyn-b), var(--dyn-c));
   box-shadow: 0 0 8px color-mix(in srgb, var(--dyn-b) 60%, transparent);
+}
+
+.prism-sel-assign {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: nowrap;
+}
+
+.prism-sel-cat-select {
+  height: 1.75rem;
+  min-width: 6.25rem;
+  max-width: 9.5rem;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  background: var(--prism-lens-strong);
+  border: 1px solid var(--prism-hairline-hi);
+  color: var(--ink);
+}
+
+.prism-sel-divider {
+  width: 1px;
+  height: 1rem;
+  background: var(--prism-hairline-hi);
+  margin-inline: 0.125rem;
+  flex-shrink: 0;
 }
 
 /* ==================== Screen 3: 离线任务工作台 ==================== */
@@ -589,22 +647,41 @@
 }
 
 .stitch-review-queue-col {
-  display: grid;
+  position: sticky;
+  top: 4.5rem;
+  display: flex;
+  flex-direction: column;
   gap: 0.5625rem;
   min-width: 0;
+  max-height: calc(100dvh - 12.5rem);
 }
 
 .stitch-review-queue-toolbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--sp-2);
+  flex-wrap: wrap;
   padding: 0.5rem 0.875rem;
   border-radius: 16px;
   background: var(--prism-lens);
   backdrop-filter: blur(20px) saturate(180%);
   -webkit-backdrop-filter: blur(20px) saturate(180%);
   border: 1px solid var(--prism-hairline);
+}
+
+.stitch-review-queue-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: 0.5625rem;
+  padding: 0.125rem 0.375rem 0.5rem 0.125rem;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
 }
 
 .stitch-review-card {
@@ -1162,6 +1239,20 @@
   .stitch-split-review {
     grid-template-columns: minmax(0, 1fr);
   }
+  .stitch-review-queue-col {
+    position: static;
+    max-height: none;
+  }
+  .stitch-review-queue-scroll {
+    overflow-y: visible;
+    padding: 0;
+    scrollbar-gutter: auto;
+  }
+  .prism-browse-scroll {
+    max-height: none;
+    overflow-y: visible;
+    scrollbar-gutter: auto;
+  }
   .stitch-review-detail.is-sticky {
     position: static;
     max-height: none;
@@ -1220,5 +1311,11 @@
     bottom: 72px;
     border-radius: 20px;
     padding: 0.5625rem 0.75rem;
+  }
+  .prism-sel-divider {
+    display: none;
+  }
+  .prism-sel-assign {
+    flex-wrap: wrap;
   }
 }

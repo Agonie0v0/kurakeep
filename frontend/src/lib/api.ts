@@ -11,6 +11,10 @@ import type {
   ActorInput,
   ActorSyncResult,
   ActorView,
+  ArchiveExtractCapabilities,
+  ArchiveExtractInspectPayload,
+  ArchiveExtractInspectResponse,
+  ArchiveExtractStartPayload,
   AppConfigPatch,
   ArticleConfig,
   ArticleRule,
@@ -496,8 +500,13 @@ export const api = {
       `/api/review?status=${encodeURIComponent(status)}${limit ? `&limit=${limit}` : ''}`,
     ),
   scanReview: () =>
-    request<{ ok: boolean; scanned: number; items: ReviewItem[] }>('/api/review/scan', {
+    request<{ ok: boolean; scanned: number; pruned?: number; items: ReviewItem[] }>('/api/review/scan', {
       method: 'POST',
+    }),
+  startBatchAssignReview: (ids: number[], type: string, title?: string) =>
+    request<BgTaskSnapshot>('/api/review/batch-assign/start', {
+      method: 'POST',
+      body: JSON.stringify({ ids, type, ...(title !== undefined ? { title } : {}) }),
     }),
   rescrapeReview: async (
     id: number,
@@ -972,6 +981,18 @@ export const api = {
     request<ExplorerOpResponse>('/api/explorer/sync', {
       method: 'POST',
       body: JSON.stringify({ ref }),
+    }),
+  getExtractCapabilities: () =>
+    request<ArchiveExtractCapabilities>('/api/explorer/extract/capabilities'),
+  inspectExplorerExtract: (payload: ArchiveExtractInspectPayload) =>
+    request<ArchiveExtractInspectResponse>('/api/explorer/extract/inspect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  startExplorerExtract: (payload: ArchiveExtractStartPayload) =>
+    request<BgTaskSnapshot>('/api/explorer/extract/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   // Built-in multi-source scraper and translator

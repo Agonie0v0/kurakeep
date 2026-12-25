@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  FileArchive,
   FolderOpen,
   Link2,
   Lock,
@@ -534,7 +535,8 @@ export function InboxPreviewPanel({
                 size="xs"
                 variant="secondary"
                 loading={busyAction === 'rescrape'}
-                disabled={isBusy}
+                disabled={isBusy || isUnclassified}
+                title={isUnclassified ? '请先在下方选择目标类型' : undefined}
                 onClick={() => onRescrape()}
               >
                 <RotateCw size={12} aria-hidden="true" />
@@ -764,7 +766,7 @@ export function InboxPreviewPanel({
                 aria-label={isTpdb ? 'TPDB 搜索标题' : '手动标题'}
                 onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !isBusy) onRescrape();
+                  if (e.key === 'Enter' && !isBusy && !isUnclassified) onRescrape();
                 }}
               />
             </label>
@@ -1229,11 +1231,18 @@ export function InboxPreviewPanel({
             <Button
               size="sm"
               loading={busyAction === 'rescrape'}
-              disabled={isBusy}
+              disabled={isBusy || isUnclassified}
+              title={isUnclassified ? '请先在上方选择目标类型' : undefined}
               onClick={() => onRescrape()}
             >
               <RotateCw size={13} aria-hidden="true" />
-              {isCleanOrArchive ? '应用标题' : isTpdb ? '搜索 / 重刮' : '重新刮削'}
+              {isUnclassified
+                ? '请先选分类'
+                : isCleanOrArchive
+                  ? '应用标题'
+                  : isTpdb
+                    ? '搜索 / 重刮'
+                    : '重新刮削'}
             </Button>
             <Button
               size="sm"
@@ -1290,6 +1299,15 @@ export function InboxPreviewPanel({
   );
 }
 
+const ARCHIVE_ENTRY_NAME_RE =
+  /\.(?:part\d+\.rar|7z\.\d{3}|zip\.\d{3}|rar\.\d{3}|zip|rar|7z|tar|gz|tgz|bz2|tbz2|xz|txz|iso|cab|r\d{2,3}|z\d{2,3}|\d{3})$/i;
+
+/** 检测文件名是否为常见压缩包或分卷压缩包后缀（忽略大小写） */
+export function isArchiveEntryName(name: string): boolean {
+  const trimmed = name.trim();
+  return trimmed.length > 0 && ARCHIVE_ENTRY_NAME_RE.test(trimmed);
+}
+
 export interface InboxUnscrapedInspectorProps {
   entry: InboxEntry;
   draft: DraftEdit;
@@ -1303,6 +1321,13 @@ export interface InboxUnscrapedInspectorProps {
   onDismiss: () => void;
   onRestore: () => void;
   onInspectChildren?: (entry: InboxEntry) => void;
+  onExtractArchive?: (target: {
+    parentRef: string;
+    itemId: string;
+    itemName: string;
+    isDir?: boolean;
+    forceArchive?: boolean;
+  }) => void;
 }
 
 /** 尚未刮削的收件箱条目：同款核验版式，主操作为「刮削预览」 */
@@ -1319,6 +1344,7 @@ export function InboxUnscrapedInspector({
   onDismiss,
   onRestore,
   onInspectChildren,
+  onExtractArchive,
 }: InboxUnscrapedInspectorProps) {
   const { categories, getMeta } = useCategories();
   const isBusy = Boolean(busyAction);
@@ -1330,6 +1356,11 @@ export function InboxUnscrapedInspector({
   const isDismissed = entry.review_status === 'dismissed';
   const guessSuffix = isNumberScrape ? compactSuffixBadge(entry.guess_suffix) : null;
   const code = entry.guess_number || (isNumberScrape ? '待识别' : catMeta.name);
+  const isArchiveFile = !entry.is_dir && isArchiveEntryName(entry.source_name);
+  const dirHasArchive = Boolean(
+    entry.is_dir &&
+      childState?.items.some((c) => !c.is_dir && isArchiveEntryName(c.name)),
+  );
 
   return (
     <div className="panel-body">
@@ -1349,8 +1380,13 @@ export function InboxUnscrapedInspector({
       />
 
       <Stack gap="1">
-        {guessSuffix || entry.settling ? (
+        {isArchiveFile || dirHasArchive || guessSuffix || entry.settling ? (
           <div className="row-title u-wrap">
+            {isArchiveFile ? (
+              <Badge variant="brand">压缩包</Badge>
+            ) : dirHasArchive ? (
+              <Badge variant="brand">含压缩包</Badge>
+            ) : null}
             {guessSuffix ? (
               <Badge variant={guessSuffix.variant}>
                 <span title={guessSuffix.title}>{guessSuffix.text}</span>
@@ -1527,6 +1563,25 @@ export function InboxUnscrapedInspector({
           </Button>
         ) : (
           <>
+            {onExtractArchive && (isArchiveFile || dirHasArchive) ? (
+              <Button
+                variant="secondary"
+                disabled={isBusy}
+                data-testid="inbox-inspector-extract-btn"
+                onClick={() =>
+                  onExtractArchive({
+                    parentRef: entry.inbox_ref,
+                    itemId: entry.source_id,
+                    itemName: entry.source_name,
+                    isDir: entry.is_dir,
+                    ...(entry.is_dir ? {} : { forceArchive: false }),
+                  })
+                }
+              >
+                <FileArchive size={14} aria-hidden="true" />
+                {entry.is_dir ? '解压目录内压缩包' : '解压压缩包'}
+              </Button>
+            ) : null}
             <Button
               loading={busyAction === 'dry'}
               disabled={isBusy || engineRunning}

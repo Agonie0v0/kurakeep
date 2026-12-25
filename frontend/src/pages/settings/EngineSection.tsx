@@ -1,4 +1,8 @@
+import { useState } from 'react';
+import { FolderOpen } from 'lucide-react';
+import { LocalDirPickerDialog } from '../../components/LocalDirPickerDialog';
 import { TagListInput } from '../../components/TagListInput';
+import { Button, InlineRow } from '../../components/ui';
 import type {
   BlockedSourcePolicy,
   DeadlinkConfig,
@@ -182,73 +186,174 @@ export function EngineCoreSection({ config, onChange }: EngineSectionProps) {
   );
 }
 
+export function EngineExtractSection({ config, onChange }: EngineSectionProps) {
+  const [localPickerOpen, setLocalPickerOpen] = useState(false);
+  const updateEngine = (patch: Partial<EngineConfig>) =>
+    patchEngine(config, patch, onChange);
+
+  return (
+    <>
+      <Block
+        title="压缩包手动解压设置"
+        hint="配置手动解压时使用的本机临时目录、常用密码本与内层嵌套压缩包递归层数。"
+      >
+        <div className="field-grid">
+          <div className="field-span-2">
+            <Field
+              label="本地临时解压目录"
+              htmlFor="cfg-eng-extract-temp"
+              hint="留空默认使用 <dataDir>/tmp/extract，解压几十 GB 大包建议指到大容量硬盘。"
+            >
+              <InlineRow gap="2" className="u-w-full">
+                <TextInput
+                  id="cfg-eng-extract-temp"
+                  type="text"
+                  mono
+                  className="u-flex-1"
+                  value={config.engine.extract_temp_dir ?? ''}
+                  onChange={(e) =>
+                    updateEngine({ extract_temp_dir: e.target.value })
+                  }
+                  placeholder="/tmp/kurakeep-extract 或 D:\Temp\Extract"
+                />
+                <Button
+                  size="sm"
+                  data-testid="pick-extract-temp-dir-btn"
+                  onClick={() => setLocalPickerOpen(true)}
+                >
+                  <FolderOpen size={14} aria-hidden="true" />
+                  选择本地目录
+                </Button>
+              </InlineRow>
+            </Field>
+          </div>
+
+          <div className="field-span-2">
+            <Field
+              label="常用解压密码本"
+              htmlFor="cfg-eng-extract-passwords"
+              hint="逗号或换行分隔，解压时自动按序尝试，无需每次手动输入。"
+            >
+              <TagListInput
+                id="cfg-eng-extract-passwords"
+                mono
+                multiline
+                rows={2}
+                value={config.engine.extract_passwords ?? []}
+                onChange={(extract_passwords) =>
+                  updateEngine({ extract_passwords })
+                }
+                placeholder="password1, 123456"
+              />
+            </Field>
+          </div>
+
+          <Field
+            label="最大套娃解压层数"
+            htmlFor="cfg-eng-extract-depth"
+            hint="范围 0–5 层，默认 2 层，填 0 禁用套娃解压。"
+          >
+            <NumberUnit
+              id="cfg-eng-extract-depth"
+              min={0}
+              max={5}
+              fallback={2}
+              value={config.engine.extract_max_nested_depth ?? 2}
+              unit="层"
+              onChange={(v) =>
+                updateEngine({
+                  extract_max_nested_depth: Math.min(5, Math.max(0, v)),
+                })
+              }
+            />
+          </Field>
+        </div>
+      </Block>
+
+      <LocalDirPickerDialog
+        open={localPickerOpen}
+        title="选择本地临时解压目录"
+        initialPath={config.engine.extract_temp_dir ?? ''}
+        onClose={() => setLocalPickerOpen(false)}
+        onSelect={(path) => updateEngine({ extract_temp_dir: path })}
+      />
+    </>
+  );
+}
+
 export function EnginePolicySection({ config, onChange }: EngineSectionProps) {
   const updateEngine = (patch: Partial<EngineConfig>) =>
     patchEngine(config, patch, onChange);
 
   return (
-    <Block title="异常处理">
-      <div className="switch-grid-2">
-        <SwitchRow
-          title="检查重复文件"
-          desc="重复文件移到待确认。"
-          checked={Boolean(config.engine.duplicate_intercept)}
-          onChange={(v) => updateEngine({ duplicate_intercept: v })}
-          ariaLabel="检查重复文件"
-        />
-        <SwitchRow
-          title="云盘限速后放慢整理"
-          desc="下次整理时自动延长操作间隔。"
-          checked={Boolean(config.engine.cross_run_backoff)}
-          onChange={(v) => updateEngine({ cross_run_backoff: v })}
-          ariaLabel="云盘限速后放慢整理"
-        />
-        <SwitchRow
-          title="正式整理前先生成计划"
-          desc="生成 OrganizePlan 快照，便于审计与确认。"
-          checked={Boolean(config.engine.preview_before_live)}
-          onChange={(v) => updateEngine({ preview_before_live: v })}
-          ariaLabel="正式整理前先生成计划"
-        />
-        <SwitchRow
-          title="保护未知附件文件"
-          desc="避免清理目录中未识别的自定义文件；国产等清洗类分类设置最小视频大小后，低于该大小的小附件将直接清理。"
-          checked={config.engine.protect_unknown_files ?? true}
-          onChange={(v) => updateEngine({ protect_unknown_files: v })}
-          ariaLabel="保护未知附件文件"
-        />
-      </div>
-
-      <div className="field-grid">
-        <Field label="遇到已屏蔽的来源" htmlFor="cfg-eng-bl-policy">
-          <SelectInput
-            id="cfg-eng-bl-policy"
-            value={config.engine.blocked_source_policy ?? 'review'}
-            onChange={(e) =>
-              updateEngine({
-                blocked_source_policy: e.target.value as BlockedSourcePolicy,
-              })
-            }
-          >
-            <option value="review">移到待确认</option>
-            <option value="skip">跳过</option>
-          </SelectInput>
-        </Field>
-
-        <Field label="最长间隔倍数" htmlFor="cfg-eng-backoff-max">
-          <NumberUnit
-            id="cfg-eng-backoff-max"
-            min={1}
-            max={10}
-            value={config.engine.backoff_max_multiplier ?? 3}
-            unit="倍"
-            onChange={(v) =>
-              updateEngine({ backoff_max_multiplier: Math.min(10, Math.max(1, v)) })
-            }
+    <>
+      <Block title="异常处理">
+        <div className="switch-grid-2">
+          <SwitchRow
+            title="检查重复文件"
+            desc="重复文件移到待确认。"
+            checked={Boolean(config.engine.duplicate_intercept)}
+            onChange={(v) => updateEngine({ duplicate_intercept: v })}
+            ariaLabel="检查重复文件"
           />
-        </Field>
-      </div>
-    </Block>
+          <SwitchRow
+            title="云盘限速后放慢整理"
+            desc="下次整理时自动延长操作间隔。"
+            checked={Boolean(config.engine.cross_run_backoff)}
+            onChange={(v) => updateEngine({ cross_run_backoff: v })}
+            ariaLabel="云盘限速后放慢整理"
+          />
+          <SwitchRow
+            title="正式整理前先生成计划"
+            desc="生成 OrganizePlan 快照，便于审计与确认。"
+            checked={Boolean(config.engine.preview_before_live)}
+            onChange={(v) => updateEngine({ preview_before_live: v })}
+            ariaLabel="正式整理前先生成计划"
+          />
+          <SwitchRow
+            title="保护未知附件文件"
+            desc="避免清理目录中未识别的自定义文件；国产等清洗类分类设置最小视频大小后，低于该大小的小附件将直接清理。"
+            checked={config.engine.protect_unknown_files ?? true}
+            onChange={(v) => updateEngine({ protect_unknown_files: v })}
+            ariaLabel="保护未知附件文件"
+          />
+        </div>
+
+        <div className="field-grid">
+          <Field label="遇到已屏蔽的来源" htmlFor="cfg-eng-bl-policy">
+            <SelectInput
+              id="cfg-eng-bl-policy"
+              value={config.engine.blocked_source_policy ?? 'review'}
+              onChange={(e) =>
+                updateEngine({
+                  blocked_source_policy: e.target.value as BlockedSourcePolicy,
+                })
+              }
+            >
+              <option value="review">移到待确认</option>
+              <option value="skip">跳过</option>
+            </SelectInput>
+          </Field>
+
+          <Field label="最长间隔倍数" htmlFor="cfg-eng-backoff-max">
+            <NumberUnit
+              id="cfg-eng-backoff-max"
+              min={1}
+              max={10}
+              value={config.engine.backoff_max_multiplier ?? 3}
+              unit="倍"
+              onChange={(v) =>
+                updateEngine({ backoff_max_multiplier: Math.min(10, Math.max(1, v)) })
+              }
+            />
+          </Field>
+        </div>
+      </Block>
+
+      <Divider />
+
+      <EngineExtractSection config={config} onChange={onChange} />
+    </>
   );
 }
 

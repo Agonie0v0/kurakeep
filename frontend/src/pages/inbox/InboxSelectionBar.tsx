@@ -1,6 +1,7 @@
-import type { MouseEvent } from 'react';
-import { CheckCheck, FolderSearch, TestTube2, X } from 'lucide-react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
+import { CheckCheck, FolderSearch, Tags, TestTube2, X } from 'lucide-react';
 import { Button } from '../../components/ui';
+import type { CategoryConfig } from '../../types/api';
 import type { InboxTab } from './types';
 
 export interface InboxSelectionBarProps {
@@ -9,6 +10,8 @@ export interface InboxSelectionBarProps {
   browseBatchBusy: 'prepare' | 'dry' | 'live' | 'dismiss' | null;
   queueCount: number;
   queueBatchBusy: 'dry' | 'live' | null;
+  queueAssignBusy?: boolean;
+  categories?: readonly CategoryConfig[];
   engineRunning: boolean;
   disabled?: boolean;
   onClearBrowse: () => void;
@@ -17,6 +20,7 @@ export interface InboxSelectionBarProps {
   onLiveBrowse: (event?: MouseEvent<HTMLButtonElement>) => void;
   onDismissBrowse: () => void;
   onClearQueue: () => void;
+  onBatchAssignQueue?: (categoryId: string) => void;
   onDryRunQueue: () => void;
   onLiveQueue: (event?: MouseEvent<HTMLButtonElement>) => void;
 }
@@ -27,6 +31,8 @@ export function InboxSelectionBar({
   browseBatchBusy,
   queueCount,
   queueBatchBusy,
+  queueAssignBusy = false,
+  categories = [],
   engineRunning,
   disabled,
   onClearBrowse,
@@ -35,9 +41,31 @@ export function InboxSelectionBar({
   onLiveBrowse,
   onDismissBrowse,
   onClearQueue,
+  onBatchAssignQueue,
   onDryRunQueue,
   onLiveQueue,
 }: InboxSelectionBarProps) {
+  const assignableCategories = useMemo(() => {
+    const enabled = categories.filter((c) => c.enabled);
+    return enabled.length > 0 ? enabled : categories;
+  }, [categories]);
+
+  const defaultCatId = useMemo(() => {
+    return (
+      assignableCategories.find((c) => c.id === 'cn')?.id ??
+      assignableCategories.find((c) => c.pipeline === 'clean')?.id ??
+      assignableCategories[0]?.id ??
+      ''
+    );
+  }, [assignableCategories]);
+
+  const [selectedCatId, setSelectedCatId] = useState(defaultCatId);
+
+  useEffect(() => {
+    if (!selectedCatId || !assignableCategories.some((c) => c.id === selectedCatId)) {
+      setSelectedCatId(defaultCatId);
+    }
+  }, [assignableCategories, defaultCatId, selectedCatId]);
   if (activeTab === 'browse' && browseCount > 0) {
     const busy = disabled || browseBatchBusy !== null;
     return (
@@ -72,7 +100,8 @@ export function InboxSelectionBar({
   }
 
   if (activeTab === 'queue' && queueCount > 0) {
-    const busy = disabled || queueBatchBusy !== null;
+    const busy = disabled || queueBatchBusy !== null || queueAssignBusy;
+    const effectiveCatId = selectedCatId || defaultCatId;
     return (
       <div className="selection-bar prism-selection-bar" role="region" aria-label="批量审核操作">
         <span className="prism-sel-count">
@@ -83,6 +112,40 @@ export function InboxSelectionBar({
           <Button size="xs" variant="ghost" disabled={busy} onClick={onClearQueue}>
             取消
           </Button>
+          {onBatchAssignQueue && assignableCategories.length > 0 ? (
+            <>
+              <span className="prism-sel-divider" aria-hidden="true" />
+              <div className="prism-sel-assign">
+                <select
+                  className="input prism-sel-cat-select"
+                  value={effectiveCatId}
+                  disabled={busy}
+                  aria-label="批量设置目标分类"
+                  onChange={(e) => setSelectedCatId(e.target.value)}
+                >
+                  {assignableCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  loading={queueAssignBusy}
+                  disabled={busy || !effectiveCatId}
+                  title="为所有已勾选条目批量设置该分类并生成整理计划"
+                  onClick={() => {
+                    if (effectiveCatId) onBatchAssignQueue(effectiveCatId);
+                  }}
+                >
+                  <Tags size={13} aria-hidden="true" />
+                  设为分类
+                </Button>
+              </div>
+              <span className="prism-sel-divider" aria-hidden="true" />
+            </>
+          ) : null}
           <Button size="xs" variant="secondary" loading={queueBatchBusy === 'dry'} disabled={busy || engineRunning} onClick={onDryRunQueue}>
             <TestTube2 size={13} aria-hidden="true" />
             试运行

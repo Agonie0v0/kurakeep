@@ -713,6 +713,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/review/scan", s.handleScanReview)
 			priv.Post("/review/approve-batch", s.handleApproveReviewBatch)
 			priv.Post("/review/approve-batch/start", s.handleApproveReviewBatchStart)
+			priv.Post("/review/batch-assign/start", s.handleBatchAssignReviewStart)
 			priv.Post("/review/{id}/rescrape", s.handleRescrapeReview)
 			priv.Post("/review/{id}/block-source", s.handleBlockReviewSource)
 			priv.Post("/review/{id}/approve", s.handleApproveReview)
@@ -902,6 +903,9 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/explorer/upload", s.handleExplorerUpload)
 			priv.Post("/explorer/share-link", s.handleExplorerShareLink)
 			priv.Post("/explorer/sync", s.handleExplorerSync)
+			priv.Get("/explorer/extract/capabilities", s.handleExtractCapabilities)
+			priv.Post("/explorer/extract/inspect", s.handleExplorerExtractInspect)
+			priv.Post("/explorer/extract/start", s.handleExplorerExtractStart)
 
 			priv.Get("/diagnostics", s.handleGetDiagnostics)
 			priv.Post("/diagnostics/check", s.handleDiagnosticsCheck)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/engine"
@@ -38,7 +39,7 @@ func (s *Server) handleListReview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleScanReview(w http.ResponseWriter, r *http.Request) {
-	scanned, items, err := s.engine.ScanToWorkbench(r.Context())
+	scanned, pruned, items, err := s.engine.ScanToWorkbenchDetailed(r.Context())
 	if err != nil {
 		switch {
 		case errors.Is(err, engine.ErrNotConfigured):
@@ -56,6 +57,7 @@ func (s *Server) handleScanReview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":      true,
 		"scanned": scanned,
+		"pruned":  pruned,
 		"items":   items,
 	})
 }
@@ -260,6 +262,37 @@ func (s *Server) handleApproveReviewBatchStart(w http.ResponseWriter, r *http.Re
 	if err != nil {
 		switch {
 		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy), errors.Is(err, engine.ErrNoValidSnapshot):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, snap)
+}
+
+func (s *Server) handleBatchAssignReviewStart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs   []int64 `json:"ids"`
+		Type  string  `json:"type"`
+		Title string  `json:"title"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if len(req.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "ids 不能为空")
+		return
+	}
+	if strings.TrimSpace(req.Type) == "" {
+		writeError(w, http.StatusBadRequest, "type 不能为空")
+		return
+	}
+	snap, err := s.engine.StartBatchAssignReviewAsync(req.IDs, req.Type, req.Title)
+	if err != nil {
+		switch {
+		case errors.Is(err, engine.ErrAlreadyRunning), errors.Is(err, engine.ErrMaintenanceBusy):
 			writeError(w, http.StatusConflict, err.Error())
 		default:
 			writeError(w, http.StatusBadRequest, err.Error())

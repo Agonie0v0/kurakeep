@@ -171,9 +171,12 @@ type EngineConfig struct {
 	CrossRunBackoff      bool    `json:"cross_run_backoff"`
 	BackoffMaxMultiplier float64 `json:"backoff_max_multiplier"`
 	DiagnosticsCacheMin  int     `json:"diagnostics_cache_min"`
-	AutoOrganizeOffline  bool    `json:"auto_organize_offline"`
-	PreviewBeforeLive    bool    `json:"preview_before_live"`
-	ProtectUnknownFiles  bool    `json:"protect_unknown_files"`
+	AutoOrganizeOffline   bool     `json:"auto_organize_offline"`
+	PreviewBeforeLive     bool     `json:"preview_before_live"`
+	ProtectUnknownFiles   bool     `json:"protect_unknown_files"`
+	ExtractTempDir        string   `json:"extract_temp_dir,omitempty"`
+	ExtractPasswords      []string `json:"extract_passwords,omitempty"`
+	ExtractMaxNestedDepth int      `json:"extract_max_nested_depth,omitempty"`
 }
 
 // PublicEngineConfig aliases EngineConfig for API-safe views.
@@ -432,9 +435,12 @@ type EngineConfigPatch struct {
 	CrossRunBackoff      *bool    `json:"cross_run_backoff"`
 	BackoffMaxMultiplier *float64 `json:"backoff_max_multiplier"`
 	DiagnosticsCacheMin  *int     `json:"diagnostics_cache_min"`
-	AutoOrganizeOffline  *bool    `json:"auto_organize_offline"`
-	PreviewBeforeLive    *bool    `json:"preview_before_live"`
-	ProtectUnknownFiles  *bool    `json:"protect_unknown_files"`
+	AutoOrganizeOffline   *bool     `json:"auto_organize_offline"`
+	PreviewBeforeLive     *bool     `json:"preview_before_live"`
+	ProtectUnknownFiles   *bool     `json:"protect_unknown_files"`
+	ExtractTempDir        *string   `json:"extract_temp_dir"`
+	ExtractPasswords      *[]string `json:"extract_passwords"`
+	ExtractMaxNestedDepth *int      `json:"extract_max_nested_depth"`
 }
 
 // AiConfigPatch represents a partial update payload for AiConfig.
@@ -694,8 +700,10 @@ func DefaultConfig() AppConfig {
 			CrossRunBackoff:      true,
 			BackoffMaxMultiplier: 3.0,
 			DiagnosticsCacheMin:  30,
-			AutoOrganizeOffline:  true,
-			ProtectUnknownFiles:  true,
+			AutoOrganizeOffline:   true,
+			ProtectUnknownFiles:   true,
+			ExtractPasswords:      []string{},
+			ExtractMaxNestedDepth: 2,
 		},
 		Words: DefaultWords(),
 		Cover: CoverConfig{
@@ -1030,6 +1038,17 @@ func (c *AppConfig) normalize(runLegacyMigration bool) {
 		c.Engine.DiagnosticsCacheMin = 30
 	} else if c.Engine.DiagnosticsCacheMin > 1440 {
 		c.Engine.DiagnosticsCacheMin = 1440
+	}
+	c.Engine.ExtractTempDir = strings.TrimSpace(c.Engine.ExtractTempDir)
+	if c.Engine.ExtractPasswords == nil {
+		c.Engine.ExtractPasswords = []string{}
+	} else {
+		c.Engine.ExtractPasswords = cleanStringSlice(c.Engine.ExtractPasswords)
+	}
+	if c.Engine.ExtractMaxNestedDepth < 0 {
+		c.Engine.ExtractMaxNestedDepth = 2
+	} else if c.Engine.ExtractMaxNestedDepth > 5 {
+		c.Engine.ExtractMaxNestedDepth = 5
 	}
 
 	c.Ai.BaseURL = strings.TrimRight(strings.TrimSpace(c.Ai.BaseURL), "/")
@@ -1592,6 +1611,15 @@ func (c *AppConfig) applyEnginePatch(p EngineConfigPatch) {
 	}
 	if p.ProtectUnknownFiles != nil {
 		c.Engine.ProtectUnknownFiles = *p.ProtectUnknownFiles
+	}
+	if p.ExtractTempDir != nil {
+		c.Engine.ExtractTempDir = strings.TrimSpace(*p.ExtractTempDir)
+	}
+	if p.ExtractPasswords != nil {
+		c.Engine.ExtractPasswords = cleanStringSlice(*p.ExtractPasswords)
+	}
+	if p.ExtractMaxNestedDepth != nil {
+		c.Engine.ExtractMaxNestedDepth = *p.ExtractMaxNestedDepth
 	}
 }
 

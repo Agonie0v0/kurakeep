@@ -2365,6 +2365,226 @@ func (e *Engine) verifySnapshotLiveFiles(
 	return true, nil
 }
 
+// refreshStaleSnapshotForRescrape attempts to re-verify and refresh a snapshot whose source
+// metadata drifted slightly (e.g. mtime update or sibling arrival) while preserving strict
+// rejection on deleted/moved sources and mutated local content hashes.
+func (e *Engine) refreshStaleSnapshotForRescrape(
+	ctx context.Context,
+	cfg config.AppConfig,
+	client storage.Client,
+	item *db.ReviewItem,
+	entry *storage.Entry,
+	prior *organizePlanSnapshot,
+	sourceParentID *string,
+	reserved map[string]struct{},
+) error {
+	if client == nil || entry == nil || prior == nil {
+		return ErrPlanStale
+	}
+	backend := effectiveBackendName(cfg, client)
+	normEntryID := normalizeSourceID(backend, entry.ID)
+	if normEntryID == "" {
+		return ErrPlanStale
+	}
+
+	// Preserve content-hash safety invariant: if any previously hashed file still exists
+	// on local storage with different content bytes, refuse to silently adopt the mutation.
+	if len(prior.FileHashes) > 0 {
+		for _, f := range prior.Files {
+			if f.IsDir || strings.TrimSpace(f.ID) == "" {
+				continue
+			}
+			want := prior.FileHashes[normalizeSourceID(prior.Backend, f.ID)]
+			if !storage.IsContentHash(want) {
+				continue
+			}
+			got, hErr := storage.ComputeFileSHA256(ctx, client, f.ID)
+			if hErr != nil && (isStopRunError(hErr) || isCancelError(ctx, hErr)) {
+				return hErr
+			}
+			if hErr == nil && got != want {
+				return ErrPlanStale
+			}
+		}
+	}
+
+	if entry.IsDir {
+		parentID := strings.TrimSpace(firstNonEmpty(prior.SourceParentID, *sourceParentID))
+		if parentID == "" && isPathBasedBackend(backend) && strings.HasPrefix(normEntryID, "/") && normEntryID != "/" {
+			parentID = path.Dir(normEntryID)
+		}
+		if parentID == "" && item != nil && strings.TrimSpace(item.SourceDir) != "" {
+			if resolved, rErr := resolveSourceParent(ctx, client, cfg, item.SourceDir); rErr == nil {
+				parentID = strings.TrimSpace(resolved)
+			} else if isStopRunError(rErr) || isCancelError(ctx, rErr) {
+				return rErr
+			} else if isNotFoundError(rErr) {
+				return fmt.Errorf("%w: 源目录已不存在或已被移动", ErrPlanStale)
+			}
+		}
+		if parentID != "" {
+			siblings, lErr := client.ListDir(ctx, parentID)
+			if lErr != nil {
+				if isStopRunError(lErr) || isCancelError(ctx, lErr) {
+					return lErr
+				}
+				if isNotFoundError(lErr) {
+					return fmt.Errorf("%w: 源目录已不存在或已被移动", ErrPlanStale)
+				}
+				return ErrPlanStale
+			}
+			var foundDir *storage.Entry
+			for i := range siblings {
+				s := siblings[i]
+				if normalizeSourceID(backend, s.ID) == normEntryID && s.IsDir && (entry.Name == "" || s.Name == entry.Name) {
+					foundDir = &s
+					break
+				}
+			}
+			if foundDir == nil {
+				return fmt.Errorf("%w: 源目录已不存在或已被移动", ErrPlanStale)
+			}
+			entry.Size = foundDir.Size
+			entry.Mtime = foundDir.Mtime
+			entry.PickCode = foundDir.PickCode
+			prior.SourceParentID = parentID
+			*sourceParentID = parentID
+		}
+
+		collectedFiles, collectedParents, collectedRelDirs, cErr := storage.CollectResourceExcludingWithMeta(
+			ctx, client, *entry, storage.DefaultMaxCollectDepth, reserved,
+		)
+		if cErr != nil {
+			if isStopRunError(cErr) || isCancelError(ctx, cErr) {
+				return cErr
+			}
+			return fmt.Errorf("%w: 源目录已不存在或无法读取 (%v)", ErrPlanStale, cErr)
+		}
+		if len(collectedFiles) == 0 {
+			return fmt.Errorf("%w: 源目录为空或已不存在", ErrPlanStale)
+		}
+
+		fileParents := make(map[string]string, len(collectedFiles))
+		for _, f := range collectedFiles {
+			if f.IsDir || strings.TrimSpace(f.ID) == "" {
+				continue
+			}
+			normID := normalizeSourceID(backend, f.ID)
+			pID := ""
+			if collectedParents != nil {
+				pID = strings.TrimSpace(firstNonEmpty(collectedParents[f.ID], collectedParents[normID]))
+			}
+			if pID == "" && isPathBasedBackend(backend) && strings.HasPrefix(normID, "/") {
+				pID = path.Dir(normID)
+			}
+			if pID != "" {
+				fileParents[normID] = pID
+			}
+		}
+		var relDirs map[string]string
+		if len(collectedRelDirs) > 0 {
+			relDirs = make(map[string]string, len(collectedRelDirs))
+			for k, v := range collectedRelDirs {
+				if v = strings.TrimSpace(v); v != "" {
+					relDirs[normalizeSourceID(backend, k)] = v
+				}
+			}
+		}
+		prior.Files = collectedFiles
+		prior.FileParents = fileParents
+		prior.FileRelDirs = relDirs
+	} else {
+		parentID := ""
+		if prior.FileParents != nil {
+			parentID = strings.TrimSpace(firstNonEmpty(prior.FileParents[normEntryID], prior.FileParents[entry.ID]))
+		}
+		if parentID == "" {
+			parentID = strings.TrimSpace(firstNonEmpty(prior.SourceParentID, *sourceParentID))
+		}
+		if parentID == "" && isPathBasedBackend(backend) && strings.HasPrefix(normEntryID, "/") {
+			parentID = path.Dir(normEntryID)
+		}
+		if parentID == "" && item != nil && strings.TrimSpace(item.SourceDir) != "" {
+			if resolved, rErr := resolveSourceParent(ctx, client, cfg, item.SourceDir); rErr == nil {
+				parentID = strings.TrimSpace(resolved)
+			} else if isStopRunError(rErr) || isCancelError(ctx, rErr) {
+				return rErr
+			} else if isNotFoundError(rErr) {
+				return fmt.Errorf("%w: 源文件已不存在或已被移动", ErrPlanStale)
+			}
+		}
+		if parentID == "" {
+			return fmt.Errorf("%w: 源文件已不存在或已被移动", ErrPlanStale)
+		}
+
+		siblings, lErr := client.ListDir(ctx, parentID)
+		if lErr != nil {
+			if isStopRunError(lErr) || isCancelError(ctx, lErr) {
+				return lErr
+			}
+			if isNotFoundError(lErr) {
+				return fmt.Errorf("%w: 源文件已不存在或已被移动", ErrPlanStale)
+			}
+			return ErrPlanStale
+		}
+		liveByID := make(map[string]storage.Entry, len(siblings))
+		for _, child := range siblings {
+			liveByID[normalizeSourceID(backend, child.ID)] = child
+		}
+		child, ok := liveByID[normEntryID]
+		if !ok || child.IsDir || (entry.Name != "" && child.Name != entry.Name) {
+			return fmt.Errorf("%w: 源文件已不存在或已被移动", ErrPlanStale)
+		}
+
+		entry.Size = child.Size
+		entry.Mtime = child.Mtime
+		entry.PickCode = child.PickCode
+
+		newFiles := make([]storage.Entry, 0, max(1, len(prior.Files)))
+		newFileParents := make(map[string]string, max(1, len(prior.Files)))
+		seen := make(map[string]struct{}, max(1, len(prior.Files)))
+
+		newFiles = append(newFiles, child)
+		newFileParents[normEntryID] = parentID
+		seen[normEntryID] = struct{}{}
+
+		for _, prev := range prior.Files {
+			prevNorm := normalizeSourceID(backend, prev.ID)
+			if prevNorm == "" {
+				continue
+			}
+			if _, dup := seen[prevNorm]; dup {
+				continue
+			}
+			if livePeer, exists := liveByID[prevNorm]; exists && !livePeer.IsDir {
+				newFiles = append(newFiles, livePeer)
+				newFileParents[prevNorm] = parentID
+				seen[prevNorm] = struct{}{}
+			}
+		}
+
+		prior.Files = newFiles
+		prior.FileParents = newFileParents
+		prior.SourceParentID = parentID
+		*sourceParentID = parentID
+	}
+
+	if _, local := client.(storage.OSPathResolver); local {
+		newHashes := make(map[string]string, len(prior.Files))
+		for _, f := range prior.Files {
+			if f.IsDir || strings.TrimSpace(f.ID) == "" {
+				continue
+			}
+			normID := normalizeSourceID(backend, f.ID)
+			if h := contentHashIfCheap(ctx, client, f.ID); h != "" {
+				newHashes[normID] = h
+			}
+		}
+		prior.FileHashes = newHashes
+	}
+	return nil
+}
+
 func buildResourcePlanFromSnapshot(snap *organizePlanSnapshot) *resourcePlan {
 	if snap == nil {
 		return nil

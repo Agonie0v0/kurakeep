@@ -16,6 +16,7 @@ import {
   CloudOff,
   Copy,
   Download,
+  FileArchive,
   Film,
   Folder,
   FolderInput,
@@ -34,7 +35,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import {
+  ArchiveExtractModal,
+  type ArchiveExtractTarget,
+} from '../components/ArchiveExtractModal';
 import { DirPickerDialog } from '../components/DirPickerDialog';
+import { InlineTaskProgress, useBgTask } from '../components/InlineTaskProgress';
 import { OfflineAddModal } from '../components/OfflineAddModal';
 import { useToast } from '../components/Toast';
 import { useCategories, getCategoryMeta } from '../lib/categories';
@@ -193,6 +199,8 @@ function kindBadge(e: ExplorerEntry) {
       return <span className="badge b-ok">字幕</span>;
     case 'image':
       return <span className="badge">图片</span>;
+    case 'archive':
+      return <span className="badge b-warn">压缩包</span>;
     default:
       return <span className="badge">其他</span>;
   }
@@ -348,6 +356,13 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
   const [shareBusy, setShareBusy] = useState(false);
 
   const [offlineOpen, setOfflineOpen] = useState(false);
+  const [extractTarget, setExtractTarget] = useState<ArchiveExtractTarget | null>(null);
+  const refreshCurrentDirRef = useRef<() => void>(() => {});
+  const extractTask = useBgTask('archive_extract', {
+    onFinished: () => {
+      refreshCurrentDirRef.current();
+    },
+  });
 
   // 移动 / 复制流程
   const [pickerState, setPickerState] = useState<{
@@ -594,6 +609,25 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
     } else {
       void loadDirectory(stack, force);
     }
+  };
+
+  refreshCurrentDirRef.current = () => {
+    if (searchState) {
+      void executeSearch(searchState.query, true, true);
+    } else if (stack.length > 0) {
+      void loadDirectory(stack, true, true);
+    }
+  };
+
+  const openExtractModal = (entry: ExplorerEntry, forceArchive: boolean) => {
+    setRowMenu(null);
+    setExtractTarget({
+      parentRef: resolvedCurrent || currentRef || '',
+      itemId: entry.id,
+      itemName: entry.name,
+      isDir: entry.is_dir,
+      forceArchive,
+    });
   };
 
   const handleForceSync = async () => {
@@ -1129,6 +1163,13 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                       </button>
                     ) : (
                       <div className="u-flex u-items-center u-gap-2 u-min-w-0">
+                        {e.kind === 'archive' ? (
+                          <FileArchive
+                            size={15}
+                            aria-hidden="true"
+                            className="u-shrink-0 u-warn"
+                          />
+                        ) : null}
                         <span className="t-item trunc" title={e.full_path || e.name}>
                           {e.name}
                         </span>
@@ -1170,6 +1211,17 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                             >
                               删除
                             </button>
+                          ) : !e.is_dir && e.kind === 'archive' && !readOnly ? (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              disabled={operationBusy || searchBusy}
+                              data-testid="explorer-row-extract-btn"
+                              onClick={() => openExtractModal(e, false)}
+                            >
+                              <FileArchive size={13} aria-hidden="true" />
+                              解压
+                            </Button>
                           ) : (
                             <Button
                               size="sm"
@@ -1311,6 +1363,14 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
             </Button>
           </>
         ) : undefined}
+      />
+
+      <InlineTaskProgress
+        task={extractTask.task}
+        cancelling={extractTask.cancelling}
+        onCancel={() => void extractTask.cancel()}
+        onDismiss={() => void extractTask.dismiss()}
+        unitLabel="个步骤"
       />
 
       <div className="split-exp">
@@ -1645,6 +1705,39 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                     }
               }
             >
+              {!readOnly ? (
+                !menuEntry.is_dir && menuEntry.kind === 'archive' ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="explorer-menu-item"
+                    onClick={() => openExtractModal(menuEntry, false)}
+                  >
+                    <FileArchive size={14} aria-hidden="true" />
+                    解压
+                  </button>
+                ) : !menuEntry.is_dir ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="explorer-menu-item"
+                    onClick={() => openExtractModal(menuEntry, true)}
+                  >
+                    <FileArchive size={14} aria-hidden="true" />
+                    作为压缩包解压
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="explorer-menu-item"
+                    onClick={() => openExtractModal(menuEntry, false)}
+                  >
+                    <FileArchive size={14} aria-hidden="true" />
+                    解压目录内压缩包
+                  </button>
+                )
+              ) : null}
               {!menuEntry.is_dir && canDownload ? (
                 <>
                   <button
@@ -1682,7 +1775,7 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                   属性详情
                 </button>
               ) : null}
-              {isJunk(menuEntry) ? (
+              {isJunk(menuEntry) || (!menuEntry.is_dir && menuEntry.kind === 'archive' && !readOnly) ? (
                 <button
                   type="button"
                   role="menuitem"
@@ -1694,7 +1787,8 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
                 </button>
               ) : null}
 
-              {((!menuEntry.is_dir && canDownload) ||
+              {(!readOnly ||
+                (!menuEntry.is_dir && canDownload) ||
                 Boolean(menuEntry.has_detail) ||
                 isJunk(menuEntry)) &&
               (!menuEntryReadOnly || (canCopy && !readOnly) || menuCanPermDelete) ? (
@@ -2160,6 +2254,15 @@ export function ExplorerPage({ onNavigate, onOfflineSubmitted }: ExplorerPagePro
         onSubmitted={() => {
           onOfflineSubmitted?.();
         }}
+      />
+
+      {/* 手动压缩包解压弹窗 */}
+      <ArchiveExtractModal
+        open={extractTarget !== null}
+        target={extractTarget}
+        backend={backendName}
+        onClose={() => setExtractTarget(null)}
+        onStarted={(snap) => extractTask.adopt(snap)}
       />
 
       {/* 普通删除（移入回收站）确认弹窗 */}

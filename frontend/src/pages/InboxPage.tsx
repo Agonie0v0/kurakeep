@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { FolderOpen, HardDrive, Inbox, RefreshCw } from 'lucide-react';
+import { ArrowUp, FileArchive, FolderOpen, HardDrive, Inbox, RefreshCw } from 'lucide-react';
+import {
+  ArchiveExtractModal,
+  type ArchiveExtractTarget,
+} from '../components/ArchiveExtractModal';
 import { InlineTaskProgress, useBgTask } from '../components/InlineTaskProgress';
 import { OrganizeProgressCard } from '../components/OrganizeProgressCard';
 import { useToast } from '../components/Toast';
@@ -38,7 +42,11 @@ import type {
 import { BlacklistView } from './inbox/BlacklistView';
 import { InboxBrowseList } from './inbox/InboxBrowseList';
 import { entryMediaType } from './inbox/InboxBrowseRow';
-import { InboxPreviewPanel, InboxUnscrapedInspector } from './inbox/InboxPreviewPanel';
+import {
+  InboxPreviewPanel,
+  InboxUnscrapedInspector,
+  isArchiveEntryName,
+} from './inbox/InboxPreviewPanel';
 import { InboxSelectionBar } from './inbox/InboxSelectionBar';
 import { InboxSourceBoard } from './inbox/InboxSourceBoard';
 import { InboxToolbar } from './inbox/InboxToolbar';
@@ -165,9 +173,12 @@ export function InboxPage({
   const [selectedBrowseKey, setSelectedBrowseKey] = useState<string | null>(null);
   const [selectedReviewId, setSelectedReviewId] = useState<number | null>(focusReviewId ?? null);
   const [confirmState, setConfirmState] = useState<ConfirmActionState | null>(null);
+  const [confirmSkippedDrafts, setConfirmSkippedDrafts] = useState(0);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const confirming = useRef(false);
   const [confirmError, setConfirmError] = useState('');
+  const browseScrollRef = useRef<HTMLDivElement | null>(null);
+  const [showBrowseBackToTop, setShowBrowseBackToTop] = useState(false);
   const [liveOrganize, setLiveOrganize] = useState<{
     label: string;
     startedAtMs: number;
@@ -175,6 +186,7 @@ export function InboxPage({
   const [blockTarget, setBlockTarget] = useState<ReviewItem | null>(null);
   const [blockSourceInput, setBlockSourceInput] = useState('');
   const [blockBusy, setBlockBusy] = useState(false);
+  const [extractTarget, setExtractTarget] = useState<ArchiveExtractTarget | null>(null);
   const [scraperProviders, setScraperProviders] = useState<ProviderOptionItem[]>([]);
   const reviewSyncSeq = useRef(0);
   const syncInboxRef = useRef<(byKey: Map<string, ReviewItem>) => void>(() => {});
@@ -314,6 +326,21 @@ export function InboxPage({
     },
   });
 
+  const reviewBatchAssignTask = useBgTask('review_batch_assign', {
+    enabled: !unconfigured,
+    onFinished: (snap) => {
+      void queue.applyBatchAssignFinished(snap);
+    },
+  });
+
+  const archiveExtractTask = useBgTask('archive_extract', {
+    enabled: !unconfigured && resolvedTab !== 'manual',
+    onFinished: () => {
+      void browse.fetchInbox(true);
+      void syncReviewsAndCount();
+    },
+  });
+
   // 首次进入手动整理页时自动读取后端收件箱缓存（0 次网盘请求）。
   const cacheHydratedRef = useRef(false);
   useEffect(() => {
@@ -347,6 +374,14 @@ export function InboxPage({
     }
     return list[0] ?? null;
   }, [browse.filteredBrowseItems, selectedBrowseKey]);
+
+  const archiveBrowseItems = useMemo(
+    () =>
+      browse.filteredBrowseItems.filter(
+        (entry) => !entry.is_dir && isArchiveEntryName(entry.source_name),
+      ),
+    [browse.filteredBrowseItems],
+  );
 
   const activeReviewItem = useMemo(() => {
     const list = queue.filteredQueueItems;
@@ -716,16 +751,40 @@ export function InboxPage({
         reviewNeedsPlanBuild(it, draft, categories)
       );
     });
+    const builtReadyIds = new Set<number>();
     for (const it of itemsToBuild) {
       try {
         const updated = await applyReviewRescrape(it, undefined, undefined, true);
         latestPlanVersions[updated.id] = updated.plan_id;
+        if (
+          updated.plan_status !== 'draft' &&
+          (updated.plan_id ?? 0) > 0 &&
+          normalizeReviewItem(updated).previewFiles.length > 0
+        ) {
+          builtReadyIds.add(updated.id);
+        }
       } catch {
         // 忽略单条重算异常，避免阻塞其他条目；后续批处理会返回明确失败原因
       }
     }
+    const runnableIds = ids.filter(
+      (id) => queue.readyQueueIdSet.has(id) || builtReadyIds.has(id),
+    );
+    if (runnableIds.length === 0) {
+      toast.warning(
+        `所选 ${ids.length} 条尚未生成整理计划`,
+        '请先在下方选择目标分类点「设为分类」生成计划',
+      );
+      return;
+    }
+    if (runnableIds.length < ids.length) {
+      toast.info(
+        `已自动跳过 ${ids.length - runnableIds.length} 条未就绪草稿`,
+        `仅对已就绪的 ${runnableIds.length} 条执行试运行`,
+      );
+    }
     await queue.handleBatchApproveReview(
-      ids,
+      runnableIds,
       true,
       latestPlanVersions,
       reviewApproveTask.adopt,
@@ -822,8 +881,9 @@ export function InboxPage({
     }
   };
 
-  const openConfirm = (next: ConfirmActionState) => {
+  const openConfirm = (next: ConfirmActionState, skippedDrafts = 0) => {
     setConfirmError('');
+    setConfirmSkippedDrafts(skippedDrafts);
     setConfirmState(next);
   };
 
@@ -1050,6 +1110,9 @@ export function InboxPage({
   const browseReady = browse.filteredBrowseItems.filter(
     (it) => it.review && it.review_status === 'pending',
   );
+  const queueCanApproveVisible =
+    queue.queueStatus === 'pending' || queue.queueStatus === 'all';
+  const queueReadyVisibleIds = queueCanApproveVisible ? queue.readyQueueIds : [];
   const bulkHasSelection =
     activeTab === 'browse' ? browseSelected.length > 0 : queueSelectedIds.length > 0;
   const bulkCount =
@@ -1059,15 +1122,32 @@ export function InboxPage({
         : browseReady.length
       : bulkHasSelection
         ? queueSelectedIds.length
-        : queue.queueStatus === 'pending' || queue.queueStatus === 'all'
-          ? queue.selectableQueueIds.length
-          : 0;
-  const bgOrganizeRunning = inboxOrganizeTask.running || reviewApproveTask.running;
+        : queueReadyVisibleIds.length;
+  const bgOrganizeRunning =
+    inboxOrganizeTask.running ||
+    reviewApproveTask.running ||
+    reviewBatchAssignTask.running;
   const bulkBusy = browse.browseBusyGlobal || queue.queueBusyGlobal || liveOrganize !== null;
+
+  const confirmDescription = (() => {
+    if (!confirmState) return '';
+    if (confirmState.kind === 'review-approve-batch') {
+      if (confirmState.isAllVisible && queue.draftQueueCount > 0) {
+        return `当前未勾选特定条目，确定批量入库已就绪的 ${confirmState.ids.length} 条吗？（当前列表另有 ${queue.draftQueueCount} 条未就绪草稿将自动跳过）`;
+      }
+      if (!confirmState.isAllVisible && confirmSkippedDrafts > 0) {
+        return `确定仅批量入库已就绪的 ${confirmState.ids.length} 条吗？（将自动跳过所选中的 ${confirmSkippedDrafts} 条未就绪草稿，请先为其批量设置分类生成计划）`;
+      }
+    }
+    return getConfirmDescription(confirmState);
+  })();
 
   const progressCardEl = (
     <>
-      {inboxOrganizeTask.task || reviewApproveTask.task ? (
+      {inboxOrganizeTask.task ||
+      reviewApproveTask.task ||
+      reviewBatchAssignTask.task ||
+      archiveExtractTask.task ? (
         <Stack gap="2" style={{ marginBottom: '0.75rem' }}>
           <InlineTaskProgress
             task={inboxOrganizeTask.task}
@@ -1083,6 +1163,20 @@ export function InboxPage({
             onDismiss={() => void reviewApproveTask.dismiss()}
             unitLabel="条"
           />
+          <InlineTaskProgress
+            task={reviewBatchAssignTask.task}
+            cancelling={reviewBatchAssignTask.cancelling}
+            onCancel={() => void reviewBatchAssignTask.cancel()}
+            onDismiss={() => void reviewBatchAssignTask.dismiss()}
+            unitLabel="条"
+          />
+          <InlineTaskProgress
+            task={archiveExtractTask.task}
+            cancelling={archiveExtractTask.cancelling}
+            onCancel={() => void archiveExtractTask.cancel()}
+            onDismiss={() => void archiveExtractTask.dismiss()}
+            unitLabel="个文件"
+          />
         </Stack>
       ) : null}
       <OrganizeProgressCard
@@ -1097,10 +1191,36 @@ export function InboxPage({
     </>
   );
 
+  const requestBatchLiveQueue = (
+    ids: number[],
+    event?: MouseEvent<HTMLButtonElement>,
+  ) => {
+    captureApprovePoint(event);
+    if (ids.length === 0) return;
+    const readyIds = ids.filter((id) => queue.readyQueueIdSet.has(id));
+    const draftCount = ids.length - readyIds.length;
+    if (readyIds.length === 0) {
+      toast.warning(
+        `所选 ${ids.length} 条尚未生成整理计划`,
+        '请先在下方选择目标分类点「设为分类」生成计划',
+      );
+      return;
+    }
+    openConfirm(
+      {
+        kind: 'review-approve-batch',
+        planIds: queue.planVersions(),
+        ids: readyIds,
+        isAllVisible: false,
+      },
+      draftCount,
+    );
+  };
+
   const handleBulkApprove = (event?: MouseEvent<HTMLButtonElement>) => {
     captureApprovePoint(event);
-    if (bulkCount === 0) return;
     if (activeTab === 'browse') {
+      if (bulkCount === 0) return;
       const entries = bulkHasSelection ? browseSelected : browseReady;
       openConfirm({
         kind: 'inbox-organize',
@@ -1110,12 +1230,15 @@ export function InboxPage({
           : `当前列表全部 ${entries.length} 个可入库项`,
         isAllVisible: !bulkHasSelection,
       });
+    } else if (bulkHasSelection) {
+      requestBatchLiveQueue(queueSelectedIds, event);
     } else {
+      if (queueReadyVisibleIds.length === 0) return;
       openConfirm({
         kind: 'review-approve-batch',
         planIds: queue.planVersions(),
-        ids: bulkHasSelection ? queueSelectedIds : queue.selectableQueueIds,
-        isAllVisible: !bulkHasSelection,
+        ids: queueReadyVisibleIds,
+        isAllVisible: true,
       });
     }
   };
@@ -1131,8 +1254,32 @@ export function InboxPage({
     activeTab === 'browse' ? browse.filteredBrowseItems.length : queue.filteredQueueItems.length;
 
   const inboxMetaText = browse.inboxData?.refreshed_at
-    ? `${visibleCount} 项 · ${browse.inboxData.cached ? '缓存于' : '同步于'} ${formatShortTime(browse.inboxData.refreshed_at)}`
-    : `${visibleCount} 项`;
+    ? `实时查看云盘收件箱，支持直接整理或转入待确认 · ${visibleCount} 项 · ${browse.inboxData.cached ? '缓存于' : '同步于'} ${formatShortTime(browse.inboxData.refreshed_at)}`
+    : `实时查看云盘收件箱，支持直接整理或转入待确认 · ${visibleCount} 项`;
+
+  const queueMetaText = (() => {
+    if (effectivePendingCount <= 0) {
+      return '仅展示需人工分类/核对的条目，可在左侧勾选批量改分类';
+    }
+    if (queueCanApproveVisible && queue.draftQueueCount > 0) {
+      return `${effectivePendingCount} 条待核对 · 已就绪 ${queue.readyQueueIds.length} / 待设分类或草稿 ${queue.draftQueueCount}（可在左侧勾选批量改分类）`;
+    }
+    return `${effectivePendingCount} 条待核对（仅展示需人工分类/核对的条目，可在左侧勾选批量改分类）`;
+  })();
+
+  const handleBrowseScroll = useCallback(() => {
+    const el = browseScrollRef.current;
+    const next = Boolean(el && el.scrollTop > 240);
+    setShowBrowseBackToTop((prev) => (prev === next ? prev : next));
+  }, []);
+
+  useEffect(() => {
+    handleBrowseScroll();
+  }, [handleBrowseScroll, browse.filteredBrowseItems.length, resolvedTab]);
+
+  const scrollBrowseToTop = () => {
+    browseScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const embeddedModeBar = embedded ? (
     <div className="ow-toolbar" role="region" aria-label="手动整理模式">
@@ -1193,7 +1340,7 @@ export function InboxPage({
         ) : (
           <PageHeader
             title="待确认"
-            meta={effectivePendingCount > 0 ? `${effectivePendingCount} 条待核对` : undefined}
+            meta={queueMetaText}
           />
         )}
 
@@ -1246,13 +1393,20 @@ export function InboxPage({
               variant="primary"
               loading={queue.queueBatchBusy === 'live'}
               disabled={bulkCount === 0 || engineRunning || bgOrganizeRunning || rescanBusy || bulkBusy}
+              title={
+                !bulkHasSelection && queueReadyVisibleIds.length === 0 && queue.draftQueueCount > 0
+                  ? '当前条目均为待分类/草稿，请先勾选并批量设置分类或单独生成计划'
+                  : undefined
+              }
               onClick={handleBulkApprove}
             >
-              {bulkCount > 0
-                ? bulkHasSelection
-                  ? `整理选中 ${bulkCount}`
-                  : `整理全部 ${bulkCount}`
-                : '开始整理'}
+              {bulkHasSelection
+                ? `整理选中 ${bulkCount}`
+                : bulkCount > 0
+                  ? `整理已就绪 ${bulkCount}`
+                  : queue.draftQueueCount > 0
+                    ? '整理已就绪 0'
+                    : '开始整理'}
             </Button>
           </div>
         </div>
@@ -1344,11 +1498,13 @@ export function InboxPage({
 
         <InboxSelectionBar
           activeTab="queue"
-          disabled={bulkBusy || rescanBusy}
+          disabled={bulkBusy || rescanBusy || bgOrganizeRunning}
           browseCount={0}
           browseBatchBusy={null}
           queueCount={queueSelectedIds.length}
           queueBatchBusy={queue.queueBatchBusy}
+          queueAssignBusy={queue.batchAssignBusy || reviewBatchAssignTask.running}
+          categories={categories}
           engineRunning={engineRunning}
           onClearBrowse={() => {}}
           onPrepareBrowse={() => {}}
@@ -1356,16 +1512,19 @@ export function InboxPage({
           onLiveBrowse={() => {}}
           onDismissBrowse={() => {}}
           onClearQueue={() => queue.setSelectedReviewIds(new Set())}
-          onDryRunQueue={() => void handleBatchDryRunQueue(queueSelectedIds)}
-          onLiveQueue={(event) => {
-            captureApprovePoint(event);
-            openConfirm({
-              kind: 'review-approve-batch',
-              planIds: queue.planVersions(),
-              ids: queueSelectedIds,
-              isAllVisible: false,
-            });
+          onBatchAssignQueue={(categoryId) => {
+            void queue
+              .handleBatchAssignCategory(
+                queueSelectedIds,
+                categoryId,
+                reviewBatchAssignTask.adopt,
+              )
+              .then((snap) => {
+                if (snap) queue.setSelectedReviewIds(new Set());
+              });
           }}
+          onDryRunQueue={() => void handleBatchDryRunQueue(queueSelectedIds)}
+          onLiveQueue={(event) => requestBatchLiveQueue(queueSelectedIds, event)}
         />
 
         <ConfirmDialog
@@ -1376,10 +1535,11 @@ export function InboxPage({
           busyLabel={isDismissConfirm ? '正在忽略…' : '正在入库…'}
           busy={confirmBusy}
           error={confirmError}
-          description={getConfirmDescription(confirmState)}
+          description={confirmDescription}
           onCancel={() => {
             if (!confirmBusy) {
               setConfirmState(null);
+              setConfirmSkippedDrafts(0);
               setConfirmError('');
             }
           }}
@@ -1465,6 +1625,7 @@ export function InboxPage({
         {!embedded ? (
           <PageHeader
             title="手动整理"
+            meta="实时查看云盘收件箱，支持直接整理或转入待确认"
             views={manualWorkspaceTabsEl}
           />
         ) : embeddedModeBar}
@@ -1576,6 +1737,7 @@ export function InboxPage({
         }
         onRestore={() => void browse.handleRestoreFromBrowse(entry)}
         onInspectChildren={(e) => void browse.loadFolderChildren(e.source_id, true)}
+        onExtractArchive={(t) => setExtractTarget(t)}
       />
     );
   }
@@ -1649,6 +1811,17 @@ export function InboxPage({
               onQueryChange={browse.setBrowseQuery}
             />
             <div className="stitch-browse-scrape-toggle">
+              {showBrowseBackToTop ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  title="回到列表顶部"
+                  onClick={scrollBrowseToTop}
+                >
+                  <ArrowUp size={13} aria-hidden="true" />
+                  顶部
+                </Button>
+              ) : null}
               <Toggle
                 checked={browseScrapeEnabled}
                 onChange={setBrowseScrapeEnabled}
@@ -1659,7 +1832,58 @@ export function InboxPage({
             </div>
           </div>
 
-          <div id="inbox-workspace-panel-browse" role="tabpanel">
+          <div
+            id="inbox-workspace-panel-browse"
+            role="tabpanel"
+            ref={browseScrollRef}
+            className="prism-browse-scroll"
+            onScroll={handleBrowseScroll}
+          >
+            {archiveBrowseItems.length > 0 ? (
+              <div
+                className="u-flex u-items-center u-gap-2 u-wrap"
+                data-testid="inbox-archive-quick-bar"
+                style={{
+                  padding: '0.5rem 0.75rem',
+                  borderBottom: '1px solid var(--prism-hairline, var(--line-soft))',
+                }}
+              >
+                <span className="t-meta u-inline-flex u-items-center u-gap-1 u-shrink-0">
+                  <FileArchive size={13} className="u-accent" aria-hidden="true" />
+                  压缩包快捷解压 ({archiveBrowseItems.length})
+                </span>
+                {archiveBrowseItems.slice(0, 5).map((entry) => (
+                  <Button
+                    key={entry.source_key}
+                    size="xs"
+                    variant="secondary"
+                    title={`解压 ${entry.source_name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedBrowseKey(entry.source_key);
+                      setExtractTarget({
+                        parentRef: entry.inbox_ref,
+                        itemId: entry.source_id,
+                        itemName: entry.source_name,
+                        isDir: false,
+                        forceArchive: false,
+                      });
+                    }}
+                  >
+                    <FileArchive size={12} aria-hidden="true" />
+                    <span className="trunc" style={{ maxWidth: 160 }}>
+                      {entry.source_name}
+                    </span>
+                    <span>解压</span>
+                  </Button>
+                ))}
+                {archiveBrowseItems.length > 5 ? (
+                  <span className="t-meta">
+                    其余 {archiveBrowseItems.length - 5} 个可在选中后于右侧详情面板解压
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             <InboxBrowseList
               loading={browse.browseLoading}
               refreshing={browse.inboxRefreshing}
@@ -1788,6 +2012,14 @@ export function InboxPage({
           }
         }}
         onConfirm={() => void executeConfirm()}
+      />
+
+      <ArchiveExtractModal
+        open={extractTarget !== null}
+        target={extractTarget}
+        backend={status?.backend || browse.inboxData?.backend}
+        onClose={() => setExtractTarget(null)}
+        onStarted={(snap) => archiveExtractTask.adopt(snap)}
       />
 
       {blockTarget ? (

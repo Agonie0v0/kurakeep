@@ -2500,6 +2500,29 @@ func (d *DB) UpdateReviewItemStatus(ctx context.Context, id int64, status string
 	return nil
 }
 
+// DeleteReviewItem removes a non-terminal review_queue row by ID without marking it dismissed.
+func (d *DB) DeleteReviewItem(ctx context.Context, id int64) error {
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	res, err := sqlDB.ExecContext(
+		ctx,
+		`DELETE FROM review_queue WHERE id = ? AND `+nonTerminalReviewStatusesSQL,
+		id,
+	)
+	if err != nil {
+		return fmt.Errorf("delete review item %d: %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // UpdateReviewItemScrape updates manual scrape inputs and generated preview metadata for a review item.
 func (d *DB) UpdateReviewItemScrape(ctx context.Context, id int64, upd ReviewScrapeUpdate) error {
 	scraped := upd.ScrapedJSON

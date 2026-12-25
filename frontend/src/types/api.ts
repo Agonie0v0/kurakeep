@@ -681,7 +681,7 @@ export interface LibrarySummary {
   tags?: LibraryCountItem[];
 }
 
-export type ExplorerItemKind = 'dir' | 'video' | 'subtitle' | 'image' | 'junk' | 'other';
+export type ExplorerItemKind = 'dir' | 'video' | 'subtitle' | 'image' | 'archive' | 'junk' | 'other';
 
 export interface ExplorerRootItem {
   key: string;
@@ -756,6 +756,54 @@ export interface ExplorerMovePayload {
   dest_ref: string;
   conflict_policy?: ExplorerConflictPolicy;
   move_across_clouds?: boolean;
+}
+
+export interface ArchiveExtractCapabilities {
+  available: boolean;
+  binary?: string;
+  version?: string;
+  temp_dir: string;
+  free_bytes: number;
+  passwords_count: number;
+  max_nested_depth: number;
+  error?: string;
+}
+
+export interface ArchiveExtractVolume {
+  id: string;
+  name: string;
+  size: number;
+}
+
+export interface ArchiveExtractInspectPayload {
+  parent_ref: string;
+  item_id: string;
+  item_name: string;
+  is_dir?: boolean;
+}
+
+export interface ArchiveExtractInspectResponse {
+  entry_name: string;
+  volumes: ArchiveExtractVolume[];
+  total_bytes: number;
+  estimated_temp_bytes: number;
+  free_bytes: number;
+  default_dest_dir: string;
+  is_known_archive: boolean;
+  is_local_direct: boolean;
+}
+
+export interface ArchiveExtractStartPayload {
+  parent_ref: string;
+  item_id: string;
+  item_name: string;
+  is_dir?: boolean;
+  dest_dir?: string;
+  password?: string;
+  only_media?: boolean;
+  extract_nested?: boolean;
+  delete_source?: boolean;
+  force_archive?: boolean;
 }
 
 export interface ExplorerMoveResponse {
@@ -1305,6 +1353,9 @@ export interface EngineConfig {
   auto_organize_offline?: boolean;
   preview_before_live?: boolean;
   protect_unknown_files?: boolean;
+  extract_temp_dir?: string;
+  extract_passwords?: string[];
+  extract_max_nested_depth?: number;
 }
 
 export interface PublicAiConfig {
@@ -1778,6 +1829,8 @@ export type BgTaskKind =
   | 'rollback'
   | 'inbox_organize'
   | 'review_approve'
+  | 'review_batch_assign'
+  | 'archive_extract'
   | 'media_purge'
   | 'media_rescrape'
   | 'media_probe'

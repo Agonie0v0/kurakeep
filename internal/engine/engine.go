@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -3115,11 +3116,19 @@ func (e *Engine) checkSettling(entry storage.Entry, files []storage.Entry, settl
 
 // ScanToWorkbench performs a read-only scan across configured inboxes and writes preview plans into review_queue.
 func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, error) {
+	scanned, _, pending, err := e.ScanToWorkbenchDetailed(ctx)
+	return scanned, pending, err
+}
+
+// ScanToWorkbenchDetailed performs a read-only scan across configured inboxes, prunes ghost pending
+// review items whose cloud sources have been deleted, and writes preview plans into review_queue.
+func (e *Engine) ScanToWorkbenchDetailed(ctx context.Context) (int, int, []db.ReviewItem, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	var (
 		scanned int
+		pruned  int
 		pending []db.ReviewItem
 	)
 	lockErr := e.WithMaintenanceTask(ctx, "scanning", "扫描收件箱", true, func(ctx context.Context) error {
@@ -3160,18 +3169,14 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 			}
 		}
 		existingPendingKeys := make(map[string]struct{})
+		if existingPending, listErr := e.db.ListReviewItems(ctx, "pending"); listErr == nil {
+			var prunedCount int
+			prunedCount, existingPendingKeys = e.pruneMissingPendingReviews(ctx, client, cfg, backend, isCD2, existingPending, reserved)
+			pruned += prunedCount
+		}
 		resMatcher, err := e.newPendingReservationMatcher(ctx, client, cfg, backend, false, true)
 		if err != nil {
 			return err
-		}
-		if existingPending, listErr := e.db.ListReviewItems(ctx, "pending"); listErr == nil {
-			for _, rev := range existingPending {
-				if isReservedDirEntry(rev.SourceID, rev.IsDir, reserved, isCD2) {
-					_ = e.db.UpdateReviewItemStatus(ctx, rev.ID, "dismissed")
-					continue
-				}
-				existingPendingKeys[rev.SourceKey] = struct{}{}
-			}
 		}
 		if _, dedupErr := e.db.DeduplicatePendingReviewItems(ctx); dedupErr != nil {
 			return dedupErr
@@ -3352,7 +3357,177 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		e.logf("INFO", "workbench", 0, "工作台只读扫描完成，共预览/更新 %d 项", scanned)
 		return nil
 	})
-	return scanned, pending, lockErr
+	return scanned, pruned, pending, lockErr
+}
+
+// pruneMissingPendingReviews batch-verifies active pending review items grouped by parent directory
+// and removes ghost items whose cloud sources have been deleted. Transient storage errors are skipped conservatively.
+func (e *Engine) pruneMissingPendingReviews(
+	ctx context.Context,
+	client storage.Client,
+	cfg config.AppConfig,
+	backend string,
+	isPathBased bool,
+	existingPending []db.ReviewItem,
+	reserved map[string]struct{},
+) (int, map[string]struct{}) {
+	existingPendingKeys := make(map[string]struct{}, len(existingPending))
+	backendPrefix := strings.ToLower(strings.TrimSpace(backend)) + ":"
+
+	type resolvedDirEntry struct {
+		id  string
+		err error
+	}
+	type listedDirEntry struct {
+		entries  map[string]storage.Entry
+		notFound bool
+		err      error
+	}
+
+	resolvedDirCache := make(map[string]resolvedDirEntry)
+	dirEntriesCache := make(map[string]listedDirEntry)
+
+	resolveDirCached := func(ref string) (string, error) {
+		key := strings.TrimSpace(ref)
+		if cached, ok := resolvedDirCache[key]; ok {
+			return cached.id, cached.err
+		}
+		id, err := resolveSourceParent(ctx, client, cfg, key)
+		id = strings.TrimSpace(id)
+		resolvedDirCache[key] = resolvedDirEntry{id: id, err: err}
+		return id, err
+	}
+
+	listDirCached := func(dirID string) listedDirEntry {
+		key := strings.TrimSpace(dirID)
+		if cached, ok := dirEntriesCache[key]; ok {
+			return cached
+		}
+		list, err := client.ListDir(ctx, key)
+		if err != nil {
+			if isNotFoundError(err) {
+				ent := listedDirEntry{notFound: true}
+				dirEntriesCache[key] = ent
+				return ent
+			}
+			ent := listedDirEntry{err: err}
+			dirEntriesCache[key] = ent
+			return ent
+		}
+		m := make(map[string]storage.Entry, len(list))
+		for _, item := range list {
+			m[normalizeSourceID(backend, item.ID)] = item
+		}
+		ent := listedDirEntry{entries: m}
+		dirEntriesCache[key] = ent
+		return ent
+	}
+
+	pruned := 0
+	for _, rev := range existingPending {
+		if isReservedDirEntry(rev.SourceID, rev.IsDir, reserved, isPathBased) {
+			_ = e.db.UpdateReviewItemStatus(ctx, rev.ID, "dismissed")
+			continue
+		}
+		if ctx.Err() != nil {
+			existingPendingKeys[rev.SourceKey] = struct{}{}
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(rev.SourceKey)), backendPrefix) {
+			existingPendingKeys[rev.SourceKey] = struct{}{}
+			continue
+		}
+
+		normID := normalizeSourceID(backend, rev.SourceID)
+		if normID == "" {
+			existingPendingKeys[rev.SourceKey] = struct{}{}
+			continue
+		}
+
+		parentID := ""
+		confirmedDeleted := false
+
+		if isPathBased {
+			if strings.HasPrefix(normID, "/") && normID != "/" {
+				parentID = path.Dir(normID)
+			}
+		} else {
+			if rev.PlanID > 0 {
+				if planRec, pErr := e.db.GetOrganizePlan(ctx, rev.PlanID); pErr == nil && planRec != nil {
+					var snap organizePlanSnapshot
+					if json.Unmarshal([]byte(planRec.PlanJSON), &snap) == nil {
+						if !rev.IsDir && snap.FileParents != nil {
+							parentID = strings.TrimSpace(firstNonEmpty(snap.FileParents[normID], snap.FileParents[rev.SourceID]))
+						}
+						if parentID == "" {
+							parentID = strings.TrimSpace(snap.SourceParentID)
+						}
+					}
+				}
+			}
+			if parentID == "" && strings.TrimSpace(rev.SourceDir) != "" {
+				resolvedID, rErr := resolveDirCached(rev.SourceDir)
+				if rErr != nil {
+					if isNotFoundError(rErr) {
+						confirmedDeleted = true
+					} else {
+						// Conservative skip on network/timeout/rate-limit/duplicate errors.
+						existingPendingKeys[rev.SourceKey] = struct{}{}
+						continue
+					}
+				} else {
+					parentID = resolvedID
+				}
+			}
+		}
+
+		if !confirmedDeleted {
+			if parentID != "" {
+				listed := listDirCached(parentID)
+				if listed.err != nil {
+					existingPendingKeys[rev.SourceKey] = struct{}{}
+					continue
+				}
+				if listed.notFound {
+					confirmedDeleted = true
+				} else if _, exists := listed.entries[normID]; !exists {
+					confirmedDeleted = true
+				}
+			} else if rev.IsDir {
+				if isPathBased && normID == "/" {
+					existingPendingKeys[rev.SourceKey] = struct{}{}
+					continue
+				}
+				listed := listDirCached(normID)
+				if listed.err != nil {
+					existingPendingKeys[rev.SourceKey] = struct{}{}
+					continue
+				}
+				if listed.notFound {
+					confirmedDeleted = true
+				}
+			} else {
+				// Cannot resolve parent directory reliably: skip conservatively.
+				existingPendingKeys[rev.SourceKey] = struct{}{}
+				continue
+			}
+		}
+
+		if !confirmedDeleted {
+			existingPendingKeys[rev.SourceKey] = struct{}{}
+			continue
+		}
+
+		e.markOrganizePlansForSource(ctx, rev.SourceKey, planStatusStale, -1)
+		if delErr := e.db.DeleteReviewItem(ctx, rev.ID); delErr == nil {
+			pruned++
+		}
+	}
+
+	if pruned > 0 {
+		e.logf("INFO", "workbench", 0, "已清理 %d 条源文件不存在的待确认记录", pruned)
+	}
+	return pruned, existingPendingKeys
 }
 
 // RescrapeReviewItem updates a review item's number/type or switches its candidate and recalculates preview paths.
@@ -3467,7 +3642,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 		if isPathBasedBackend(effectiveBackendName(cfg, client)) && strings.HasPrefix(entry.ID, "/") {
 			sourceParentID = path.Dir(entry.ID)
 		} else if client != nil && strings.TrimSpace(item.SourceDir) != "" {
-			sourceParentID, _ = client.ResolveDir(ctx, item.SourceDir)
+			sourceParentID, _ = resolveSourceParent(ctx, client, cfg, item.SourceDir)
 		}
 	}
 
@@ -3498,8 +3673,14 @@ func (e *Engine) RescrapeReviewItemDetailed(
 			if !prior.matchesStorage(cfg, client) {
 				return nil, ErrPlanStale
 			}
-			if err := e.verifySnapshotSource(ctx, client, &prior, e.resolveReservedDirs(ctx, client, cfg), false); err != nil {
-				return nil, err
+			reserved := e.resolveReservedDirs(ctx, client, cfg)
+			if err := e.verifySnapshotSource(ctx, client, &prior, reserved, false); err != nil {
+				if !errors.Is(err, ErrPlanStale) {
+					return nil, err
+				}
+				if healErr := e.refreshStaleSnapshotForRescrape(ctx, cfg, client, item, &entry, &prior, &sourceParentID, reserved); healErr != nil {
+					return nil, healErr
+				}
 			}
 			verified = true
 		}
@@ -3982,6 +4163,179 @@ func (e *Engine) ApproveReviewItemVersion(ctx context.Context, id int64, dryRun 
 	e.logf("INFO", "workbench", runID, "批准待确认条目 #%d 完成: %s -> %s (ops=%d, 耗时=%s)", id, hist.OriginalName, hist.TargetDir, pacer.Ops(), time.Since(startTime).Round(time.Millisecond))
 	finish(pacer, "completed", "")
 	return hist, nil
+}
+
+// StartBatchAssignReviewAsync validates and launches an asynchronous background task
+// that assigns a target category (and optional manual title) to multiple pending review items
+// and regenerates executable preview plans.
+func (e *Engine) StartBatchAssignReviewAsync(ids []int64, mediaType string, manualTitle string) (BgTaskSnapshot, error) {
+	if e == nil || e.db == nil {
+		return BgTaskSnapshot{}, errors.New("database is nil")
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	uniqueIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return BgTaskSnapshot{}, errors.New("ids 不能为空")
+	}
+
+	mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	if mediaType == "" {
+		return BgTaskSnapshot{}, errors.New("分类 type 不能为空")
+	}
+	cfg, err := e.db.LoadConfig(e.effectiveCtx())
+	if err != nil {
+		return BgTaskSnapshot{}, err
+	}
+	cat, ok := cfg.CategoryByID(mediaType)
+	if !ok {
+		return BgTaskSnapshot{}, fmt.Errorf("未知分类: %s", mediaType)
+	}
+	if !cat.Enabled {
+		return BgTaskSnapshot{}, fmt.Errorf("分类「%s」已禁用", firstNonEmpty(cat.Name, cat.ID))
+	}
+	if e.IsEngineBusy() {
+		return BgTaskSnapshot{}, e.busyError(ErrAlreadyRunning)
+	}
+
+	catLabel := firstNonEmpty(strings.TrimSpace(cat.Name), cat.ID)
+	taskCtx, cancel := context.WithCancel(e.effectiveCtx())
+	snap, started := e.bgTasks.Begin(
+		BgKindReviewBatchAssign,
+		fmt.Sprintf("批量设为「%s」并生成计划", catLabel),
+		len(uniqueIDs),
+		0,
+		true,
+		cancel,
+		map[string]any{
+			"type":          cat.ID,
+			"category_name": catLabel,
+		},
+	)
+	if !started {
+		cancel()
+		return BgTaskSnapshot{}, ErrAlreadyRunning
+	}
+
+	e.RunBgTracked(func(_ context.Context) {
+		defer cancel()
+		var (
+			succeeded int
+			failed    int
+			skipped   int
+			errs      []string
+		)
+		total := len(uniqueIDs)
+		e.logf("INFO", "workbench", 0, "开始批量设置待确认分类为「%s」(%s): 共 %d 项", catLabel, cat.ID, total)
+
+		for idx, id := range uniqueIDs {
+			if taskCtx.Err() != nil {
+				break
+			}
+			item, getErr := e.db.GetReviewItem(taskCtx, id)
+			if getErr != nil {
+				if taskCtx.Err() != nil {
+					break
+				}
+				if errors.Is(getErr, sql.ErrNoRows) {
+					skipped++
+				} else {
+					failed++
+					errs = append(errs, fmt.Sprintf("#%d: %v", id, getErr))
+				}
+				e.bgTasks.Update(BgKindReviewBatchAssign, func(s *BgTaskSnapshot) {
+					s.Done = idx + 1
+					s.Succeeded = succeeded
+					s.Failed = failed
+					s.Skipped = skipped
+					s.Errors = append([]string(nil), errs...)
+				})
+				continue
+			}
+			if !db.IsNonTerminalReviewStatus(item.Status) {
+				skipped++
+				e.bgTasks.Update(BgKindReviewBatchAssign, func(s *BgTaskSnapshot) {
+					s.Done = idx + 1
+					s.Succeeded = succeeded
+					s.Failed = failed
+					s.Skipped = skipped
+					s.Current = firstNonEmpty(item.SourceName, fmt.Sprintf("#%d", id))
+					s.Message = fmt.Sprintf("跳过非待确认条目 (%d/%d)", idx+1, total)
+				})
+				continue
+			}
+
+			label := firstNonEmpty(item.SourceName, fmt.Sprintf("#%d", id))
+			e.bgTasks.Update(BgKindReviewBatchAssign, func(s *BgTaskSnapshot) {
+				s.Done = idx
+				s.Succeeded = succeeded
+				s.Failed = failed
+				s.Skipped = skipped
+				s.Current = label
+				s.Message = fmt.Sprintf("正在生成计划 (%d/%d): %s", idx+1, total, label)
+			})
+
+			_, resErr := e.RescrapeReviewItemDetailed(taskCtx, id, ReviewRescrapeOptions{
+				PlanID:      item.PlanID,
+				MediaType:   cat.ID,
+				ManualTitle: manualTitle,
+			})
+			if resErr != nil {
+				if taskCtx.Err() != nil {
+					break
+				}
+				failed++
+				errs = append(errs, fmt.Sprintf("#%d (%s): %v", id, label, resErr))
+				e.logf("WARN", "workbench", 0, "批量设置分类 #%d (%s) 失败: %v", id, label, resErr)
+			} else {
+				succeeded++
+			}
+			e.bgTasks.Update(BgKindReviewBatchAssign, func(s *BgTaskSnapshot) {
+				s.Done = idx + 1
+				s.Succeeded = succeeded
+				s.Failed = failed
+				s.Skipped = skipped
+				s.Errors = append([]string(nil), errs...)
+			})
+		}
+
+		e.InvalidateInboxCache()
+		doneCount := succeeded + failed + skipped
+		status := BgTaskDone
+		msg := ""
+		if taskCtx.Err() != nil {
+			status = BgTaskCancelled
+			msg = fmt.Sprintf("已停止：成功 %d，失败 %d，跳过 %d", succeeded, failed, skipped)
+		} else if failed > 0 && succeeded == 0 {
+			status = BgTaskFailed
+			msg = fmt.Sprintf("批量设置失败：%d 项失败，%d 项跳过", failed, skipped)
+		} else if failed > 0 {
+			msg = fmt.Sprintf("部分完成：成功 %d，失败 %d，跳过 %d", succeeded, failed, skipped)
+		} else if skipped > 0 {
+			msg = fmt.Sprintf("批量设为「%s」完成：成功 %d，跳过 %d", catLabel, succeeded, skipped)
+		} else {
+			msg = fmt.Sprintf("批量设为「%s」完成：共更新 %d 项", catLabel, succeeded)
+		}
+		e.logf("INFO", "workbench", 0, "批量设置分类结束 (%s): 成功=%d 失败=%d 跳过=%d (status=%s)", cat.ID, succeeded, failed, skipped, status)
+		e.bgTasks.Finish(BgKindReviewBatchAssign, status, msg, errs, func(s *BgTaskSnapshot) {
+			s.Done = doneCount
+			s.Succeeded = succeeded
+			s.Failed = failed
+			s.Skipped = skipped
+			s.Current = ""
+		})
+	})
+
+	return snap, nil
 }
 
 // ApproveReviewBatch approves multiple review items sequentially using a shared Pacer and client.

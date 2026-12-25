@@ -1,5 +1,5 @@
-import type { RefObject } from 'react';
-import { Inbox } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { ArrowUp, Crosshair, Inbox } from 'lucide-react';
 import { Badge, Button, EmptyState, Skeleton } from '../../components/ui';
 import { formatRouteLabel, useCategories } from '../../lib/categories';
 import { formatBytes, isTruthyFlag, normalizeReviewItem } from '../../lib/format';
@@ -63,6 +63,52 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
     onRestoreOne,
   } = props;
   const { categories, getMeta } = useCategories();
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [showBackToTop, setShowBackToTop] = useState(false);
+  const [activeOutOfView, setActiveOutOfView] = useState(false);
+
+  const syncScrollIndicators = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) {
+      setShowBackToTop(false);
+      setActiveOutOfView(false);
+      return;
+    }
+    const nextBackToTop = el.scrollTop > 240;
+    setShowBackToTop((prev) => (prev === nextBackToTop ? prev : nextBackToTop));
+
+    if (items.length >= 20 && activeId !== null) {
+      const activeEl = el.querySelector<HTMLElement>(`[data-review-id="${activeId}"]`);
+      if (activeEl) {
+        const top = activeEl.offsetTop;
+        const bottom = top + activeEl.offsetHeight;
+        const viewTop = el.scrollTop;
+        const viewBottom = viewTop + el.clientHeight;
+        const out = bottom < viewTop + 12 || top > viewBottom - 12;
+        setActiveOutOfView((prev) => (prev === out ? prev : out));
+      } else {
+        setActiveOutOfView(false);
+      }
+    } else {
+      setActiveOutOfView(false);
+    }
+  }, [items.length, activeId]);
+
+  useEffect(() => {
+    syncScrollIndicators();
+  }, [syncScrollIndicators, items]);
+
+  const scrollToTop = () => {
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const scrollToActive = () => {
+    if (activeId === null) return;
+    const activeEl = scrollContainerRef.current?.querySelector<HTMLElement>(
+      `[data-review-id="${activeId}"]`,
+    );
+    activeEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
 
   if (loading && items.length === 0) {
     return (
@@ -107,30 +153,65 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
     );
   }
 
+  const showToolbar = selectableIds.length > 0 || showBackToTop || activeOutOfView;
+
   return (
     <div className="stitch-review-queue-col">
-      {selectableIds.length > 0 ? (
+      {showToolbar ? (
         <div className="stitch-review-queue-toolbar">
-          <label className="u-flex u-items-center u-gap-2 u-pointer">
-            <input
-              ref={selectAllRef}
-              type="checkbox"
-              checked={allSelected}
-              onChange={onToggleSelectAll}
-              aria-label="全选待确认项目"
-            />
-            <span className="t-meta">
-              {allSelected ? '取消全选' : '全选'} ({selectableIds.length})
-            </span>
-          </label>
-          {selectedIds.size > 0 ? (
-            <Button size="sm" variant="ghost" onClick={onClearSelection}>
-              清空已选 ({selectedIds.size})
-            </Button>
-          ) : null}
+          {selectableIds.length > 0 ? (
+            <label className="u-flex u-items-center u-gap-2 u-pointer">
+              <input
+                ref={selectAllRef}
+                type="checkbox"
+                checked={allSelected}
+                onChange={onToggleSelectAll}
+                aria-label="全选待确认项目"
+              />
+              <span className="t-meta">
+                {allSelected ? '取消全选' : '全选'} ({selectableIds.length})
+              </span>
+            </label>
+          ) : (
+            <span className="t-meta tnum">共 {items.length} 条</span>
+          )}
+          <div className="u-flex u-items-center u-gap-1">
+            {selectedIds.size > 0 ? (
+              <Button size="xs" variant="ghost" onClick={onClearSelection}>
+                清空已选 ({selectedIds.size})
+              </Button>
+            ) : null}
+            {activeOutOfView && items.length >= 20 ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                title="定位当前选中条目"
+                onClick={scrollToActive}
+              >
+                <Crosshair size={13} aria-hidden="true" />
+                定位
+              </Button>
+            ) : null}
+            {showBackToTop ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                title="回到列表顶部"
+                onClick={scrollToTop}
+              >
+                <ArrowUp size={13} aria-hidden="true" />
+                顶部
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
+      <div
+        ref={scrollContainerRef}
+        className="stitch-review-queue-scroll"
+        onScroll={syncScrollIndicators}
+      >
       {items.map((item) => {
         const norm = normalizeReviewItem(item);
         const extras = parseReviewScrapedExtras(item);
@@ -162,6 +243,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
             tabIndex={0}
             aria-selected={isSelected}
             data-testid="inbox-row"
+            data-review-id={item.id}
             className={`stitch-review-card${isSelected ? ' is-selected' : ''}${
               isDismissed ? ' is-dim' : ''
             }`}
@@ -297,6 +379,7 @@ export function ReviewQueueList(props: ReviewQueueListProps) {
           </div>
         );
       })}
+      </div>
     </div>
   );
 }

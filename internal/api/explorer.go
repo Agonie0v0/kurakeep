@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Agonie0v0/kurakeep/internal/archive"
 	"github.com/Agonie0v0/kurakeep/internal/cleaner"
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
@@ -182,10 +183,11 @@ func classifyEntry(e storage.Entry, words config.WordsConfig, minVideoBytes int6
 	}
 	ext := strings.ToLower(path.Ext(e.Name))
 	isVideo := cleaner.IsVideo(e.Name)
+	isArchive := !isVideo && archive.IsArchiveName(e.Name)
 	_, junkExt := junkExts[ext]
 	item.IsJunk = junkExt
-	// Ad-word matching skips video files so a "delete all junk" action can never sweep up real videos.
-	if !item.IsJunk && !isVideo {
+	// Ad-word matching skips video and archive files so a "delete all junk" action can never sweep up real videos or archives.
+	if !item.IsJunk && !isVideo && !isArchive {
 		lower := strings.ToLower(e.Name)
 		for _, list := range [][]string{words.AdWords, words.BracketHints} {
 			for _, word := range list {
@@ -215,6 +217,8 @@ func classifyEntry(e storage.Entry, words config.WordsConfig, minVideoBytes int6
 		item.Kind = "subtitle"
 	case isImg:
 		item.Kind = "image"
+	case isArchive:
+		item.Kind = "archive"
 	case item.IsJunk:
 		item.Kind = "junk"
 	default:

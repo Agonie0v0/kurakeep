@@ -20,6 +20,7 @@ export function useReviewQueue(
   const [queueExpanded, setQueueExpanded] = useState<Record<number, boolean>>({});
   const [reviewBusyMap, setReviewBusyMap] = useState<Record<number, string>>({});
   const [queueBatchBusy, setQueueBatchBusy] = useState<'dry' | 'live' | null>(null);
+  const [batchAssignBusy, setBatchAssignBusy] = useState(false);
   const queueSelectAllRef = useRef<HTMLInputElement | null>(null);
   const queueStatusRef = useRef<QueueStatusFilter>(queueStatus);
   queueStatusRef.current = queueStatus;
@@ -76,7 +77,14 @@ export function useReviewQueue(
       setQueueItems(list);
       publishPendingCount(list.length);
       setSelectedReviewIds(new Set());
-      toast.success('扫描完成', `新增或更新 ${res.scanned ?? list.length} 项`);
+      const scannedCount = res.scanned ?? list.length;
+      const prunedCount = res.pruned ?? 0;
+      toast.success(
+        '扫描完成',
+        prunedCount > 0
+          ? `新增或更新 ${scannedCount} 项，已自动清理 ${prunedCount} 条云盘已删记录`
+          : `新增或更新 ${scannedCount} 项`,
+      );
     } catch (err) {
       if (seq !== loadSeqRef.current) return;
       toast.error('扫描失败', err instanceof Error ? err.message : undefined);
@@ -204,6 +212,55 @@ export function useReviewQueue(
     [loadQueue, syncReviewsAndCount, toast],
   );
 
+  const handleBatchAssignCategory = async (
+    ids: number[],
+    categoryId: string,
+    onTaskStarted?: (snap: BgTaskSnapshot) => void,
+  ): Promise<BgTaskSnapshot | null> => {
+    const trimmedCategory = categoryId.trim();
+    if (ids.length === 0 || !trimmedCategory) return null;
+    setBatchAssignBusy(true);
+    try {
+      const snap = await api.startBatchAssignReview(ids, trimmedCategory);
+      onTaskStarted?.(snap);
+      toast.info(
+        '已在后台批量设置分类并生成计划',
+        `共 ${ids.length} 条，完成后将自动刷新列表`,
+      );
+      return snap;
+    } catch (err) {
+      toast.error(
+        '启动批量设置分类失败',
+        err instanceof Error ? err.message : undefined,
+      );
+      return null;
+    } finally {
+      setBatchAssignBusy(false);
+    }
+  };
+
+  const applyBatchAssignFinished = useCallback(
+    async (snap: BgTaskSnapshot) => {
+      const errDetail = snap.errors?.slice(0, 3).join('；') || undefined;
+      const parts = [`成功 ${snap.succeeded}`];
+      if (snap.skipped > 0) parts.push(`跳过 ${snap.skipped}`);
+      if (snap.failed > 0) parts.push(`失败 ${snap.failed}`);
+      const summary = parts.join('，');
+      if (snap.status === 'cancelled') {
+        toast.warning(`批量设置分类已停止：${summary}`, snap.message || errDetail);
+      } else if (snap.status === 'failed') {
+        toast.error('批量设置分类失败', snap.message || errDetail);
+      } else if (snap.failed > 0) {
+        toast.warning(`批量设置分类完成：${summary}`, errDetail);
+      } else {
+        toast.success(`批量设置分类完成：${summary}`, snap.message || undefined);
+      }
+      await loadQueue(queueStatusRef.current);
+      await syncReviewsAndCount();
+    },
+    [loadQueue, syncReviewsAndCount, toast],
+  );
+
   const filteredQueueItems = useMemo(() => {
     const q = queueQuery.trim().toLowerCase();
     return queueItems.filter((it) => {
@@ -227,6 +284,30 @@ export function useReviewQueue(
   const selectableQueueIds = useMemo(
     () => filteredQueueItems.filter((it) => it.status === 'pending').map((it) => it.id),
     [filteredQueueItems],
+  );
+
+  const readyQueueIds = useMemo(
+    () =>
+      filteredQueueItems
+        .filter(
+          (it) =>
+            it.status === 'pending' &&
+            it.plan_status !== 'draft' &&
+            (it.plan_id ?? 0) > 0 &&
+            normalizeReviewItem(it).previewFiles.length > 0,
+        )
+        .map((it) => it.id),
+    [filteredQueueItems],
+  );
+
+  const readyQueueIdSet = useMemo(() => new Set(readyQueueIds), [readyQueueIds]);
+
+  const draftQueueCount = useMemo(
+    () =>
+      filteredQueueItems.filter(
+        (it) => it.status === 'pending' && !readyQueueIdSet.has(it.id),
+      ).length,
+    [filteredQueueItems, readyQueueIdSet],
   );
 
   useEffect(() => {
@@ -284,11 +365,16 @@ export function useReviewQueue(
   return {
     queueItems, queueStatus, setQueueStatus, queueQuery, setQueueQuery,
     queueLoading, queueScanning, selectedReviewIds, setSelectedReviewIds,
-    queueExpanded, reviewBusyMap, queueBatchBusy,
-    queueBusyGlobal: queueBatchBusy !== null || Object.keys(reviewBusyMap).length > 0, queueSelectAllRef,
-    filteredQueueItems, selectableQueueIds, visibleSelectedReviewIds, allQueueSelected,
+    queueExpanded, reviewBusyMap, queueBatchBusy, batchAssignBusy,
+    queueBusyGlobal:
+      queueBatchBusy !== null || batchAssignBusy || Object.keys(reviewBusyMap).length > 0,
+    queueSelectAllRef,
+    filteredQueueItems, selectableQueueIds, readyQueueIds, readyQueueIdSet, draftQueueCount,
+    visibleSelectedReviewIds, allQueueSelected,
     setReviewBusy, updateQueueItem, loadQueue, handleScanAllReview,
     handleApproveReviewOne, handleDismissReviewOne, handleRestoreReviewOne,
-    handleBatchApproveReview, applyBatchApproveFinished, planVersions, toggleQueueSelectAll, toggleQueueSelect, setQueueItemExpanded,
+    handleBatchApproveReview, applyBatchApproveFinished,
+    handleBatchAssignCategory, applyBatchAssignFinished,
+    planVersions, toggleQueueSelectAll, toggleQueueSelect, setQueueItemExpanded,
   };
 }
