@@ -2756,10 +2756,18 @@ export interface ActorView {
   emby_sync_status: string;
   emby_synced_at: number;
   media_count?: number;
+  is_male_candidate?: boolean;
   created_at: number;
   updated_at: number;
   tmdb_id: string;
   photos: string[];
+}
+
+export interface ActorBatchDeleteResult {
+  deleted: number;
+  affected_movies: number;
+  nfo_synced?: number;
+  nfo_warnings?: string[];
 }
 
 export interface LinkedMovie {

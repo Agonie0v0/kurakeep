@@ -171,6 +171,38 @@ func (s *Server) handleDeleteActor(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
+func (s *Server) handleBatchDeleteActors(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs             []int64 `json:"ids"`
+		RemoveFromMedia *bool   `json:"remove_from_media"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	hasPositiveID := false
+	for _, id := range req.IDs {
+		if id > 0 {
+			hasPositiveID = true
+			break
+		}
+	}
+	if !hasPositiveID {
+		writeError(w, http.StatusBadRequest, "ids 不能为空")
+		return
+	}
+	removeFromMedia := true
+	if req.RemoveFromMedia != nil {
+		removeFromMedia = *req.RemoveFromMedia
+	}
+	res, err := s.actors.BatchDeleteActors(r.Context(), req.IDs, removeFromMedia)
+	if err != nil {
+		writeActorError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleGetActorAvatar(w http.ResponseWriter, r *http.Request) {
 	id, err := parsePathInt64(r, "id")
 	if err != nil {

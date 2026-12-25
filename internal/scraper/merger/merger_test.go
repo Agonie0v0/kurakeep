@@ -408,3 +408,74 @@ func TestMergeActorAvatarsPriorityAndAliases(t *testing.T) {
 		t.Fatalf("expected nil ActorAvatars when sources have none, got %+v", emptyRes.Movie.ActorAvatars)
 	}
 }
+
+func TestMergeFiltersKnownMaleActorsBeforeAndAfterAlias(t *testing.T) {
+	srcs := []Source{
+		src("AVBASE", metadata.Movie{
+			ID:          "ssis-500",
+			Number:      "SSIS-500",
+			Title:       "SSIS-500 テスト",
+			ReleaseDate: "2024-03-01",
+			Actors:      []string{"白峰ミウ", "貞松大輔", "AliasToMale", "結城結弦"},
+			ActorAvatars: map[string]string{
+				"白峰ミウ":        "https://avbase.example/miu.jpg",
+				"貞松大輔":        "https://avbase.example/sadamatsu.jpg",
+				"AliasToMale": "https://avbase.example/alias-male.jpg",
+			},
+		}),
+		src("JAVBUS", metadata.Movie{
+			ID:          "SSIS-500",
+			Number:      "SSIS-500",
+			Title:       "SSIS-500 テスト",
+			ReleaseDate: "2024-03-01",
+			Actors:      []string{"白峰ミウ", "しみけん"},
+			ActorAvatars: map[string]string{
+				"しみけん": "https://javbus.example/shimiken.jpg",
+			},
+		}),
+	}
+	cfg := Config{
+		ProviderPriority: []string{"AVBASE", "JAVBUS"},
+		ActorAliasMap: map[string]string{
+			"AliasToMale": "小田切ジュン",
+		},
+	}
+	res := Merge(context.Background(), cfg, Input{
+		Identity: metadata.NewIdentity("SSIS-500"),
+		Sources:  srcs,
+	})
+	if res.Conflict {
+		t.Fatalf("unexpected conflict: %s", res.ConflictReason)
+	}
+	if !slices.Equal(res.Movie.Actors, []string{"白峰ミウ"}) {
+		t.Fatalf("expected only 白峰ミウ after male filtering, got %v", res.Movie.Actors)
+	}
+	if len(res.Movie.ActorAvatars) != 1 || res.Movie.ActorAvatars["白峰ミウ"] != "https://avbase.example/miu.jpg" {
+		t.Fatalf("expected only 白峰ミウ in ActorAvatars, got %+v", res.Movie.ActorAvatars)
+	}
+
+	// If top-priority source only contains known male actors, fall back to next source's female actors.
+	fallbackSrcs := []Source{
+		src("AVBASE", metadata.Movie{
+			ID:          "ssis-501",
+			Number:      "SSIS-501",
+			Title:       "SSIS-501 テスト",
+			ReleaseDate: "2024-03-01",
+			Actors:      []string{"貞松大輔", "吉村卓"},
+		}),
+		src("JAVBUS", metadata.Movie{
+			ID:          "SSIS-501",
+			Number:      "SSIS-501",
+			Title:       "SSIS-501 テスト",
+			ReleaseDate: "2024-03-01",
+			Actors:      []string{"北野未奈", "北野翔"},
+		}),
+	}
+	resFallback := Merge(context.Background(), Config{ProviderPriority: []string{"AVBASE", "JAVBUS"}}, Input{
+		Identity: metadata.NewIdentity("SSIS-501"),
+		Sources:  fallbackSrcs,
+	})
+	if !slices.Equal(resFallback.Movie.Actors, []string{"北野未奈"}) {
+		t.Fatalf("expected fallback to JAVBUS female actor 北野未奈, got %v", resFallback.Movie.Actors)
+	}
+}

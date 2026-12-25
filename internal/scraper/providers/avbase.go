@@ -68,10 +68,34 @@ func avbaseName(v any) string {
 	return ""
 }
 
+func avbaseMapIsMale(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	if isMale, ok := m["is_male"].(bool); ok && isMale {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(avbaseStr(m, "gender", "sex"))) {
+	case "male", "m", "man", "男":
+		return true
+	}
+	return false
+}
+
+func avbaseCastIsMale(m map[string]any) bool {
+	if m == nil {
+		return false
+	}
+	if avbaseMapIsMale(m) {
+		return true
+	}
+	return avbaseMapIsMale(avbaseMap(m["actor"]))
+}
+
 func (p *Avbase) collectCastAvatars(v any, dst map[string]string) {
 	for _, e := range avbaseArr(v) {
 		c := avbaseMap(e)
-		if c == nil {
+		if c == nil || avbaseCastIsMale(c) {
 			continue
 		}
 		actorObj := avbaseMap(c["actor"])
@@ -79,7 +103,7 @@ func (p *Avbase) collectCastAvatars(v any, dst map[string]string) {
 		if name == "" && actorObj != nil {
 			name = avbaseStr(actorObj, "name", "title")
 		}
-		if name == "" {
+		if name == "" || metadata.IsKnownJAVMaleActor(name) {
 			continue
 		}
 		if _, exists := dst[name]; exists {
@@ -101,6 +125,9 @@ func avbaseNames(v any) []string {
 	switch x := v.(type) {
 	case []any:
 		for _, e := range x {
+			if obj := avbaseMap(e); obj != nil && avbaseCastIsMale(obj) {
+				continue
+			}
 			if n := avbaseName(e); n != "" {
 				out = append(out, n)
 			}
@@ -232,7 +259,7 @@ func (p *Avbase) parseSearch(body []byte) []metadata.SearchCandidate {
 					break
 				}
 			}
-			actors := avbaseNames(w["casts"])
+			actors := metadata.FilterKnownJAVMaleActors(avbaseNames(w["casts"]))
 			if actors == nil {
 				actors = []string{}
 			}
@@ -325,7 +352,7 @@ func (p *Avbase) movieFromWork(id, home string, w map[string]any) *metadata.Movi
 	m := &metadata.Movie{
 		ID: id, Number: number, OriginalNumber: number, Provider: p.Name(), Homepage: home,
 		ReleaseDate: NormDate(avbaseStr(w, "min_date", "release_date", "date")),
-		Actors:      avbaseNames(w["casts"]), Genres: avbaseNames(w["genres"]),
+		Actors:      metadata.FilterKnownJAVMaleActors(avbaseNames(w["casts"])), Genres: avbaseNames(w["genres"]),
 		Director: avbaseName(w["director"]), Maker: avbaseName(w["maker"]), Label: avbaseName(w["label"]), Series: avbaseName(w["series"]),
 	}
 	actorAvatars := make(map[string]string)

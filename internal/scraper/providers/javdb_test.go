@@ -179,3 +179,64 @@ func TestJavdbMatchURL(t *testing.T) {
 		}
 	}
 }
+
+func TestJavdbFiltersMaleActors(t *testing.T) {
+	const maleOnlyHTML = `<html><body><section class="section"><div class="container">
+<h2 class="title is-4"><strong>SSIS-777 </strong><strong class="current-title">男優のみ</strong></h2>
+<div class="video-detail"><nav class="panel movie-panel-info">
+<div class="panel-block"><strong>番號:</strong><span class="value">SSIS-777</span></div>
+<div class="panel-block"><strong>演員:</strong><span class="value"><a href="/actors/m1">貞松大輔</a><strong class="symbol male">♂</strong>&nbsp;<a href="/actors/m2">UnknownMale</a><strong class="symbol male">♂</strong></span></div>
+</nav></div></div></section></body></html>`
+
+	const mixedHTML = `<html><body><section class="section"><div class="container">
+<h2 class="title is-4"><strong>SSIS-778 </strong><strong class="current-title">男女混合</strong></h2>
+<div class="video-detail"><nav class="panel movie-panel-info">
+<div class="panel-block"><strong>番號:</strong><span class="value">SSIS-778</span></div>
+<div class="panel-block"><strong>演員:</strong><span class="value"><a href="/actors/f1">白峰ミウ</a><strong class="symbol female">♀</strong>&nbsp;<a href="/actors/m1">結城結弦</a><strong class="symbol male">♂</strong>&nbsp;<a href="/actors/f2">北野未奈</a><strong class="symbol female">♀</strong></span></div>
+</nav></div></div></section></body></html>`
+
+	const unlabeledHTML = `<html><body><section class="section"><div class="container">
+<h2 class="title is-4"><strong>SSIS-779 </strong><strong class="current-title">性別タグなし</strong></h2>
+<div class="video-detail"><nav class="panel movie-panel-info">
+<div class="panel-block"><strong>番號:</strong><span class="value">SSIS-779</span></div>
+<div class="panel-block"><strong>演員:</strong><span class="value"><a href="/actors/f1">石川澪</a>&nbsp;<a href="/actors/m1">小田切ジュン</a></span></div>
+</nav></div></div></section></body></html>`
+
+	s := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v/maleonly":
+			_, _ = w.Write([]byte(maleOnlyHTML))
+		case "/v/mixed":
+			_, _ = w.Write([]byte(mixedHTML))
+		case "/v/unlabeled":
+			_, _ = w.Write([]byte(unlabeledHTML))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	p := NewJavdb(Options{BaseURL: s.URL})
+
+	mOnly, err := p.GetMovie(context.Background(), "maleonly")
+	if err != nil {
+		t.Fatalf("maleonly GetMovie: %v", err)
+	}
+	if len(mOnly.Actors) != 0 {
+		t.Fatalf("expected empty actors when page has only strong.male, got %v", mOnly.Actors)
+	}
+
+	mMixed, err := p.GetMovie(context.Background(), "mixed")
+	if err != nil {
+		t.Fatalf("mixed GetMovie: %v", err)
+	}
+	if strings.Join(mMixed.Actors, ",") != "白峰ミウ,北野未奈" {
+		t.Fatalf("expected only female actors, got %v", mMixed.Actors)
+	}
+
+	mUnlabeled, err := p.GetMovie(context.Background(), "unlabeled")
+	if err != nil {
+		t.Fatalf("unlabeled GetMovie: %v", err)
+	}
+	if strings.Join(mUnlabeled.Actors, ",") != "石川澪" {
+		t.Fatalf("expected known male actor filtered from unlabeled list, got %v", mUnlabeled.Actors)
+	}
+}

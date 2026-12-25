@@ -862,6 +862,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/actors/conflicts", s.handleListActorConflicts)
 			priv.Post("/actors/merge/preview", s.handlePreviewActorMerge)
 			priv.Post("/actors/merge", s.handleMergeActors)
+			priv.Post("/actors/batch-delete", s.handleBatchDeleteActors)
 			priv.Post("/actors/emby-sync", s.handleStartActorEmbySync)
 			priv.Get("/actors/emby-sync/status", s.handleGetActorEmbySyncStatus)
 			priv.Post("/actors/emby-sync/cancel", s.handleCancelActorEmbySync)

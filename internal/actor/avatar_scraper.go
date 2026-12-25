@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/netguard"
 	"golang.org/x/net/html"
 	"golang.org/x/text/unicode/norm"
@@ -36,29 +38,36 @@ const (
 	// AvatarProviderJAVBUS scrapes Japanese actress portraits from JAVBUS actress search.
 	AvatarProviderJAVBUS = "javbus"
 
-	defaultGfriendsRawHost    = "https://raw.githubusercontent.com"
-	defaultGfriendsTreePath   = "/gfriends/gfriends/master/Filetree.json"
-	defaultGfriendsContentDir = "/gfriends/gfriends/master/Content"
-	defaultAVBASEBaseURL      = "https://www.avbase.net"
-	defaultJAVBUSBaseURL      = "https://www.javbus.com"
+	defaultGfriendsJSDelivrTreeURL    = "https://cdn.jsdelivr.net/gh/gfriends/gfriends@master/Filetree.json"
+	defaultGfriendsJSDelivrContentDir = "https://cdn.jsdelivr.net/gh/gfriends/gfriends@master/Content"
+	defaultGfriendsRawHost            = "https://raw.githubusercontent.com"
+	defaultGfriendsTreePath           = "/gfriends/gfriends/master/Filetree.json"
+	defaultGfriendsContentDir         = "/gfriends/gfriends/master/Content"
+	defaultAVBASEBaseURL              = "https://www.avbase.net"
+	defaultJAVBUSBaseURL              = "https://www.javbus.com"
 
-	gfriendsIndexTTL      = 24 * time.Hour
-	gfriendsFailCooldown  = 30 * time.Second
-	gfriendsMaxJSONBytes  = 32 << 20 // 32 MiB
-	maxActorAvatarBytes   = 10 << 20 // 10 MiB
-	maxAvatarHTMLBytes    = 4 << 20  // 4 MiB
-	maxAvatarRedirects    = 5
-	avatarBrowserUA       = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	ensureTotalTimeout    = 20 * time.Second
-	ensurePerActorTimeout = 10 * time.Second
-	singleScrapeTimeout   = 20 * time.Second
+	maxGfriendsCandidatesPerActor = 3
+	gfriendsIndexTTL              = 24 * time.Hour
+	gfriendsFailCooldown          = 30 * time.Second
+	gfriendsMaxJSONBytes          = 32 << 20 // 32 MiB
+	maxActorAvatarBytes           = 10 << 20 // 10 MiB
+	maxAvatarHTMLBytes            = 4 << 20  // 4 MiB
+	maxAvatarRedirects            = 5
+	avatarBrowserUA               = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	ensureTotalTimeout            = 20 * time.Second
+	ensurePerActorTimeout         = 10 * time.Second
+	singleScrapeTimeout           = 20 * time.Second
 )
 
 // DefaultAvatarProviders defines the default multi-source lookup order.
 var DefaultAvatarProviders = []string{
 	AvatarProviderGfriends,
-	AvatarProviderAVBASE,
 	AvatarProviderJAVBUS,
+}
+
+var avatarRetryDelays = []time.Duration{
+	300 * time.Millisecond,
+	700 * time.Millisecond,
 }
 
 var (
@@ -118,6 +127,10 @@ func (s *Service) SetAvatarScraperEndpoints(ep AvatarScraperEndpoints) {
 	s.avatarClientMu.Lock()
 	s.avatarEndpoints = ep
 	s.avatarClientMu.Unlock()
+
+	s.avatarPoolMu.Lock()
+	s.avatarPool = make(map[string]*http.Client)
+	s.avatarPoolMu.Unlock()
 
 	s.gfriendsMu.Lock()
 	s.gfriendsCache = nil
@@ -218,6 +231,23 @@ func isPlaceholderAvatarURL(rawURL string) bool {
 		strings.Contains(base, "-default")
 }
 
+func isMaleActorRecord(a db.Actor) bool {
+	return metadata.IsKnownJAVMaleActor(a.Name)
+}
+
+func avatarProviderDisplayName(prov string) string {
+	switch strings.ToLower(strings.TrimSpace(prov)) {
+	case AvatarProviderGfriends:
+		return "Gfriends"
+	case AvatarProviderAVBASE:
+		return "AVBASE"
+	case AvatarProviderJAVBUS:
+		return "JAVBUS"
+	default:
+		return strings.ToUpper(strings.TrimSpace(prov))
+	}
+}
+
 // ScrapeActorAvatar immediately scrapes a single actor's portrait across the specified providers,
 // downloads & caches it locally, updates the DB record, and returns the detailed result.
 func (s *Service) ScrapeActorAvatar(ctx context.Context, actorID int64, providers []string, force bool) (*ActorAvatarScrapeResult, error) {
@@ -230,6 +260,16 @@ func (s *Service) ScrapeActorAvatar(ctx context.Context, actorID int64, provider
 	a, err := s.db.GetActor(ctx, actorID)
 	if err != nil {
 		return nil, err
+	}
+
+	if isMaleActorRecord(*a) {
+		detail, _ := s.GetActor(ctx, a.ID)
+		return &ActorAvatarScrapeResult{
+			OK:      true,
+			Matched: false,
+			Message: "该演员命中常见日区男优名录，已跳过女优头像刮削",
+			Actor:   detail,
+		}, nil
 	}
 
 	if !force && s.hasLocalAvatar(a.ID, a.AvatarCache) && strings.TrimSpace(a.AvatarURL) != "" {
@@ -248,7 +288,7 @@ func (s *Service) ScrapeActorAvatar(ctx context.Context, actorID int64, provider
 	scrapeCtx, cancel := context.WithTimeout(ctx, singleScrapeTimeout)
 	defer cancel()
 
-	matchedProv, matchedURL, imgData, scrapeErr := s.fetchAvatarAcrossProviders(scrapeCtx, cfg, *a, provList)
+	matchedProv, matchedURL, imgData, cleanMiss, scrapeErr := s.fetchAvatarAcrossProviders(scrapeCtx, cfg, *a, provList)
 	if matchedURL != "" && len(imgData) > 0 {
 		if err := s.saveScrapedActorAvatar(ctx, a, matchedURL, imgData); err != nil {
 			return nil, err
@@ -269,7 +309,7 @@ func (s *Service) ScrapeActorAvatar(ctx context.Context, actorID int64, provider
 	}
 	detail, _ := s.GetActor(ctx, a.ID)
 	msg := "未在已启用的数据源中匹配到可用头像"
-	if scrapeErr != nil {
+	if !cleanMiss && scrapeErr != nil {
 		msg = fmt.Sprintf("未获取到可用头像 (%v)", scrapeErr)
 	}
 	return &ActorAvatarScrapeResult{
@@ -357,6 +397,9 @@ func (s *Service) StartAvatarScrape(ctx context.Context, opts ActorAvatarScrapeO
 
 	queue := make([]db.Actor, 0, len(actors))
 	for _, a := range actors {
+		if isMaleActorRecord(a) {
+			continue
+		}
 		if onlyMissing && s.hasLocalAvatar(a.ID, a.AvatarCache) {
 			continue
 		}
@@ -451,6 +494,20 @@ func (s *Service) runAvatarScrape(
 		close(doneCh)
 	}()
 
+	blockedProviders := make(map[string]bool)
+	recordBlocked := func(prov string, statusCode int) {
+		if blockedProviders[prov] {
+			return
+		}
+		blockedProviders[prov] = true
+		warn := fmt.Sprintf("%s 返回 HTTP %d，本次任务已自动跳过该源", avatarProviderDisplayName(prov), statusCode)
+		s.avatarMu.Lock()
+		if len(s.avatarStatus.Errors) < maxSyncErrorsRecorded {
+			s.avatarStatus.Errors = append(s.avatarStatus.Errors, warn)
+		}
+		s.avatarMu.Unlock()
+	}
+
 	for _, a := range queue {
 		if ctx.Err() != nil {
 			return
@@ -459,9 +516,24 @@ func (s *Service) runAvatarScrape(
 		s.avatarStatus.Current = a.Name
 		s.avatarMu.Unlock()
 
-		itemCtx, itemCancel := context.WithTimeout(ctx, singleScrapeTimeout)
-		_, matchedURL, imgData, scrapeErr := s.fetchAvatarAcrossProviders(itemCtx, cfg, a, providers)
-		itemCancel()
+		activeProviders := make([]string, 0, len(providers))
+		for _, prov := range providers {
+			if !blockedProviders[prov] {
+				activeProviders = append(activeProviders, prov)
+			}
+		}
+
+		var (
+			matchedURL string
+			imgData    []byte
+			cleanMiss  bool
+			scrapeErr  error
+		)
+		if len(activeProviders) > 0 {
+			itemCtx, itemCancel := context.WithTimeout(ctx, singleScrapeTimeout)
+			_, matchedURL, imgData, cleanMiss, scrapeErr = s.fetchAvatarAcrossProvidersWithCircuit(itemCtx, cfg, a, activeProviders, recordBlocked)
+			itemCancel()
+		}
 
 		if ctx.Err() != nil {
 			return
@@ -480,9 +552,15 @@ func (s *Service) runAvatarScrape(
 			} else {
 				scraped = true
 			}
+		} else if cleanMiss {
+			notFound = true
+		} else if len(activeProviders) == 0 {
+			failed = true
 		} else if scrapeErr != nil {
 			failed = true
-			errMsg = fmt.Sprintf("%s: %v", a.Name, scrapeErr)
+			if !isAvatarProviderBlockedErr(scrapeErr) {
+				errMsg = fmt.Sprintf("%s: %v", a.Name, scrapeErr)
+			}
 		} else {
 			notFound = true
 		}
@@ -538,6 +616,9 @@ func (s *Service) EnsureActorsAvatars(ctx context.Context, names []string, hints
 	out := make(map[string]string, len(cleanNames))
 
 	for _, name := range cleanNames {
+		if metadata.IsKnownJAVMaleActor(name) {
+			continue
+		}
 		normName := db.NormalizeActorName(name)
 		if normName == "" {
 			continue
@@ -585,9 +666,9 @@ func (s *Service) EnsureActorsAvatars(ctx context.Context, names []string, hints
 			}
 		}
 
-		// 2. Fallback to multi-source scraping (gfriends -> avbase -> javbus).
+		// 2. Fallback to multi-source scraping (gfriends -> javbus).
 		if savedURL == "" && actorCtx.Err() == nil {
-			_, matchedURL, imgData, _ := s.fetchAvatarAcrossProviders(actorCtx, cfg, *a, DefaultAvatarProviders)
+			_, matchedURL, imgData, _, _ := s.fetchAvatarAcrossProviders(actorCtx, cfg, *a, DefaultAvatarProviders)
 			if matchedURL != "" && len(imgData) > 0 {
 				if saveErr := s.saveScrapedActorAvatar(totalCtx, a, matchedURL, imgData); saveErr == nil {
 					savedURL = matchedURL
@@ -640,14 +721,21 @@ func (s *Service) EnsureActorsAvatarsAsync(bgCtx, reqCtx context.Context, names 
 	}
 
 	cfg := s.loadAppConfig(reqCtx)
-	treeURL, contentBase := s.resolveGfriendsURLs(cfg)
-	cachedIdx := s.getCachedGfriendsIndex(treeURL)
+	mirrors := s.resolveGfriendsEndpoints(cfg)
+	cachedIdx := s.getCachedGfriendsIndex(gfriendsMirrorsKey(mirrors))
+	defaultContentBase := ""
+	if len(mirrors) > 0 {
+		defaultContentBase = mirrors[0].contentBase
+	}
 
 	cleanNames := cleanUniqueActorNames(names)
 	out := make(map[string]string, len(cleanNames))
 	missing := make([]string, 0, len(cleanNames))
 
 	for _, name := range cleanNames {
+		if metadata.IsKnownJAVMaleActor(name) {
+			continue
+		}
 		normName := db.NormalizeActorName(name)
 		if normName == "" {
 			continue
@@ -669,8 +757,8 @@ func (s *Service) EnsureActorsAvatarsAsync(bgCtx, reqCtx context.Context, names 
 			out[normName] = h
 		} else if h := hintByNorm[normName]; h != "" {
 			out[normName] = h
-		} else if cachedIdx != nil {
-			if matched := matchGfriendsIndex(*a, cachedIdx, contentBase); matched != "" {
+		} else if cachedIdx != nil && defaultContentBase != "" {
+			if matched := matchGfriendsIndex(*a, cachedIdx, defaultContentBase); matched != "" {
 				out[normName] = matched
 			}
 		}
@@ -717,23 +805,43 @@ func (s *Service) WaitBackgroundAvatars() {
 }
 
 func matchGfriendsIndex(a db.Actor, idx *gfriendsIndex, contentBase string) string {
-	if idx == nil {
+	cands := matchGfriendsCandidates(a, idx)
+	if len(cands) == 0 {
 		return ""
 	}
+	return buildGfriendsImageURL(contentBase, cands[0])
+}
+
+func matchGfriendsCandidates(a db.Actor, idx *gfriendsIndex) []gfriendsCandidate {
+	if idx == nil {
+		return nil
+	}
 	names := append([]string{a.Name}, a.Aliases...)
+	seen := make(map[string]struct{}, maxGfriendsCandidatesPerActor)
+	out := make([]gfriendsCandidate, 0, maxGfriendsCandidatesPerActor)
+	addList := func(list []gfriendsCandidate) {
+		for _, cand := range list {
+			key := cand.company + "/" + cand.filePart
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, cand)
+		}
+	}
 	for _, raw := range names {
 		if nk := db.NormalizeActorName(raw); nk != "" {
-			if cand, ok := idx.byNorm[nk]; ok {
-				return buildGfriendsImageURL(contentBase, cand)
+			if list, ok := idx.byNorm[nk]; ok {
+				addList(list)
 			}
 		}
 		if ck := compactActorKey(raw); ck != "" {
-			if cand, ok := idx.byCompact[ck]; ok {
-				return buildGfriendsImageURL(contentBase, cand)
+			if list, ok := idx.byCompact[ck]; ok {
+				addList(list)
 			}
 		}
 	}
-	return ""
+	return out
 }
 
 func (s *Service) getCachedGfriendsIndex(treeURL string) *gfriendsIndex {
@@ -846,52 +954,127 @@ func (s *Service) fetchAvatarAcrossProviders(
 	cfg config.AppConfig,
 	a db.Actor,
 	providers []string,
-) (provider, matchedURL string, data []byte, lastErr error) {
+) (provider, matchedURL string, imgBytes []byte, cleanMiss bool, lastErr error) {
+	return s.fetchAvatarAcrossProvidersWithCircuit(ctx, cfg, a, providers, nil)
+}
+
+func (s *Service) fetchAvatarAcrossProvidersWithCircuit(
+	ctx context.Context,
+	cfg config.AppConfig,
+	a db.Actor,
+	providers []string,
+	onBlocked func(provider string, statusCode int),
+) (provider, matchedURL string, imgBytes []byte, cleanMiss bool, lastErr error) {
+	notifyBlocked := func(prov string, err error) {
+		if onBlocked == nil {
+			return
+		}
+		var httpErr *avatarHTTPError
+		if errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusForbidden || httpErr.StatusCode == http.StatusTooManyRequests) {
+			onBlocked(prov, httpErr.StatusCode)
+		}
+	}
+
 	for _, prov := range providers {
 		if ctx.Err() != nil {
-			return "", "", nil, ctx.Err()
+			return "", "", nil, false, ctx.Err()
 		}
-		var (
-			candURL string
-			err     error
-		)
 		switch prov {
 		case AvatarProviderGfriends:
-			candURL, err = s.lookupGfriendsAvatar(ctx, cfg, a)
+			cands, mirrors, err := s.lookupGfriendsCandidates(ctx, cfg, a)
+			if err != nil {
+				if ctx.Err() != nil {
+					return "", "", nil, false, ctx.Err()
+				}
+				notifyBlocked(prov, err)
+				lastErr = err
+				continue
+			}
+			if len(cands) == 0 || len(mirrors) == 0 {
+				cleanMiss = true
+				continue
+			}
+			for _, cand := range cands {
+				for _, mirror := range mirrors {
+					if ctx.Err() != nil {
+						return "", "", nil, false, ctx.Err()
+					}
+					candURL := buildGfriendsImageURL(mirror.contentBase, cand)
+					if isPlaceholderAvatarURL(candURL) {
+						continue
+					}
+					data, dlErr := s.downloadAvatarImage(ctx, cfg, candURL)
+					if dlErr == nil && len(data) > 0 {
+						return prov, candURL, data, false, nil
+					}
+					if ctx.Err() != nil {
+						return "", "", nil, false, ctx.Err()
+					}
+					lastErr = dlErr
+				}
+			}
 		case AvatarProviderAVBASE:
-			candURL, err = s.lookupAVBASEAvatar(ctx, cfg, a)
+			candURL, err := s.lookupAVBASEAvatar(ctx, cfg, a)
+			if err != nil {
+				if ctx.Err() != nil {
+					return "", "", nil, false, ctx.Err()
+				}
+				notifyBlocked(prov, err)
+				lastErr = err
+				continue
+			}
+			if isPlaceholderAvatarURL(candURL) {
+				cleanMiss = true
+				continue
+			}
+			data, dlErr := s.downloadAvatarImage(ctx, cfg, candURL)
+			if dlErr != nil {
+				if ctx.Err() != nil {
+					return "", "", nil, false, ctx.Err()
+				}
+				lastErr = dlErr
+				continue
+			}
+			return prov, candURL, data, false, nil
 		case AvatarProviderJAVBUS:
-			candURL, err = s.lookupJAVBUSAvatar(ctx, cfg, a)
+			candURL, err := s.lookupJAVBUSAvatar(ctx, cfg, a)
+			if err != nil {
+				if ctx.Err() != nil {
+					return "", "", nil, false, ctx.Err()
+				}
+				notifyBlocked(prov, err)
+				lastErr = err
+				continue
+			}
+			if isPlaceholderAvatarURL(candURL) {
+				cleanMiss = true
+				continue
+			}
+			data, dlErr := s.downloadAvatarImage(ctx, cfg, candURL)
+			if dlErr != nil {
+				if ctx.Err() != nil {
+					return "", "", nil, false, ctx.Err()
+				}
+				lastErr = dlErr
+				continue
+			}
+			return prov, candURL, data, false, nil
 		default:
 			continue
 		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return "", "", nil, ctx.Err()
-			}
-			lastErr = err
-			continue
-		}
-		if isPlaceholderAvatarURL(candURL) {
-			continue
-		}
-		imgBytes, dlErr := s.downloadAvatarImage(ctx, cfg, candURL)
-		if dlErr != nil {
-			if ctx.Err() != nil {
-				return "", "", nil, ctx.Err()
-			}
-			lastErr = dlErr
-			continue
-		}
-		return prov, candURL, imgBytes, nil
 	}
-	return "", "", nil, lastErr
+	return "", "", nil, cleanMiss, lastErr
 }
 
 // ---- Provider 1: Gfriends ---------------------------------------------------
 
 type gfriendsFiletree struct {
 	Content map[string]map[string]string `json:"Content"`
+}
+
+type gfriendsMirror struct {
+	treeURL     string
+	contentBase string
 }
 
 type gfriendsCandidate struct {
@@ -904,65 +1087,75 @@ type gfriendsCandidate struct {
 }
 
 type gfriendsIndex struct {
-	byNorm    map[string]gfriendsCandidate
-	byCompact map[string]gfriendsCandidate
+	byNorm    map[string][]gfriendsCandidate
+	byCompact map[string][]gfriendsCandidate
 }
 
-func (s *Service) resolveGfriendsURLs(cfg config.AppConfig) (treeURL, contentBase string) {
+func gfriendsMirrorsKey(mirrors []gfriendsMirror) string {
+	parts := make([]string, 0, len(mirrors))
+	for _, m := range mirrors {
+		parts = append(parts, m.treeURL)
+	}
+	return strings.Join(parts, "|")
+}
+
+func (s *Service) resolveGfriendsEndpoints(cfg config.AppConfig) []gfriendsMirror {
 	ep, _ := s.avatarConfigSnapshot()
 	if strings.TrimSpace(ep.GfriendsTreeURL) != "" {
-		treeURL = strings.TrimSpace(ep.GfriendsTreeURL)
+		treeURL := strings.TrimSpace(ep.GfriendsTreeURL)
+		contentBase := ""
 		if strings.TrimSpace(ep.GfriendsContentURL) != "" {
 			contentBase = strings.TrimRight(strings.TrimSpace(ep.GfriendsContentURL), "/")
-		} else {
-			if u, err := url.Parse(treeURL); err == nil {
-				u.Path = path.Join(path.Dir(u.Path), "Content")
-				u.RawQuery = ""
-				u.Fragment = ""
-				contentBase = strings.TrimRight(u.String(), "/")
-			}
+		} else if u, err := url.Parse(treeURL); err == nil {
+			u.Path = path.Join(path.Dir(u.Path), "Content")
+			u.RawQuery = ""
+			u.Fragment = ""
+			contentBase = strings.TrimRight(u.String(), "/")
 		}
-		return treeURL, contentBase
+		return []gfriendsMirror{{treeURL: treeURL, contentBase: contentBase}}
 	}
-	rawBase := defaultGfriendsRawHost
+	jsdelivr := gfriendsMirror{
+		treeURL:     defaultGfriendsJSDelivrTreeURL,
+		contentBase: defaultGfriendsJSDelivrContentDir,
+	}
 	if custom := strings.TrimRight(strings.TrimSpace(cfg.Subtitle.GitHubRawBaseURL), "/"); custom != "" {
-		rawBase = custom
+		return []gfriendsMirror{
+			{
+				treeURL:     custom + defaultGfriendsTreePath,
+				contentBase: custom + defaultGfriendsContentDir,
+			},
+			jsdelivr,
+		}
 	}
-	return rawBase + defaultGfriendsTreePath, rawBase + defaultGfriendsContentDir
+	return []gfriendsMirror{
+		jsdelivr,
+		{
+			treeURL:     defaultGfriendsRawHost + defaultGfriendsTreePath,
+			contentBase: defaultGfriendsRawHost + defaultGfriendsContentDir,
+		},
+	}
 }
 
-func (s *Service) lookupGfriendsAvatar(ctx context.Context, cfg config.AppConfig, a db.Actor) (string, error) {
-	treeURL, contentBase := s.resolveGfriendsURLs(cfg)
-	idx, err := s.getGfriendsIndex(ctx, cfg, treeURL)
+func (s *Service) lookupGfriendsCandidates(ctx context.Context, cfg config.AppConfig, a db.Actor) ([]gfriendsCandidate, []gfriendsMirror, error) {
+	mirrors := s.resolveGfriendsEndpoints(cfg)
+	idx, err := s.getGfriendsIndex(ctx, cfg, mirrors)
 	if err != nil {
-		return "", err
+		return nil, mirrors, err
 	}
 	if idx == nil {
-		return "", nil
+		return nil, mirrors, nil
 	}
-	names := append([]string{a.Name}, a.Aliases...)
-	for _, raw := range names {
-		if nk := db.NormalizeActorName(raw); nk != "" {
-			if cand, ok := idx.byNorm[nk]; ok {
-				return buildGfriendsImageURL(contentBase, cand), nil
-			}
-		}
-		if ck := compactActorKey(raw); ck != "" {
-			if cand, ok := idx.byCompact[ck]; ok {
-				return buildGfriendsImageURL(contentBase, cand), nil
-			}
-		}
-	}
-	return "", nil
+	return matchGfriendsCandidates(a, idx), mirrors, nil
 }
 
-func (s *Service) getGfriendsIndex(ctx context.Context, cfg config.AppConfig, treeURL string) (*gfriendsIndex, error) {
+func (s *Service) getGfriendsIndex(ctx context.Context, cfg config.AppConfig, mirrors []gfriendsMirror) (*gfriendsIndex, error) {
 	diskPath := filepath.Join(s.dataDir, "actors", "gfriends_filetree.json")
-	failKey := treeURL + "|" + strings.TrimSpace(cfg.Scraper.ProxyURL)
+	sourceKey := gfriendsMirrorsKey(mirrors)
+	failKey := sourceKey + "|" + strings.TrimSpace(cfg.Scraper.ProxyURL)
 
 	for {
 		s.gfriendsMu.Lock()
-		if s.gfriendsCache != nil && s.gfriendsSource == treeURL && time.Since(s.gfriendsFetched) < gfriendsIndexTTL {
+		if s.gfriendsCache != nil && s.gfriendsSource == sourceKey && time.Since(s.gfriendsFetched) < gfriendsIndexTTL {
 			idx := s.gfriendsCache
 			s.gfriendsMu.Unlock()
 			return idx, nil
@@ -994,7 +1187,7 @@ func (s *Service) getGfriendsIndex(ctx context.Context, cfg config.AppConfig, tr
 				if loadErr == nil && idx != nil {
 					s.gfriendsCache = idx
 					s.gfriendsFetched = time.Now()
-					s.gfriendsSource = treeURL
+					s.gfriendsSource = sourceKey
 					s.gfriendsFailedAt = time.Time{}
 					s.gfriendsFailKey = ""
 				} else if loadErr != nil {
@@ -1016,21 +1209,43 @@ func (s *Service) getGfriendsIndex(ctx context.Context, cfg config.AppConfig, tr
 				}
 			}
 
-			raw, ferr := s.fetchBytes(ctx, cfg, treeURL, gfriendsMaxJSONBytes, nil)
-			if ferr != nil {
-				// Stale disk fallback if remote fetch fails.
+			var (
+				raw     []byte
+				parsed  *gfriendsIndex
+				lastErr error
+			)
+			for _, m := range mirrors {
+				if ctx.Err() != nil {
+					loadErr = ctx.Err()
+					return
+				}
+				fetched, ferr := s.fetchBytes(ctx, cfg, m.treeURL, gfriendsMaxJSONBytes, nil)
+				if ferr != nil {
+					lastErr = ferr
+					continue
+				}
+				p, perr := parseGfriendsFiletree(fetched)
+				if perr != nil {
+					lastErr = perr
+					continue
+				}
+				raw = fetched
+				parsed = p
+				lastErr = nil
+				break
+			}
+			if parsed == nil {
+				// Stale disk fallback if all remote mirrors fail.
 				if staleRaw, rerr := os.ReadFile(diskPath); rerr == nil && len(staleRaw) > 0 {
-					if parsed, perr := parseGfriendsFiletree(staleRaw); perr == nil {
-						idx = parsed
+					if p, perr := parseGfriendsFiletree(staleRaw); perr == nil {
+						idx = p
 						return
 					}
 				}
-				loadErr = ferr
-				return
-			}
-			parsed, perr := parseGfriendsFiletree(raw)
-			if perr != nil {
-				loadErr = perr
+				if lastErr == nil {
+					lastErr = errors.New("未配置可用的 Gfriends 镜像地址")
+				}
+				loadErr = lastErr
 				return
 			}
 			idx = parsed
@@ -1050,14 +1265,32 @@ func (s *Service) getGfriendsIndex(ctx context.Context, cfg config.AppConfig, tr
 	}
 }
 
+func insertGfriendsCandidate(list []gfriendsCandidate, cand gfriendsCandidate) []gfriendsCandidate {
+	for i, existing := range list {
+		if existing.company == cand.company && existing.filePart == cand.filePart {
+			if gfriendsCandidateBetter(cand, existing) {
+				list[i] = cand
+				sort.Slice(list, func(a, b int) bool { return gfriendsCandidateBetter(list[a], list[b]) })
+			}
+			return list
+		}
+	}
+	list = append(list, cand)
+	sort.Slice(list, func(a, b int) bool { return gfriendsCandidateBetter(list[a], list[b]) })
+	if len(list) > maxGfriendsCandidatesPerActor {
+		list = list[:maxGfriendsCandidatesPerActor]
+	}
+	return list
+}
+
 func parseGfriendsFiletree(raw []byte) (*gfriendsIndex, error) {
 	var tree gfriendsFiletree
 	if err := json.Unmarshal(raw, &tree); err != nil {
 		return nil, fmt.Errorf("解析 Gfriends Filetree.json 失败: %w", err)
 	}
 	idx := &gfriendsIndex{
-		byNorm:    make(map[string]gfriendsCandidate, 4096),
-		byCompact: make(map[string]gfriendsCandidate, 4096),
+		byNorm:    make(map[string][]gfriendsCandidate, 4096),
+		byCompact: make(map[string][]gfriendsCandidate, 4096),
 	}
 	for company, files := range tree.Content {
 		comp := strings.TrimSpace(company)
@@ -1089,14 +1322,10 @@ func parseGfriendsFiletree(raw []byte) (*gfriendsIndex, error) {
 				ts:       parseGfriendsTimestamp(queryPart),
 			}
 			if nk := db.NormalizeActorName(base); nk != "" {
-				if cur, exists := idx.byNorm[nk]; !exists || gfriendsCandidateBetter(cand, cur) {
-					idx.byNorm[nk] = cand
-				}
+				idx.byNorm[nk] = insertGfriendsCandidate(idx.byNorm[nk], cand)
 			}
 			if ck := compactActorKey(base); ck != "" {
-				if cur, exists := idx.byCompact[ck]; !exists || gfriendsCandidateBetter(cand, cur) {
-					idx.byCompact[ck] = cand
-				}
+				idx.byCompact[ck] = insertGfriendsCandidate(idx.byCompact[ck], cand)
 			}
 		}
 	}
@@ -1176,6 +1405,9 @@ func (s *Service) lookupAVBASEAvatar(ctx context.Context, cfg config.AppConfig, 
 		if err != nil {
 			if errors.Is(err, errAvatarHTTPNotFound) {
 				continue
+			}
+			if isAvatarProviderBlockedErr(err) {
+				return "", err
 			}
 			lastErr = err
 			continue
@@ -1383,6 +1615,9 @@ func (s *Service) lookupJAVBUSAvatar(ctx context.Context, cfg config.AppConfig, 
 			if errors.Is(err, errAvatarHTTPNotFound) {
 				continue
 			}
+			if isAvatarProviderBlockedErr(err) {
+				return "", err
+			}
 			lastErr = err
 			continue
 		}
@@ -1405,8 +1640,20 @@ func parseJAVBUSAvatarBoxes(base string, body []byte, targetNorms, targetCompact
 			continue
 		}
 		span := findFirstElement(box, func(n *html.Node) bool { return n.Data == "span" })
-		name := firstNonEmptyActor(htmlText(span), htmlAttr(img, "title"), htmlAttr(img, "alt"), htmlText(box))
-		if !actorNameMatchesSet(name, targetNorms, targetCompacts) {
+		cands := []string{
+			htmlAttr(img, "title"),
+			htmlAttr(img, "alt"),
+			htmlTextExcludingButtons(span),
+			htmlTextExcludingButtons(box),
+		}
+		matched := false
+		for _, cand := range cands {
+			if strings.TrimSpace(cand) != "" && actorNameMatchesSet(cand, targetNorms, targetCompacts) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			continue
 		}
 		abs := absAvatarURL(base, firstNonEmptyActor(htmlAttr(img, "src"), htmlAttr(img, "data-src")))
@@ -1418,6 +1665,30 @@ func parseJAVBUSAvatarBoxes(base string, body []byte, targetNorms, targetCompact
 }
 
 // ---- HTTP client, SSRF guard & image validation -----------------------------
+
+type avatarHTTPError struct {
+	StatusCode int
+	Host       string
+}
+
+func (e *avatarHTTPError) Error() string {
+	return fmt.Sprintf("http %d from %s", e.StatusCode, e.Host)
+}
+
+func isRetryableAvatarHTTPStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
+}
+
+func isAvatarProviderBlockedErr(err error) bool {
+	var httpErr *avatarHTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode == http.StatusForbidden || httpErr.StatusCode == http.StatusTooManyRequests
+	}
+	return false
+}
 
 var (
 	errAvatarHTTPNotFound = errors.New("http 404 not found")
@@ -1574,14 +1845,27 @@ func (s *Service) buildAvatarHTTPClient(cfg config.AppConfig) (*http.Client, boo
 	}
 
 	proxyRaw := strings.TrimSpace(cfg.Scraper.ProxyURL)
+	hasProxy := proxyRaw != ""
+	poolKey := fmt.Sprintf("%v|%s", allowLoopback, proxyRaw)
+
+	s.avatarPoolMu.Lock()
+	if s.avatarPool != nil {
+		if pooled, ok := s.avatarPool[poolKey]; ok && pooled != nil {
+			s.avatarPoolMu.Unlock()
+			return pooled, allowLoopback, hasProxy, nil
+		}
+	}
+	s.avatarPoolMu.Unlock()
+
 	tr := &http.Transport{
+		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
-		MaxIdleConns:          8,
-		IdleConnTimeout:       30 * time.Second,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
 	}
-	hasProxy := false
-	if proxyRaw != "" {
+	if hasProxy {
 		pu, err := url.Parse(proxyRaw)
 		if err != nil || pu.Hostname() == "" {
 			return nil, allowLoopback, false, fmt.Errorf("invalid proxy url: %w", err)
@@ -1593,7 +1877,6 @@ func (s *Service) buildAvatarHTTPClient(cfg config.AppConfig) (*http.Client, boo
 		}
 		tr.Proxy = http.ProxyURL(pu)
 		tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-		hasProxy = true
 	} else {
 		tr.Proxy = nil
 		tr.DialContext = safeAvatarDialContext(allowLoopback)
@@ -1612,6 +1895,18 @@ func (s *Service) buildAvatarHTTPClient(cfg config.AppConfig) (*http.Client, boo
 			return checkAvatarTargetURL(req.Context(), req.URL, allowLoopback, hasProxy)
 		},
 	}
+
+	s.avatarPoolMu.Lock()
+	if s.avatarPool == nil {
+		s.avatarPool = make(map[string]*http.Client)
+	}
+	if existing, ok := s.avatarPool[poolKey]; ok && existing != nil {
+		s.avatarPoolMu.Unlock()
+		return existing, allowLoopback, hasProxy, nil
+	}
+	s.avatarPool[poolKey] = cli
+	s.avatarPoolMu.Unlock()
+
 	return cli, allowLoopback, hasProxy, nil
 }
 
@@ -1633,47 +1928,73 @@ func (s *Service) fetchBytes(
 	if err := checkAvatarTargetURL(ctx, u, allowLoopback, hasProxy); err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return nil, err
-	}
 	ua := strings.TrimSpace(cfg.Scraper.UserAgent)
 	if ua == "" {
 		ua = avatarBrowserUA
 	}
-	req.Header.Set("User-Agent", ua)
-	if ref := avatarRefererForURL(u); ref != "" {
-		req.Header.Set("Referer", ref)
-	}
-	for k, v := range extraHeaders {
-		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-			req.Header.Set(k, v)
+	ref := avatarRefererForURL(u)
+
+	maxAttempts := len(avatarRetryDelays) + 1
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			delay := avatarRetryDelays[attempt-1]
+			timer := time.NewTimer(delay)
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			}
 		}
-	}
 
-	resp, err := cli.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", ua)
+		if ref != "" {
+			req.Header.Set("Referer", ref)
+		}
+		for k, v := range extraHeaders {
+			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+				req.Header.Set(k, v)
+			}
+		}
 
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, errAvatarHTTPNotFound
+		resp, err := cli.Do(req)
+		if err != nil {
+			return nil, err
+		}
+
+		if resp.StatusCode == http.StatusNotFound {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			return nil, errAvatarHTTPNotFound
+		}
+		if resp.StatusCode != http.StatusOK {
+			code := resp.StatusCode
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			if isRetryableAvatarHTTPStatus(code) && attempt < maxAttempts-1 {
+				continue
+			}
+			return nil, &avatarHTTPError{StatusCode: code, Host: u.Host}
+		}
+		if resp.ContentLength > maxBytes {
+			resp.Body.Close()
+			return nil, fmt.Errorf("response too large: %d > %d bytes", resp.ContentLength, maxBytes)
+		}
+		data, rerr := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+		resp.Body.Close()
+		if rerr != nil {
+			return nil, rerr
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, fmt.Errorf("response exceeds %d bytes", maxBytes)
+		}
+		return data, nil
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("http %d from %s", resp.StatusCode, u.Host)
-	}
-	if resp.ContentLength > maxBytes {
-		return nil, fmt.Errorf("response too large: %d > %d bytes", resp.ContentLength, maxBytes)
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("response exceeds %d bytes", maxBytes)
-	}
-	return data, nil
+	return nil, errors.New("avatar fetch exhausted retries")
 }
 
 func (s *Service) downloadAvatarImage(ctx context.Context, cfg config.AppConfig, rawURL string) ([]byte, error) {
@@ -1870,6 +2191,28 @@ func htmlText(n *html.Node) string {
 			b.WriteByte(' ')
 		}
 		if c.Type == html.ElementNode && (c.Data == "script" || c.Data == "style") {
+			return
+		}
+		for ch := c.FirstChild; ch != nil; ch = ch.NextSibling {
+			walk(ch)
+		}
+	}
+	walk(n)
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+func htmlTextExcludingButtons(n *html.Node) string {
+	if n == nil {
+		return ""
+	}
+	var b strings.Builder
+	var walk func(*html.Node)
+	walk = func(c *html.Node) {
+		if c.Type == html.TextNode {
+			b.WriteString(c.Data)
+			b.WriteByte(' ')
+		}
+		if c.Type == html.ElementNode && (c.Data == "script" || c.Data == "style" || c.Data == "button") {
 			return
 		}
 		for ch := c.FirstChild; ch != nil; ch = ch.NextSibling {

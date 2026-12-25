@@ -45,10 +45,12 @@ const AVATAR_SCRAPE_PROVIDERS: ReadonlyArray<{
   id: ActorAvatarProvider;
   label: string;
 }> = [
-  { id: 'gfriends', label: 'Gfriends（推荐）' },
-  { id: 'avbase', label: 'AVBASE' },
-  { id: 'javbus', label: 'JAVBUS' },
+  { id: 'gfriends', label: 'Gfriends（推荐·女优图库）' },
+  { id: 'javbus', label: 'JAVBUS（仅女优）' },
+  { id: 'avbase', label: 'AVBASE（可选·部分网络可能 403）' },
 ];
+
+type ActorAvatarFilter = '' | 'missing_avatar' | 'has_avatar' | 'male_candidate';
 
 function EditorAvatarPreview({
   actorId,
@@ -188,6 +190,7 @@ export function ActorsManageView({
   const [queryInput, setQueryInput] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [syncStatusFilter, setSyncStatusFilter] = useState('');
+  const [avatarFilter, setAvatarFilter] = useState<ActorAvatarFilter>('');
   const [avatarBust, setAvatarBust] = useState(0);
 
   // 同步 & 在线刮削头像 & Emby 自动回填状态
@@ -198,7 +201,6 @@ export function ActorsManageView({
   );
   const [avatarScrapeProviders, setAvatarScrapeProviders] = useState<ActorAvatarProvider[]>([
     'gfriends',
-    'avbase',
     'javbus',
   ]);
   const [avatarScrapeOnlyMissing, setAvatarScrapeOnlyMissing] = useState(true);
@@ -236,6 +238,9 @@ export function ActorsManageView({
   const [savingActor, setSavingActor] = useState(false);
   const [deleteConfirmActor, setDeleteConfirmActor] = useState<ActorView | null>(null);
   const [deletingActor, setDeletingActor] = useState(false);
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
+  const [batchDeleteRemoveFromMedia, setBatchDeleteRemoveFromMedia] = useState(true);
+  const [batchDeleting, setBatchDeleting] = useState(false);
 
   const loadActorsSeqRef = useRef(0);
   const editDetailSeqRef = useRef(0);
@@ -261,12 +266,30 @@ export function ActorsManageView({
     }
   }, [appliedQuery, syncStatusFilter, toast]);
 
+  const filteredActors = useMemo(() => {
+    switch (avatarFilter) {
+      case 'missing_avatar':
+        return actors.filter((a) => !a.avatar_cache && !a.avatar_url);
+      case 'has_avatar':
+        return actors.filter((a) => Boolean(a.avatar_cache || a.avatar_url));
+      case 'male_candidate':
+        return actors.filter((a) => Boolean(a.is_male_candidate));
+      default:
+        return actors;
+    }
+  }, [actors, avatarFilter]);
+
+  const maleCandidateActors = useMemo(
+    () => actors.filter((a) => Boolean(a.is_male_candidate)),
+    [actors],
+  );
+
   useEffect(() => {
     setSelectedIds((prev) => (prev.size === 0 ? prev : new Set()));
   }, [appliedQuery, syncStatusFilter]);
 
   useEffect(() => {
-    const visibleSet = new Set(actors.map((a) => a.id));
+    const visibleSet = new Set(filteredActors.map((a) => a.id));
     setSelectedIds((prev) => {
       if (prev.size === 0) return prev;
       let changed = false;
@@ -277,7 +300,7 @@ export function ActorsManageView({
       }
       return changed ? next : prev;
     });
-  }, [actors]);
+  }, [filteredActors]);
 
   useEffect(() => {
     void loadActors();
@@ -291,8 +314,9 @@ export function ActorsManageView({
   useEffect(() => {
     if (!onCountTextChange) return;
     if (loading) onCountTextChange('读取中…');
+    else if (avatarFilter) onCountTextChange(`${filteredActors.length} / ${actors.length} 位演员`);
     else onCountTextChange(`${actors.length} 位演员`);
-  }, [loading, actors.length, onCountTextChange]);
+  }, [loading, avatarFilter, filteredActors.length, actors.length, onCountTextChange]);
 
   const pollEmbyStatus = useCallback(async () => {
     try {
@@ -691,9 +715,61 @@ export function ActorsManageView({
   };
 
   const visibleSelectedActors = useMemo(
-    () => actors.filter((a) => selectedIds.has(a.id)),
-    [actors, selectedIds],
+    () => filteredActors.filter((a) => selectedIds.has(a.id)),
+    [filteredActors, selectedIds],
   );
+
+  const handleSelectMaleCandidates = () => {
+    if (maleCandidateActors.length === 0) return;
+    if (avatarFilter !== '' && avatarFilter !== 'male_candidate') {
+      setAvatarFilter('male_candidate');
+    }
+    setSelectedIds(new Set(maleCandidateActors.map((a) => a.id)));
+    toast.info(
+      `已选中 ${maleCandidateActors.length} 位识别出的日区男优，确认后可点击「删除选中」一键清理`,
+    );
+  };
+
+  const handleOpenBatchDelete = () => {
+    if (visibleSelectedActors.length === 0) return;
+    setBatchDeleteRemoveFromMedia(true);
+    setBatchDeleteOpen(true);
+  };
+
+  const handleConfirmBatchDelete = async () => {
+    const ids = visibleSelectedActors.map((a) => a.id);
+    if (ids.length === 0) return;
+    setBatchDeleting(true);
+    try {
+      const res = await api.batchDeleteActors(ids, batchDeleteRemoveFromMedia);
+      const summary =
+        res.affected_movies > 0
+          ? `已删除 ${res.deleted} 位演员，同步清理 ${res.affected_movies} 部关联影片`
+          : `已删除 ${res.deleted} 位演员`;
+      if (res.nfo_warnings && res.nfo_warnings.length > 0) {
+        toast.warning(summary, `部分 NFO 写入有警告：${res.nfo_warnings.slice(0, 2).join('；')}`);
+      } else if (res.nfo_synced && res.nfo_synced > 0) {
+        toast.success(summary, `已同步更新 ${res.nfo_synced} 份 movie.nfo`);
+      } else {
+        toast.success(summary);
+      }
+      setBatchDeleteOpen(false);
+      setSelectedIds(new Set());
+      await loadActors();
+    } catch (err) {
+      toast.error('批量删除演员失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
+  const batchDeletePreviewText = useMemo(() => {
+    const names = visibleSelectedActors.slice(0, 8).map((a) => a.name);
+    if (visibleSelectedActors.length > 8) {
+      return `${names.join('、')} 等 ${visibleSelectedActors.length} 位`;
+    }
+    return names.join('、');
+  }, [visibleSelectedActors]);
   const embyPct =
     embyStatus && embyStatus.total > 0
       ? Math.round((embyStatus.done / embyStatus.total) * 100)
@@ -759,6 +835,28 @@ export function ActorsManageView({
               <Badge variant="brand">运行中</Badge>
             ) : null}
           </Button>
+          {maleCandidateActors.length > 0 ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={handleSelectMaleCandidates}
+              data-testid="media-actors-select-male-btn"
+            >
+              <Users size={13} aria-hidden="true" />
+              选中男优 ({maleCandidateActors.length})
+            </Button>
+          ) : null}
+          {visibleSelectedActors.length >= 1 ? (
+            <Button
+              size="sm"
+              variant="danger"
+              onClick={handleOpenBatchDelete}
+              data-testid="media-actors-delete-selected-btn"
+            >
+              <Trash2 size={13} aria-hidden="true" />
+              删除选中 ({visibleSelectedActors.length})
+            </Button>
+          ) : null}
           {visibleSelectedActors.length >= 2 ? (
             <Button
               size="sm"
@@ -788,6 +886,19 @@ export function ActorsManageView({
             setAppliedQuery('');
           }}
         />
+
+        <select
+          className="input emby-filter-select"
+          aria-label="按头像或类型筛选"
+          data-testid="media-actors-avatar-filter"
+          value={avatarFilter}
+          onChange={(e) => setAvatarFilter(e.target.value as ActorAvatarFilter)}
+        >
+          <option value="">全部演员</option>
+          <option value="missing_avatar">缺失头像</option>
+          <option value="has_avatar">已有头像</option>
+          <option value="male_candidate">已知男优（可清理）</option>
+        </select>
 
         <select
           className="input emby-filter-select"
@@ -845,7 +956,7 @@ export function ActorsManageView({
             </div>
 
             <div className="t-meta">
-              按 Gfriends（高清日区女优图库）→ AVBASE → JAVBUS 顺序在线匹配并缓存到本地，刮削完成后可在「Emby 头像回填」中开启反向推送同步至 Emby；影片入库与重刮时也会自动补齐缺失演员头像。
+              仅刮削日区女优头像（自动跳过已知男优），按 Gfriends（jsDelivr / GitHub Raw 双镜像）→ JAVBUS 顺序匹配并缓存到本地，刮削完成后可在「Emby 头像回填」中开启反向推送同步至 Emby；影片入库与重刮时也会自动过滤男优并补齐缺失女优头像。
             </div>
 
             <InlineRow gap="3" wrap>
@@ -1103,9 +1214,22 @@ export function ActorsManageView({
             }
           />
         </div>
+      ) : filteredActors.length === 0 ? (
+        <div className="panel-body">
+          <EmptyState
+            icon={<Users size={20} />}
+            title="当前筛选下无匹配演员"
+            description="可切换筛选条件查看全部演员。"
+            actions={
+              <Button size="sm" variant="secondary" onClick={() => setAvatarFilter('')}>
+                显示全部演员
+              </Button>
+            }
+          />
+        </div>
       ) : (
         <div className="media-actor-grid" data-testid="media-actor-grid">
-          {actors.map((actor) => {
+          {filteredActors.map((actor) => {
             const checked = selectedIds.has(actor.id);
             return (
               <div
@@ -1124,6 +1248,7 @@ export function ActorsManageView({
                         <span className="badge b-accent tnum">
                           {actor.media_count ?? 0} 部
                         </span>
+                        {actor.is_male_candidate ? <Badge variant="warn">男优</Badge> : null}
                         {embySyncBadge(actor.emby_sync_status)}
                       </div>
                     </div>
@@ -1471,6 +1596,35 @@ export function ActorsManageView({
         busy={deletingActor}
         onCancel={() => setDeleteConfirmActor(null)}
         onConfirm={() => void handleDeleteActor()}
+      />
+
+      <ConfirmDialog
+        open={batchDeleteOpen}
+        title={`批量删除选中的 ${visibleSelectedActors.length} 位演员？`}
+        tone="danger"
+        description={
+          <div className="u-grid u-gap-2">
+            <p style={{ margin: 0 }}>
+              将永久移除以下演员索引（不会删除任何视频媒体文件）：
+            </p>
+            <div className="t-meta">{batchDeletePreviewText}</div>
+          </div>
+        }
+        detail={
+          <label className="media-check-label">
+            <input
+              type="checkbox"
+              checked={batchDeleteRemoveFromMedia}
+              disabled={batchDeleting}
+              onChange={(e) => setBatchDeleteRemoveFromMedia(e.target.checked)}
+            />
+            同时从关联影片的演员列表与 movie.nfo 中移除（避免重新同步时复活）
+          </label>
+        }
+        confirmLabel="确认批量删除"
+        busy={batchDeleting}
+        onCancel={() => setBatchDeleteOpen(false)}
+        onConfirm={() => void handleConfirmBatchDelete()}
       />
     </div>
   );

@@ -5,6 +5,7 @@ import type {
   ActorAvatarScrapeOptions,
   ActorAvatarScrapeResult,
   ActorAvatarScrapeStatus,
+  ActorBatchDeleteResult,
   ActorConflict,
   ActorDetail,
   ActorInput,
@@ -1383,6 +1384,11 @@ export const api = {
     }),
   deleteActor: (id: number) =>
     request<{ ok: boolean }>(`/api/actors/${id}`, { method: 'DELETE' }),
+  batchDeleteActors: (ids: number[], removeFromMedia = true) =>
+    request<ActorBatchDeleteResult>('/api/actors/batch-delete', {
+      method: 'POST',
+      body: JSON.stringify({ ids, remove_from_media: removeFromMedia }),
+    }),
   listActorConflicts: () => request<{ items: ActorConflict[] }>('/api/actors/conflicts'),
   previewActorMerge: (target_id: number, source_ids: number[]) =>
     request<MergePreview>('/api/actors/merge/preview', {

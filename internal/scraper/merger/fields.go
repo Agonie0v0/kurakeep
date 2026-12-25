@@ -566,7 +566,24 @@ func (in Input) actorsHint(src []Source) []string {
 	for _, s := range src {
 		out = append(out, s.Movie.Actors...)
 	}
-	return metadata.UniqueStrings(out)
+	return metadata.FilterKnownJAVMaleActors(metadata.UniqueStrings(out))
+}
+
+func (m *mergeState) filterAndAliasActors(raw []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, a := range raw {
+		if metadata.IsKnownJAVMaleActor(a) {
+			continue
+		}
+		n := applyAlias(m.cfg.ActorAliasMap, a)
+		if n == "" || metadata.IsKnownJAVMaleActor(n) || seen[strings.ToLower(n)] {
+			continue
+		}
+		seen[strings.ToLower(n)] = true
+		out = append(out, n)
+	}
+	return out
 }
 
 func (m *mergeState) mergeActors() {
@@ -575,30 +592,23 @@ func (m *mergeState) mergeActors() {
 	}
 	var cands []metadata.FieldCandidate
 	var chosen *Source
+	var chosenActors []string
 	for _, s := range m.ordered("actors") {
 		s := s
-		if len(s.Movie.Actors) == 0 {
+		filtered := m.filterAndAliasActors(s.Movie.Actors)
+		if len(filtered) == 0 {
 			continue
 		}
-		cands = append(cands, metadata.FieldCandidate{Provider: s.Provider, Value: strings.Join(s.Movie.Actors, ", ")})
+		cands = append(cands, metadata.FieldCandidate{Provider: s.Provider, Value: strings.Join(filtered, ", ")})
 		if chosen == nil {
 			chosen = &s
+			chosenActors = filtered
 		}
 	}
 	if chosen == nil {
 		return
 	}
-	seen := map[string]bool{}
-	var out []string
-	for _, a := range chosen.Movie.Actors {
-		n := applyAlias(m.cfg.ActorAliasMap, a)
-		if n == "" || seen[strings.ToLower(n)] {
-			continue
-		}
-		seen[strings.ToLower(n)] = true
-		out = append(out, n)
-	}
-	m.out.Actors = out
+	m.out.Actors = chosenActors
 	reason := "highest-priority non-empty actor list"
 	if len(m.cfg.ActorAliasMap) > 0 {
 		reason += "; actor aliases applied"
@@ -614,8 +624,11 @@ func (m *mergeState) mergeActorAvatars() {
 		if u == "" {
 			return
 		}
+		if metadata.IsKnownJAVMaleActor(rawName) {
+			return
+		}
 		name := applyAlias(m.cfg.ActorAliasMap, rawName)
-		if name == "" {
+		if name == "" || metadata.IsKnownJAVMaleActor(name) {
 			return
 		}
 		key := strings.ToLower(name)

@@ -241,3 +241,135 @@ func TestActorAvatarRemoteFallbackWritesLocalCache(t *testing.T) {
 		t.Fatalf("expected second GET served from local cache (still 1 CDN hit), got %d", hits.Load())
 	}
 }
+
+func TestActorBatchDeleteMaleCandidateAndDefaultProvidersAPI(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+
+	// Unauthenticated request to batch-delete must return 401.
+	resp, _ := env.doJSON(t, http.MethodPost, "/api/actors/batch-delete", map[string]any{"ids": []int64{1}})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated batch-delete status=%d, want 401", resp.StatusCode)
+	}
+
+	env.login(t, "secret")
+
+	// Empty ids must return 400.
+	resp, _ = env.doJSON(t, http.MethodPost, "/api/actors/batch-delete", map[string]any{"ids": []int64{}})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("empty ids batch-delete status=%d, want 400", resp.StatusCode)
+	}
+
+	ctx := context.Background()
+	actress, err := env.srv.actors.UpsertActor(ctx, actor.ActorInput{Name: "白峰ミウ"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	male, err := env.srv.actors.UpsertActor(ctx, actor.ActorInput{Name: "貞松大輔"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	item := &db.MediaItem{
+		ItemKey: "test:api-batch-delete-001",
+		Number:  "SSIS-901",
+		Title:   "API Batch Delete Movie",
+		Actors:  []string{"白峰ミウ", "貞松大輔"},
+	}
+	if err := env.db.UpsertMediaItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.db.SetMediaActors(ctx, item.ID, []db.MediaActorLink{
+		{ActorID: actress.ID, Name: "白峰ミウ", SortOrder: 0},
+		{ActorID: male.ID, Name: "貞松大輔", SortOrder: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify GET /api/actors returns is_male_candidate=true for male and false/omitted for actress.
+	resp, raw := env.doJSON(t, http.MethodGet, "/api/actors", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list actors status=%d body=%s", resp.StatusCode, raw)
+	}
+	listResp := decodeMap(t, raw)
+	items := listResp["items"].([]any)
+	foundMaleFlag := false
+	foundActress := false
+	for _, it := range items {
+		row := it.(map[string]any)
+		switch row["name"] {
+		case "貞松大輔":
+			if row["is_male_candidate"] == true {
+				foundMaleFlag = true
+			}
+		case "白峰ミウ":
+			foundActress = true
+			if row["is_male_candidate"] == true {
+				t.Fatalf("actress 白峰ミウ must not be marked is_male_candidate: %+v", row)
+			}
+		}
+	}
+	if !foundMaleFlag || !foundActress {
+		t.Fatalf("expected is_male_candidate for 貞松大輔 and actress 白峰ミウ in list: %s", raw)
+	}
+
+	// Verify default avatar-scrape providers are [gfriends, javbus] (without avbase).
+	mockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/Filetree.json" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Content":{}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(mockSrv.Close)
+	env.srv.actors.SetAvatarScraperEndpoints(actor.AvatarScraperEndpoints{
+		GfriendsTreeURL:    mockSrv.URL + "/Filetree.json",
+		GfriendsContentURL: mockSrv.URL + "/Content",
+		AVBASEBaseURL:      mockSrv.URL,
+		JAVBUSBaseURL:      mockSrv.URL,
+		AllowLoopback:      true,
+	})
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/actors/avatar-scrape", map[string]any{})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("default avatar-scrape status=%d body=%s", resp.StatusCode, raw)
+	}
+	scrapeSt := decodeMap(t, raw)
+	provArr := scrapeSt["providers"].([]any)
+	if len(provArr) != 2 || provArr[0] != "gfriends" || provArr[1] != "javbus" {
+		t.Fatalf("expected default providers [gfriends javbus], got %v", provArr)
+	}
+	if int(scrapeSt["total"].(float64)) != 1 {
+		t.Fatalf("expected total=1 (skipping male actor 貞松大輔), got %v", scrapeSt["total"])
+	}
+	_ = env.srv.actors.WaitAvatarScrape(ctx)
+
+	// POST /api/actors/batch-delete with omitted remove_from_media (defaults to true).
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/actors/batch-delete", map[string]any{
+		"ids": []int64{male.ID},
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("batch-delete status=%d body=%s", resp.StatusCode, raw)
+	}
+	delRes := decodeMap(t, raw)
+	if int(delRes["deleted"].(float64)) != 1 || int(delRes["affected_movies"].(float64)) != 1 {
+		t.Fatalf("unexpected batch-delete response: %s", raw)
+	}
+
+	reloadedItem, err := env.db.GetMediaItem(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(reloadedItem.Actors, ",") != "白峰ミウ" {
+		t.Fatalf("expected media_items actors=[白峰ミウ], got %v", reloadedItem.Actors)
+	}
+
+	// Sync again must not resurrect 貞松大輔.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/actors/sync", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("actors/sync status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = env.doJSON(t, http.MethodGet, fmt.Sprintf("/api/actors/%d", male.ID), nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("deleted male actor should remain 404 after sync, got %d body=%s", resp.StatusCode, raw)
+	}
+}

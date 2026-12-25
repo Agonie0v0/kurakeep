@@ -791,6 +791,66 @@ func rebuildMediaItemActorsJSONTx(ctx context.Context, tx *sql.Tx, mediaID, now 
 	return nil
 }
 
+// ListMediaItemIDsForActor returns all distinct media_item_id values linked to actorID.
+func (d *DB) ListMediaItemIDsForActor(ctx context.Context, actorID int64) ([]int64, error) {
+	if actorID <= 0 {
+		return nil, nil
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT DISTINCT media_item_id FROM media_actors WHERE actor_id = ? ORDER BY media_item_id ASC`,
+		actorID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list media items for actor %d: %w", actorID, err)
+	}
+	defer rows.Close()
+
+	var mediaIDs []int64
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return nil, scanErr
+		}
+		if id > 0 {
+			mediaIDs = append(mediaIDs, id)
+		}
+	}
+	return mediaIDs, rows.Err()
+}
+
+// UpdateMediaItemActorsJSON updates media_items.actors_json for mediaItemID.
+func (d *DB) UpdateMediaItemActorsJSON(ctx context.Context, mediaItemID int64, actors []string) error {
+	if mediaItemID <= 0 {
+		return errors.New("media_item_id must be positive")
+	}
+	aj, err := marshalStringSlice(actors)
+	if err != nil {
+		return err
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return err
+	}
+	defer d.connMu.RUnlock()
+
+	now := time.Now().Unix()
+	if _, err := sqlDB.ExecContext(
+		ctx,
+		`UPDATE media_items SET actors_json = ?, updated_at = ? WHERE id = ?`,
+		aj, now, mediaItemID,
+	); err != nil {
+		return fmt.Errorf("update media_items.actors_json %d: %w", mediaItemID, err)
+	}
+	return nil
+}
+
 // SyncMediaActorsJSONForActor rebuilds media_items.actors_json for all media items linked to actorID
 // and returns the affected media item IDs.
 func (d *DB) SyncMediaActorsJSONForActor(ctx context.Context, actorID int64) ([]int64, error) {

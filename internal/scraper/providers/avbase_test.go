@@ -207,3 +207,76 @@ func TestAvbaseGetMovieActorAvatars(t *testing.T) {
 		t.Fatalf("placeholder avatar should be filtered: %+v", m.ActorAvatars)
 	}
 }
+
+func TestAvbaseFiltersMaleActorsByGenderAndKnownList(t *testing.T) {
+	const searchWithMales = `<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"works":[
+{"work_id":"ssis-888","prefix":"SSIS-888","title":"SSIS-888 Male Filter","min_date":"2024-06-01",
+ "casts":[
+   {"name":"白峰ミウ","gender":"female"},
+   {"name":"GenderMale","gender":"male"},
+   {"name":"SexM","sex":"m"},
+   {"name":"SexMan","sex":"man"},
+   {"name":"GenderCN","gender":"男"},
+   {"name":"BoolMale","is_male":true},
+   {"actor":{"name":"NestedMale","gender":"male"}},
+   {"name":"貞松大輔"},
+   {"name":"結城結弦"}
+ ],
+ "products":[{"image_url":"https://img.example.com/c.jpg"}]}
+]}}}</script></body></html>`
+
+	const detailWithMales = `<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"work":{
+"work_id":"ssis-888","prefix":"SSIS-888","title":"SSIS-888 Male Filter","min_date":"2024-06-01",
+"casts":[
+  {"name":"白峰ミウ","gender":"female","image_url":"https://img.example.com/miu.jpg"},
+  {"name":"GenderMale","gender":"male","image_url":"https://img.example.com/gm.jpg"},
+  {"name":"SexCN","sex":"男","image_url":"https://img.example.com/cn.jpg"},
+  {"name":"BoolMale","is_male":true,"image_url":"https://img.example.com/bm.jpg"},
+  {"actor":{"name":"NestedMale","is_male":true,"image_url":"https://img.example.com/nm.jpg"}},
+  {"name":"貞松大輔","image_url":"https://img.example.com/sadamatsu.jpg"}
+],
+"products":[
+  {"id":"dmm:ssis00888","image_url":"https://img.example.com/cover.jpg",
+   "casts":[
+     {"name":"小田切ジュン","avatar_url":"https://img.example.com/odagiri.jpg"},
+     {"name":"三上悠亜","avatar_url":"https://img.example.com/yua.jpg"}
+   ]}
+]
+}}}}</script></body></html>`
+
+	s := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/works":
+			_, _ = w.Write([]byte(searchWithMales))
+		case r.URL.Path == "/works/ssis-888":
+			_, _ = w.Write([]byte(detailWithMales))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	p := NewAvbase(Options{BaseURL: s.URL})
+
+	cands, err := p.Search(context.Background(), Query{Number: "SSIS-888"})
+	if err != nil || len(cands) != 1 {
+		t.Fatalf("Search: cands=%v err=%v", cands, err)
+	}
+	if strings.Join(cands[0].Actors, ",") != "白峰ミウ" {
+		t.Fatalf("Search actors should filter males, got %v", cands[0].Actors)
+	}
+
+	m, err := p.GetMovie(context.Background(), "ssis-888")
+	if err != nil {
+		t.Fatalf("GetMovie: %v", err)
+	}
+	if strings.Join(m.Actors, ",") != "白峰ミウ" {
+		t.Fatalf("GetMovie actors should filter males, got %v", m.Actors)
+	}
+	if len(m.ActorAvatars) != 2 || m.ActorAvatars["白峰ミウ"] == "" || m.ActorAvatars["三上悠亜"] == "" {
+		t.Fatalf("GetMovie ActorAvatars should exclude all males, got %+v", m.ActorAvatars)
+	}
+	for _, male := range []string{"GenderMale", "SexCN", "BoolMale", "NestedMale", "貞松大輔", "小田切ジュン"} {
+		if _, ok := m.ActorAvatars[male]; ok {
+			t.Fatalf("male actor %q leaked into ActorAvatars: %+v", male, m.ActorAvatars)
+		}
+	}
+}

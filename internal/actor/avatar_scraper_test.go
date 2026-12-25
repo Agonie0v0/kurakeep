@@ -1,15 +1,19 @@
 package actor
 
 import (
+	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,7 +204,12 @@ func TestAvatarScraperFallbackAVBASEAndJAVBUSAndMiss(t *testing.T) {
 	ctx := context.Background()
 
 	aAV, _ := svc.UpsertActor(ctx, ActorInput{Name: "新人AVBASE"})
-	resAV, err := svc.ScrapeActorAvatar(ctx, aAV.ID, nil, false)
+	// Default providers are [gfriends, javbus], so AVBASE requires explicit opt-in.
+	resAVDefault, err := svc.ScrapeActorAvatar(ctx, aAV.ID, nil, false)
+	if err != nil || !resAVDefault.OK || resAVDefault.Matched {
+		t.Fatalf("expected default providers to skip AVBASE, got res=%+v err=%v", resAVDefault, err)
+	}
+	resAV, err := svc.ScrapeActorAvatar(ctx, aAV.ID, []string{AvatarProviderGfriends, AvatarProviderAVBASE, AvatarProviderJAVBUS}, false)
 	if err != nil || !resAV.Matched || resAV.Provider != AvatarProviderAVBASE || resAV.AvatarURL != srv.URL+"/img/avbase-new.png" {
 		t.Fatalf("AVBASE fallback mismatch: res=%+v err=%v", resAV, err)
 	}
@@ -536,5 +545,367 @@ func TestNFOSyncPopulatesActorThumbFromDBWithoutOverwritingManualThumb(t *testin
 	}
 	if !strings.Contains(xmlStr, "<thumb>https://manual.example/keep.jpg</thumb>") {
 		t.Fatalf("expected existing manual <thumb> preserved in NFO:\n%s", xmlStr)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func mockHTTPResponse(status int, contentType string, body []byte) *http.Response {
+	h := make(http.Header)
+	if contentType != "" {
+		h.Set("Content-Type", contentType)
+	}
+	return &http.Response{
+		StatusCode:    status,
+		Header:        h,
+		Body:          io.NopCloser(bytes.NewReader(body)),
+		ContentLength: int64(len(body)),
+	}
+}
+
+func TestGfriendsTransient503RetryDualMirrorAndTop3Fallback(t *testing.T) {
+	origDelays := avatarRetryDelays
+	avatarRetryDelays = []time.Duration{5 * time.Millisecond, 10 * time.Millisecond}
+	t.Cleanup(func() { avatarRetryDelays = origDelays })
+
+	var (
+		retryAttempts atomic.Int32
+		jsdelivrHits  atomic.Int32
+		rawHits       atomic.Int32
+		mu            sync.Mutex
+		triedPaths    []string
+	)
+
+	filetreeBytes, _ := json.Marshal(map[string]any{
+		"Content": map[string]any{
+			"StudioA": map[string]string{
+				"白峰ミウ.jpg": "AI-Fix-白峰ミウ.jpg?t=300",
+				"重试女优.jpg": "AI-Fix-重试女优.jpg?t=300",
+			},
+			"StudioB": map[string]string{
+				"白峰ミウ.jpg": "AI-Fix-白峰ミウ.jpg?t=200",
+			},
+			"StudioC": map[string]string{
+				"白峰ミウ.jpg": "AI-Fix-白峰ミウ.jpg?t=100",
+			},
+		},
+	})
+
+	svc, _, _ := openTestService(t, newFakeEmbyClient())
+	svc.SetAvatarHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			u := req.URL.String()
+			mu.Lock()
+			triedPaths = append(triedPaths, u)
+			mu.Unlock()
+
+			switch {
+			// Filetree: jsDelivr fails with 503 -> falls back to raw.githubusercontent.com
+			case u == defaultGfriendsJSDelivrTreeURL:
+				jsdelivrHits.Add(1)
+				return mockHTTPResponse(http.StatusServiceUnavailable, "text/plain", []byte("503")), nil
+			case u == defaultGfriendsRawHost+defaultGfriendsTreePath:
+				rawHits.Add(1)
+				return mockHTTPResponse(http.StatusOK, "application/json", filetreeBytes), nil
+
+			// 重试女优: fails twice with 503 on jsDelivr, succeeds on 3rd attempt (same mirror, no fallback needed!)
+			case strings.Contains(u, "cdn.jsdelivr.net") && strings.Contains(u, url.PathEscape("AI-Fix-重试女优.jpg")):
+				if retryAttempts.Add(1) <= 2 {
+					return mockHTTPResponse(http.StatusServiceUnavailable, "text/plain", []byte("Backend.max_conn reached")), nil
+				}
+				return mockHTTPResponse(http.StatusOK, "image/jpeg", testJPEGBytes), nil
+
+			// 白峰ミウ: StudioA returns 403 on both mirrors, StudioB returns 404 on both mirrors,
+			// StudioC returns 403 on jsDelivr and 200 on raw.githubusercontent.com!
+			case strings.Contains(u, "/StudioA/"):
+				return mockHTTPResponse(http.StatusForbidden, "text/plain", []byte("403")), nil
+			case strings.Contains(u, "/StudioB/"):
+				return mockHTTPResponse(http.StatusNotFound, "text/plain", []byte("404")), nil
+			case strings.Contains(u, "/StudioC/") && strings.Contains(u, "cdn.jsdelivr.net"):
+				return mockHTTPResponse(http.StatusForbidden, "text/plain", []byte("403")), nil
+			case strings.Contains(u, "/StudioC/") && strings.Contains(u, "raw.githubusercontent.com"):
+				return mockHTTPResponse(http.StatusOK, "image/jpeg", testJPEGBytes), nil
+			default:
+				return mockHTTPResponse(http.StatusNotFound, "text/plain", []byte("not found")), nil
+			}
+		}),
+	})
+
+	ctx := context.Background()
+	aRetry, _ := svc.UpsertActor(ctx, ActorInput{Name: "重试女优"})
+	resRetry, err := svc.ScrapeActorAvatar(ctx, aRetry.ID, []string{AvatarProviderGfriends}, false)
+	if err != nil || !resRetry.Matched {
+		t.Fatalf("expected 503 retry to succeed, res=%+v err=%v", resRetry, err)
+	}
+	if retryAttempts.Load() != 3 {
+		t.Fatalf("expected 3 attempts (2 retries) for 503 image, got %d", retryAttempts.Load())
+	}
+	if jsdelivrHits.Load() == 0 || rawHits.Load() != 1 {
+		t.Fatalf("expected jsDelivr -> raw Filetree fallback, got jsdelivr=%d raw=%d", jsdelivrHits.Load(), rawHits.Load())
+	}
+
+	aTop3, _ := svc.UpsertActor(ctx, ActorInput{Name: "白峰ミウ"})
+	resTop3, err := svc.ScrapeActorAvatar(ctx, aTop3.ID, []string{AvatarProviderGfriends}, false)
+	if err != nil || !resTop3.Matched {
+		t.Fatalf("expected Top-3 studio + mirror fallback to succeed, res=%+v err=%v", resTop3, err)
+	}
+	if !strings.Contains(resTop3.AvatarURL, "raw.githubusercontent.com") || !strings.Contains(resTop3.AvatarURL, "/StudioC/") {
+		t.Fatalf("expected StudioC on raw mirror, got %q", resTop3.AvatarURL)
+	}
+}
+
+func TestJAVBUSSearchstarExcludesButtonBadgeText(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/searchstar/"):
+			name, _ := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/searchstar/"))
+			switch name {
+			case "白峰ミウ":
+				_, _ = w.Write([]byte(`<html><body>
+					<a class="avatar-box text-center" href="https://www.javbus.com/star/wyw">
+						<div class="photo-frame"><img src="/pics/actress/wyw_a.jpg" title="白峰ミウ"></div>
+						<div class="photo-info"><span class="mleft">白峰ミウ<button class="btn btn-xs btn-info" disabled="disabled">有碼</button></span></div>
+					</a>
+				</body></html>`))
+			case "无Title女优":
+				_, _ = w.Write([]byte(`<html><body>
+					<a class="avatar-box text-center" href="https://www.javbus.com/star/notitle">
+						<div class="photo-frame"><img src="/pics/actress/notitle_a.jpg"></div>
+						<div class="photo-info"><span class="mleft">无Title女优<button class="btn btn-xs btn-info" disabled="disabled">有碼</button></span></div>
+					</a>
+				</body></html>`))
+			default:
+				http.NotFound(w, r)
+			}
+		case r.URL.Path == "/pics/actress/wyw_a.jpg", r.URL.Path == "/pics/actress/notitle_a.jpg":
+			w.Header().Set("Content-Type", "image/jpeg")
+			_, _ = w.Write(testJPEGBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	svc, _, _ := openTestService(t, newFakeEmbyClient())
+	svc.SetAvatarScraperEndpoints(AvatarScraperEndpoints{
+		JAVBUSBaseURL: srv.URL,
+		AllowLoopback: true,
+	})
+	ctx := context.Background()
+
+	a1, _ := svc.UpsertActor(ctx, ActorInput{Name: "白峰ミウ"})
+	res1, err := svc.ScrapeActorAvatar(ctx, a1.ID, []string{AvatarProviderJAVBUS}, false)
+	if err != nil || !res1.Matched || res1.Provider != AvatarProviderJAVBUS || !strings.HasSuffix(res1.AvatarURL, "/pics/actress/wyw_a.jpg") {
+		t.Fatalf("JAVBUS 白峰ミウ match failed: res=%+v err=%v", res1, err)
+	}
+
+	a2, _ := svc.UpsertActor(ctx, ActorInput{Name: "无Title女优"})
+	res2, err := svc.ScrapeActorAvatar(ctx, a2.ID, []string{AvatarProviderJAVBUS}, false)
+	if err != nil || !res2.Matched || !strings.HasSuffix(res2.AvatarURL, "/pics/actress/notitle_a.jpg") {
+		t.Fatalf("JAVBUS span button exclusion match failed: res=%+v err=%v", res2, err)
+	}
+}
+
+func TestAvatarScraperSkipsKnownMaleActorsAndCircuitBreaks403(t *testing.T) {
+	var (
+		avbaseHits   atomic.Int32
+		upstreamHits atomic.Int32
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		switch {
+		case r.URL.Path == "/Filetree.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"Content":{}}`))
+		case r.URL.Path == "/talents":
+			avbaseHits.Add(1)
+			http.Error(w, "forbidden", http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	svc, database, _ := openTestService(t, newFakeEmbyClient())
+	svc.SetAvatarScraperEndpoints(AvatarScraperEndpoints{
+		GfriendsTreeURL:    srv.URL + "/Filetree.json",
+		GfriendsContentURL: srv.URL + "/Content",
+		AVBASEBaseURL:      srv.URL,
+		JAVBUSBaseURL:      srv.URL,
+		AllowLoopback:      true,
+	})
+	ctx := context.Background()
+
+	male, _ := svc.UpsertActor(ctx, ActorInput{Name: "貞松大輔"})
+	if !male.IsMaleCandidate {
+		t.Fatalf("expected IsMaleCandidate=true for 貞松大輔")
+	}
+	f1, _ := svc.UpsertActor(ctx, ActorInput{Name: "未收录女优A"})
+	f2, _ := svc.UpsertActor(ctx, ActorInput{Name: "未收录女优B"})
+	if f1.IsMaleCandidate || f2.IsMaleCandidate {
+		t.Fatalf("expected IsMaleCandidate=false for actresses")
+	}
+
+	// 1. Single scrape for male actor skips upstream immediately.
+	resMale, err := svc.ScrapeActorAvatar(ctx, male.ID, nil, true)
+	if err != nil || !resMale.OK || resMale.Matched || !strings.Contains(resMale.Message, "男优名录") {
+		t.Fatalf("unexpected male single scrape result: %+v err=%v", resMale, err)
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("expected 0 upstream hits for male actor, got %d", upstreamHits.Load())
+	}
+
+	// 2. EnsureActorsAvatars / EnsureActorsAvatarsAsync skip known male actors (do not create DB records).
+	thumbs := svc.EnsureActorsAvatars(ctx, []string{"結城結弦"}, map[string]string{"結城結弦": srv.URL + "/hint.jpg"})
+	if len(thumbs) != 0 {
+		t.Fatalf("expected nil/empty thumbs for male actor, got %+v", thumbs)
+	}
+	if _, err := database.GetActorByName(ctx, "結城結弦"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("male actor should not be created in DB by EnsureActorsAvatars, err=%v", err)
+	}
+	thumbsAsync := svc.EnsureActorsAvatarsAsync(context.Background(), ctx, []string{"小田切ジュン"}, map[string]string{"小田切ジュン": srv.URL + "/hint.jpg"})
+	svc.WaitBackgroundAvatars()
+	if len(thumbsAsync) != 0 {
+		t.Fatalf("expected nil/empty thumbs from EnsureActorsAvatarsAsync for male actor, got %+v", thumbsAsync)
+	}
+	if _, err := database.GetActorByName(ctx, "小田切ジュン"); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("male actor should not be created in DB by EnsureActorsAvatarsAsync, err=%v", err)
+	}
+
+	// 3. Batch scrape skips male actor (Total=2, not 3), trips AVBASE 403 circuit breaker once,
+	// and classifies actresses as NotFound (Failed=0) because Gfriends completed cleanly!
+	st, err := svc.StartAvatarScrape(ctx, ActorAvatarScrapeOptions{
+		Providers: []string{AvatarProviderGfriends, AvatarProviderAVBASE},
+	})
+	if err != nil {
+		t.Fatalf("StartAvatarScrape: %v", err)
+	}
+	if st.Total != 2 {
+		t.Fatalf("expected Total=2 (skipping male actor), got %d", st.Total)
+	}
+	if err := svc.WaitAvatarScrape(ctx); err != nil {
+		t.Fatal(err)
+	}
+	done := svc.GetAvatarScrapeStatus()
+	if done.Done != 2 || done.NotFound != 2 || done.Failed != 0 {
+		t.Fatalf("expected Done=2 NotFound=2 Failed=0, got %+v", done)
+	}
+	if avbaseHits.Load() != 1 {
+		t.Fatalf("expected AVBASE called exactly once before 403 circuit breaker, got %d", avbaseHits.Load())
+	}
+	if len(done.Errors) != 1 || !strings.Contains(done.Errors[0], "AVBASE 返回 HTTP 403") {
+		t.Fatalf("expected exactly 1 AVBASE 403 warning, got %v", done.Errors)
+	}
+}
+
+func TestBatchDeleteActorsCleansMediaAndNFOWithoutResurrection(t *testing.T) {
+	svc, database, _ := openTestService(t, newFakeEmbyClient())
+	ctx := context.Background()
+
+	rootDir := t.TempDir()
+	movieDir := filepath.Join(rootDir, "SSIS-666")
+	if err := os.MkdirAll(movieDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initialNFO := `<movie><title>测试作品</title><actor><name>白峰ミウ</name><thumb>https://img.example/miu.jpg</thumb></actor><actor><name>貞松大輔</name></actor></movie>`
+	if err := os.WriteFile(filepath.Join(movieDir, "movie.nfo"), []byte(initialNFO), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.Backend = config.BackendLocal
+	cfg.LocalRoot = rootDir
+	cfg.Artwork.Mode = config.ArtworkModeCloud
+	cfg.Artwork.GenerateNFO = true
+	if err := database.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	svc.loadConfig = database.LoadConfig
+	lc, err := storage.NewLocalClient(rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := db.NormalizeStorageScope(storage.InstanceID(cfg, lc))
+
+	// Simulate pre-existing legacy DB rows containing both an actress and a male actor.
+	actress, err := svc.UpsertActor(ctx, ActorInput{Name: "白峰ミウ", AvatarURL: "https://img.example/miu.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	male, err := svc.UpsertActor(ctx, ActorInput{Name: "貞松大輔"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	item := &db.MediaItem{
+		ItemKey:      db.CanonicalMediaItemKeyForScope(scope, "/SSIS-666", "jav:SSIS-666"),
+		CategoryID:   "jav",
+		Number:       "SSIS-666",
+		Title:        "测试作品",
+		Actors:       []string{"白峰ミウ", "貞松大輔"},
+		TargetDir:    "/SSIS-666",
+		TargetDirID:  "/SSIS-666",
+		StorageScope: scope,
+		NFOXML:       initialNFO,
+	}
+	if err := database.UpsertMediaItem(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SetMediaActors(ctx, item.ID, []db.MediaActorLink{
+		{ActorID: actress.ID, Name: "白峰ミウ", SortOrder: 0},
+		{ActorID: male.ID, Name: "貞松大輔", SortOrder: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.BatchDeleteActors(ctx, []int64{male.ID, male.ID, 99999}, true)
+	if err != nil {
+		t.Fatalf("BatchDeleteActors: %v", err)
+	}
+	if res.Deleted != 1 || res.AffectedMovies != 1 || res.NFOSynced != 1 {
+		t.Fatalf("unexpected BatchDeleteResult: %+v", res)
+	}
+
+	// Male actor must be gone from actors table.
+	if _, err := database.GetActor(ctx, male.ID); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected deleted male actor gone, err=%v", err)
+	}
+	// media_items.actors_json must retain 白峰ミウ and drop 貞松大輔.
+	reloaded, err := database.GetMediaItem(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reloaded.Actors, []string{"白峰ミウ"}) {
+		t.Fatalf("media_items.actors_json mismatch after batch delete: %v", reloaded.Actors)
+	}
+	// movie.nfo must retain 白峰ミウ and drop 貞松大輔.
+	nfoRaw, err := os.ReadFile(filepath.Join(movieDir, "movie.nfo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nfoStr := string(nfoRaw)
+	if strings.Contains(nfoStr, "貞松大輔") || !strings.Contains(nfoStr, "白峰ミウ") {
+		t.Fatalf("unexpected NFO after batch delete:\n%s", nfoStr)
+	}
+
+	// Even if a stale movie still contains a known male actor, SyncFromLibrary must never resurrect it.
+	staleItem := &db.MediaItem{
+		ItemKey: "test:ssis-667",
+		Number:  "SSIS-667",
+		Title:   "历史作品",
+		Actors:  []string{"白峰ミウ", "貞松大輔", "結城結弦"},
+	}
+	if err := database.UpsertMediaItem(ctx, staleItem); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SyncFromLibrary(ctx); err != nil {
+		t.Fatalf("SyncFromLibrary: %v", err)
+	}
+	for _, maleName := range []string{"貞松大輔", "結城結弦"} {
+		if _, err := database.GetActorByName(ctx, maleName); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("SyncFromLibrary resurrected male actor %q: err=%v", maleName, err)
+		}
 	}
 }

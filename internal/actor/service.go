@@ -17,6 +17,7 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
+	"github.com/Agonie0v0/kurakeep/internal/metadata"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -76,6 +77,9 @@ type Service struct {
 	avatarHTTPClient *http.Client
 	avatarEndpoints  AvatarScraperEndpoints
 
+	avatarPoolMu sync.Mutex
+	avatarPool   map[string]*http.Client
+
 	bgAvatarWG  sync.WaitGroup
 	bgAvatarSem chan struct{}
 }
@@ -99,6 +103,7 @@ func New(
 		dataDir:        dir,
 		syncStatus:     EmbySyncStatus{Errors: []string{}},
 		avatarStatus:   ActorAvatarScrapeStatus{Errors: []string{}, Providers: []string{}},
+		avatarPool:     make(map[string]*http.Client),
 		bgAvatarSem:    make(chan struct{}, 2),
 	}
 }
@@ -174,10 +179,19 @@ type ActorExtra struct {
 // ActorView combines a db.Actor record with its KV-backed extra metadata.
 type ActorView struct {
 	db.Actor
-	TMDBID      string   `json:"tmdb_id"`
-	Photos      []string `json:"photos"`
-	NFOSynced   int      `json:"nfo_synced,omitempty"`
-	NFOWarnings []string `json:"nfo_warnings,omitempty"`
+	TMDBID          string   `json:"tmdb_id"`
+	Photos          []string `json:"photos"`
+	IsMaleCandidate bool     `json:"is_male_candidate,omitempty"`
+	NFOSynced       int      `json:"nfo_synced,omitempty"`
+	NFOWarnings     []string `json:"nfo_warnings,omitempty"`
+}
+
+// BatchDeleteResult summarizes one BatchDeleteActors execution.
+type BatchDeleteResult struct {
+	Deleted        int      `json:"deleted"`
+	AffectedMovies int      `json:"affected_movies"`
+	NFOSynced      int      `json:"nfo_synced,omitempty"`
+	NFOWarnings    []string `json:"nfo_warnings,omitempty"`
 }
 
 // LinkedMovie summarizes one movie associated with an actor.
@@ -247,7 +261,7 @@ func (s *Service) SyncFromLibrary(ctx context.Context) (SyncResult, error) {
 				return res, err
 			}
 			res.MediaScanned++
-			wantNames := cleanUniqueActorNames(m.Actors)
+			wantNames := metadata.FilterKnownJAVMaleActors(cleanUniqueActorNames(m.Actors))
 			links, err := s.db.ListMediaActors(ctx, m.ID)
 			if err != nil {
 				return res, err
@@ -474,6 +488,114 @@ func (s *Service) DeleteActor(ctx context.Context, id int64) error {
 	}
 	_ = os.Remove(s.actorAvatarAbsPath(id, ""))
 	return nil
+}
+
+// BatchDeleteActors deletes multiple actor records and optionally removes them from
+// affected media_items.actors_json and movie.nfo files so they won't be resurrected on sync.
+func (s *Service) BatchDeleteActors(ctx context.Context, ids []int64, removeFromMedia bool) (*BatchDeleteResult, error) {
+	if err := s.ensureDB(); err != nil {
+		return nil, err
+	}
+	cleanIDs := make([]int64, 0, len(ids))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	res := &BatchDeleteResult{}
+	if len(cleanIDs) == 0 {
+		return res, nil
+	}
+
+	removedNorms := make(map[string]struct{}, len(cleanIDs)*2)
+	affectedSet := make(map[int64]struct{})
+
+	for _, id := range cleanIDs {
+		if err := ctx.Err(); err != nil {
+			return res, err
+		}
+		a, err := s.db.GetActor(ctx, id)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return res, err
+		}
+		if removeFromMedia {
+			mediaIDs, lerr := s.db.ListMediaItemIDsForActor(ctx, id)
+			if lerr != nil {
+				return res, lerr
+			}
+			for _, mid := range mediaIDs {
+				if mid > 0 {
+					affectedSet[mid] = struct{}{}
+				}
+			}
+		}
+		if nk := db.NormalizeActorName(a.Name); nk != "" {
+			removedNorms[nk] = struct{}{}
+		}
+		for _, al := range a.Aliases {
+			if nk := db.NormalizeActorName(al); nk != "" {
+				removedNorms[nk] = struct{}{}
+			}
+		}
+		if err := s.DeleteActor(ctx, id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return res, err
+		}
+		res.Deleted++
+	}
+
+	if removeFromMedia && len(affectedSet) > 0 {
+		affectedIDs := make([]int64, 0, len(affectedSet))
+		for mid := range affectedSet {
+			affectedIDs = append(affectedIDs, mid)
+		}
+		sort.Slice(affectedIDs, func(i, j int) bool { return affectedIDs[i] < affectedIDs[j] })
+
+		updatedIDs := make([]int64, 0, len(affectedIDs))
+		for _, mid := range affectedIDs {
+			if err := ctx.Err(); err != nil {
+				break
+			}
+			item, err := s.db.GetMediaItem(ctx, mid)
+			if err != nil {
+				continue
+			}
+			remaining := make([]string, 0, len(item.Actors))
+			for _, raw := range item.Actors {
+				nk := db.NormalizeActorName(raw)
+				if nk == "" {
+					continue
+				}
+				if _, removed := removedNorms[nk]; removed {
+					continue
+				}
+				remaining = append(remaining, raw)
+			}
+			if err := s.db.UpdateMediaItemActorsJSON(ctx, mid, remaining); err != nil {
+				res.NFOWarnings = append(res.NFOWarnings, fmt.Sprintf("更新影片 %d 演员名单失败: %v", mid, err))
+				continue
+			}
+			updatedIDs = append(updatedIDs, mid)
+		}
+		res.AffectedMovies = len(updatedIDs)
+		if len(updatedIDs) > 0 {
+			nfoSynced, nfoWarns := s.syncMoviesNFOAfterActorChange(ctx, updatedIDs)
+			res.NFOSynced = nfoSynced
+			res.NFOWarnings = append(res.NFOWarnings, nfoWarns...)
+		}
+	}
+	return res, nil
 }
 
 // FindConflicts detects actor records with overlapping normalized names or aliases.
@@ -746,9 +868,10 @@ func buildActorView(a db.Actor, extra ActorExtra) ActorView {
 		photos = []string{}
 	}
 	return ActorView{
-		Actor:  a,
-		TMDBID: strings.TrimSpace(extra.TMDBID),
-		Photos: photos,
+		Actor:           a,
+		TMDBID:          strings.TrimSpace(extra.TMDBID),
+		Photos:          photos,
+		IsMaleCandidate: metadata.IsKnownJAVMaleActor(a.Name),
 	}
 }
 

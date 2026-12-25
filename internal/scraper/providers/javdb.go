@@ -184,7 +184,7 @@ func (p *Javdb) GetMovie(ctx context.Context, id string) (*metadata.Movie, error
 		ID: id, Provider: p.Name(), Homepage: p.URL("/v/" + id),
 		Actors: []string{}, Genres: []string{}, SourceIDs: map[string]string{p.Name(): id},
 	}
-	var femaleSeen, allActors []string
+	var femaleSeen, nonMaleActors []string
 	for _, blk := range FindAll(doc, Tag("div"), Class("panel-block")) {
 		st := Find(blk, Tag("strong"))
 		if st == nil {
@@ -236,22 +236,34 @@ func (p *Javdb) GetMovie(ctx context.Context, id string) (*metadata.Movie, error
 				if name == "" {
 					continue
 				}
-				allActors = append(allActors, name)
+				isFemale := false
+				isMale := false
 				for s := n.NextSibling; s != nil; s = s.NextSibling {
 					if s.Type == html.TextNode && strings.TrimSpace(s.Data) == "" {
 						continue
 					}
-					if s.Type == html.ElementNode && s.Data == "strong" && HasClass(s, "female") {
-						femaleSeen = append(femaleSeen, name)
+					if s.Type == html.ElementNode && s.Data == "strong" {
+						if HasClass(s, "female") {
+							isFemale = true
+						}
+						if HasClass(s, "male") {
+							isMale = true
+						}
 					}
 					break
+				}
+				if isFemale {
+					femaleSeen = append(femaleSeen, name)
+				}
+				if !isMale {
+					nonMaleActors = append(nonMaleActors, name)
 				}
 			}
 		}
 	}
-	m.Actors = metadata.UniqueStrings(femaleSeen)
+	m.Actors = metadata.FilterKnownJAVMaleActors(metadata.UniqueStrings(femaleSeen))
 	if len(m.Actors) == 0 {
-		m.Actors = metadata.UniqueStrings(allActors)
+		m.Actors = metadata.FilterKnownJAVMaleActors(metadata.UniqueStrings(nonMaleActors))
 	}
 	if m.Actors == nil {
 		m.Actors = []string{}
