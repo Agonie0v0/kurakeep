@@ -846,8 +846,18 @@ button.kk-list-row { width: 100%; text-align: left; }
 }
 .selection-bar { z-index: 30; }
 .kk-dirty-bar {
-  left: calc(50% + var(--rail-w) / 2);
-  max-width: calc(100vw - var(--rail-w) - 2rem);
+  position: fixed;
+  left: 50%;
+  bottom: calc(4.875rem + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 60;
+  width: max-content;
+  max-width: min(var(--container-max), calc(100vw - 1.5rem));
+  background: var(--prism-dock-bg, var(--content-bg));
+  border: 1px solid var(--prism-border, var(--content-border));
+  box-shadow: var(--prism-dock-shadow, 0 10px 28px oklch(0.2 0.04 255 / 0.16));
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
 }
 .selection-bar b { color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
 .selection-bar > div, .kk-dirty-bar-actions { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; }
@@ -3015,7 +3025,7 @@ button.history-kpi-card:hover {
   .selection-bar, .kk-dirty-bar {
     left: 50%;
     max-width: min(var(--container-max), calc(100vw - 1.5rem));
-    bottom: calc(4.625rem + env(safe-area-inset-bottom));
+    bottom: calc(4.75rem + env(safe-area-inset-bottom));
   }
   .kk-split-2, .bento-split-wide, .overview-ops-grid, .history-dock-grid { grid-template-columns: minmax(0, 1fr); }
   .bento-grid-3, .settings-bento-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -3031,7 +3041,22 @@ button.history-kpi-card:hover {
   .runtime-logs { --log-columns: minmax(0, 1fr); }
   .log-heading { display: none; }
   .log-row { gap: 0.25rem; }
-  .selection-bar, .kk-dirty-bar { width: calc(100vw - 1.5rem); border-radius: 1.125rem; padding: 0.625rem 0.875rem; }
+  .selection-bar, .kk-dirty-bar {
+    width: calc(100vw - 1.5rem);
+    border-radius: 1.125rem;
+    padding: 0.625rem 0.875rem;
+    gap: 0.5rem 0.75rem;
+  }
+  .kk-dirty-bar-text {
+    white-space: normal;
+    min-width: 0;
+    flex: 1 1 auto;
+    line-height: 1.35;
+  }
+  .kk-dirty-bar-actions {
+    margin-left: auto;
+    justify-content: flex-end;
+  }
   .settings-workspace .settings-section { padding: 1rem; }
 }
 

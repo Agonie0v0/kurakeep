@@ -1839,6 +1839,19 @@ func (e *Engine) syncRewashSubDir(
 			movieNFO := filepath.Join(localSubDir, "movie.nfo")
 			if st, err := os.Stat(movieNFO); err == nil && !st.IsDir() {
 				updateLocalNFOTitle(movieNFO, sub.dirTitle, "", "")
+			} else if len(sub.stemPairs) == 0 {
+				var candidateStem string
+				if len(sub.newVideos) == 1 {
+					candidateStem = videoStem(sub.newVideos[0].FileName)
+				} else if len(sub.oldVideoNames) == 1 {
+					candidateStem = videoStem(sub.oldVideoNames[0])
+				}
+				if candidateStem != "" {
+					vidNFO := filepath.Join(localSubDir, candidateStem+".nfo")
+					if st, err := os.Stat(vidNFO); err == nil && !st.IsDir() {
+						updateLocalNFOTitle(vidNFO, sub.dirTitle, "", "")
+					}
+				}
 			}
 		}
 	}

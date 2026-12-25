@@ -4,6 +4,7 @@ import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
+  FloatingSaveBar,
   InlineRow,
   PageHeader,
   Panel,
@@ -204,32 +205,31 @@ export function StrmPage({
           </Panel>
         )}
 
-        {showDirtyBar ? (
-          <div className="kk-dirty-bar" role="region" aria-label="STRM 配置未保存更改">
-            <span className="kk-dirty-bar-text">STRM 与 302 配置有未保存更改</span>
-            <div className="kk-dirty-bar-actions">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={saving}
-                onClick={handleDiscard}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                撤销更改
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                loading={saving}
-                data-testid="strm-config-save"
-                onClick={() => void handleSave()}
-              >
-                <Save size={14} aria-hidden="true" />
-                保存配置
-              </Button>
-            </div>
-          </div>
-        ) : null}
+        <FloatingSaveBar
+          open={showDirtyBar}
+          label="STRM 与 302 配置有未保存更改"
+          ariaLabel="STRM 配置未保存更改"
+        >
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={saving}
+            onClick={handleDiscard}
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+            撤销更改
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={saving}
+            data-testid="strm-config-save"
+            onClick={() => void handleSave()}
+          >
+            <Save size={14} aria-hidden="true" />
+            保存配置
+          </Button>
+        </FloatingSaveBar>
       </div>
     );
   }

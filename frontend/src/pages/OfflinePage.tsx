@@ -199,6 +199,7 @@ export function OfflinePage({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [syncError, setSyncError] = useState('');
   const [filter, setFilter] = useState<StatusFilter>('all');
   const [protocolFilter, setProtocolFilter] = useState<ProtocolFilter>('all');
   const [autoOrganize, setAutoOrganize] = useState(readOfflineAutoOrganize);
@@ -215,6 +216,15 @@ export function OfflinePage({
   onCountRef.current = onOfflineCountChange;
   const mounted = useRef(false);
   const taskRequest = useRef(0);
+  const syncRequest = useRef(0);
+  const syncInFlightRef = useRef(false);
+  const hasDataRef = useRef(false);
+  const lastSyncedAtRef = useRef(0);
+  const lastSyncAttemptMsRef = useRef(0);
+  const autoSyncedNonceRef = useRef<number | null>(null);
+  const refreshNonceRef = useRef(refreshNonce);
+  refreshNonceRef.current = refreshNonce;
+  const submitSyncTimerRef = useRef<number | null>(null);
   const configRequest = useRef(0);
 
   const syncAutoOrganizeConfig = useCallback(async () => {
@@ -230,20 +240,39 @@ export function OfflinePage({
     }
   }, []);
 
+  const loadTasksRef = useRef<
+    (silent?: boolean, sync?: boolean, quiet?: boolean) => Promise<void>
+  >(async () => {});
+
   const loadTasks = useCallback(
-    async (silent = false, sync = false) => {
+    async (silent = false, sync = false, quiet = false) => {
       if (!mounted.current) return;
+      if (sync && quiet && syncInFlightRef.current) return;
       const request = ++taskRequest.current;
+      let syncReq = 0;
+      if (sync) {
+        syncReq = ++syncRequest.current;
+        syncInFlightRef.current = true;
+        lastSyncAttemptMsRef.current = Date.now();
+      }
       if (silent) setRefreshing(true);
       else setLoading(true);
-      setLoadError('');
+      if (!quiet) {
+        setLoadError('');
+        setSyncError('');
+      }
       try {
         const res = await api.listOfflineTasks(sync);
         if (request !== taskRequest.current) return;
         setData(res);
+        hasDataRef.current = true;
+        setLoadError('');
+        setSyncError('');
         setFallbackCtx(null);
+        lastSyncedAtRef.current = typeof res.synced_at === 'number' ? res.synced_at : 0;
         const tasks = Array.isArray(res.tasks) ? res.tasks : [];
-        onCountRef.current?.(tasks.filter(isOfflineTaskActive).length);
+        const activeCount = tasks.filter(isOfflineTaskActive).length;
+        onCountRef.current?.(activeCount);
 
         let nextFallbackTargets: OfflineTargetOption[] = [];
         if (
@@ -259,17 +288,42 @@ export function OfflinePage({
           }
         }
         if (request === taskRequest.current) setFallbackTargets(nextFallbackTargets);
+
+        if (
+          !sync &&
+          res.configured &&
+          res.supported &&
+          autoSyncedNonceRef.current !== refreshNonceRef.current
+        ) {
+          const syncedAt = typeof res.synced_at === 'number' ? res.synced_at : 0;
+          const stale = !syncedAt || Date.now() / 1000 - syncedAt >= 30;
+          if (stale || activeCount > 0) {
+            autoSyncedNonceRef.current = refreshNonceRef.current;
+            if (!syncInFlightRef.current) {
+              void loadTasksRef.current(true, true, true);
+            }
+          }
+        }
       } catch (err) {
         if (request !== taskRequest.current) return;
         const msg = err instanceof Error ? err.message : '读取离线任务失败';
-        setLoadError(msg);
-        if (silent) toast.error(sync ? '同步失败' : '读取离线任务失败', msg);
-
-        const fb = await resolveOfflineFallback(err);
-        if (request !== taskRequest.current) return;
-        setFallbackCtx(fb);
-        setFallbackTargets(fb.targets);
+        if (sync && hasDataRef.current) {
+          setSyncError(msg);
+          if (!quiet) toast.error('同步失败', msg);
+        } else {
+          setLoadError(msg);
+          if (silent && !quiet) {
+            toast.error(sync ? '同步失败' : '读取离线任务失败', msg);
+          }
+          const fb = await resolveOfflineFallback(err);
+          if (request !== taskRequest.current) return;
+          setFallbackCtx(fb);
+          setFallbackTargets(fb.targets);
+        }
       } finally {
+        if (sync && syncReq === syncRequest.current) {
+          syncInFlightRef.current = false;
+        }
         if (request === taskRequest.current) {
           setLoading(false);
           setRefreshing(false);
@@ -278,15 +332,22 @@ export function OfflinePage({
     },
     [toast],
   );
+  loadTasksRef.current = loadTasks;
 
   useEffect(() => {
     mounted.current = true;
-    void loadTasks(data !== null);
+    void loadTasks(data !== null, false, false);
     void syncAutoOrganizeConfig();
     return () => {
       mounted.current = false;
       taskRequest.current++;
+      syncRequest.current++;
+      syncInFlightRef.current = false;
       configRequest.current++;
+      if (submitSyncTimerRef.current !== null) {
+        window.clearTimeout(submitSyncTimerRef.current);
+        submitSyncTimerRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshNonce]);
@@ -363,6 +424,46 @@ export function OfflinePage({
     }
     return { all: tasks.length, running, done, failed };
   }, [tasks]);
+
+  useEffect(() => {
+    if (!effectiveConfigured || !effectiveSupported || counts.running <= 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (syncInFlightRef.current) return;
+      void loadTasksRef.current(true, true, true);
+    }, 20_000);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (syncInFlightRef.current) return;
+      const nowMs = Date.now();
+      const syncedAt = lastSyncedAtRef.current;
+      const syncedStale = !syncedAt || nowMs / 1000 - syncedAt > 15;
+      if (syncedStale && nowMs - lastSyncAttemptMsRef.current > 15_000) {
+        void loadTasksRef.current(true, true, true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [effectiveConfigured, effectiveSupported, counts.running]);
+
+  const handleSubmittedTasks = useCallback(async () => {
+    await loadTasksRef.current(true, false, true);
+    if (!mounted.current) return;
+    if (submitSyncTimerRef.current !== null) {
+      window.clearTimeout(submitSyncTimerRef.current);
+    }
+    submitSyncTimerRef.current = window.setTimeout(() => {
+      submitSyncTimerRef.current = null;
+      if (!mounted.current || syncInFlightRef.current) return;
+      void loadTasksRef.current(true, true, true);
+    }, 3_000);
+  }, []);
 
   const protocolCounts = useMemo(() => {
     const map: Record<ProtocolFilter, number> = {
@@ -509,7 +610,7 @@ export function OfflinePage({
             writeOfflineAutoOrganize(next);
           }}
           onNavigate={onNavigate}
-          onSubmitted={() => loadTasks(true)}
+          onSubmitted={handleSubmittedTasks}
         />
       </section>
 
@@ -626,6 +727,25 @@ export function OfflinePage({
         </div>
 
         <div data-testid="offline-queue-panel" aria-live="polite">
+          {syncError && !loadError ? (
+            <div className="u-p-4" style={{ paddingBottom: 0 }}>
+              <Callout
+                tone="warn"
+                role="status"
+                actions={
+                  <Button
+                    size="sm"
+                    disabled={refreshing}
+                    onClick={() => void loadTasks(true, true, false)}
+                  >
+                    重试同步
+                  </Button>
+                }
+              >
+                云端同步暂不可用：{syncError}
+              </Callout>
+            </div>
+          ) : null}
           {loadError ? (
             <div className="u-p-4">
               <Callout

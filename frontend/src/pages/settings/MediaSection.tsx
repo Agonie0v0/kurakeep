@@ -8,6 +8,7 @@ import type {
   CustomSubtitleSource,
   CustomWatermarkRule,
   NavPage,
+  NfoFileMode,
   OverwritePolicy,
   PublicAiConfig,
   PublicAppConfig,
@@ -59,6 +60,7 @@ export const DEFAULT_ARTWORK_CONFIG: ArtworkConfig = {
   prefer_hd_poster: true,
   smart_face_crop: true,
   generate_nfo: true,
+  nfo_file_mode: 'movie',
   watermark_enabled: false,
   watermark_position: 'top_right',
   watermark_style: 'pill',
@@ -280,10 +282,10 @@ export function MediaArtworkSection({
           ariaLabel="智能人脸偏置裁剪"
         />
         <SwitchRow
-          title="生成 movie.nfo"
+          title="生成 NFO 元数据文件"
           checked={artwork.generate_nfo}
           onChange={(v) => updateArtwork({ generate_nfo: v })}
-          ariaLabel="生成 movie.nfo"
+          ariaLabel="生成 NFO 元数据文件"
         />
         <SwitchRow
           title="启用海报角标水印"
@@ -304,6 +306,39 @@ export function MediaArtworkSection({
             />
           </Field>
         </div>
+
+        <Field
+          label="NFO 文件命名"
+          htmlFor="cfg-art-nfo-mode"
+          hint="单作品目录默认写入 movie.nfo；设为「与视频文件同名」则输出 <视频名>.nfo（如 SSIS-816-C.nfo），多作品同目录始终按视频同名拆分。"
+        >
+          <SelectInput
+            id="cfg-art-nfo-mode"
+            value={artwork.nfo_file_mode ?? 'movie'}
+            onChange={(e) =>
+              updateArtwork({ nfo_file_mode: e.target.value as NfoFileMode })
+            }
+          >
+            <option value="movie">movie.nfo（默认）</option>
+            <option value="video">与视频文件同名（&lt;视频名&gt;.nfo）</option>
+          </SelectInput>
+        </Field>
+
+        {onNavigate ? (
+          <Field
+            label="日区目录与文件名模板"
+            hint="支持一键切换「仅番号」「按演员·仅番号」或自定义变量模板。"
+          >
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onNavigate('rules', 'words')}
+            >
+              <FolderRoot size={14} aria-hidden="true" />
+              配置命名模板（仅番号等）
+            </Button>
+          </Field>
+        ) : null}
 
         <Field label="独立元数据目录（metadata_root）" htmlFor="cfg-art-root">
           <TextInput

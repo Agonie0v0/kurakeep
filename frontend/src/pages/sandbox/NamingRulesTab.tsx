@@ -8,6 +8,7 @@ import {
 } from 'react';
 import {
   FileCode2,
+  FileText,
   Film,
   Folder,
   FolderOpen,
@@ -20,10 +21,18 @@ import {
   X,
 } from 'lucide-react';
 import { useToast } from '../../components/Toast';
-import { Button, Cluster, ConfirmDialog, InlineRow, Panel, Skeleton } from '../../components/ui';
+import {
+  Button,
+  Cluster,
+  ConfirmDialog,
+  FloatingSaveBar,
+  InlineRow,
+  Panel,
+  Skeleton,
+} from '../../components/ui';
 import { api } from '../../lib/api';
 import { notifyConfigUpdated, onConfigUpdated } from '../../lib/configSync';
-import type { JavConfig, NavPage, RegisterDirtyGuard, WordsConfig } from '../../types/api';
+import type { JavConfig, NavPage, NfoFileMode, RegisterDirtyGuard, WordsConfig } from '../../types/api';
 import { NumberUnit } from '../settings/fields';
 import '../../styles/stitch-media-sandbox.css';
 
@@ -43,8 +52,9 @@ const TEMPLATE_TOKENS = [
 
 const PRESET_TEMPLATES = [
   ['按演员', '{actor}/{number} {title}', '{number}{suffix}{part}'],
+  ['按演员·仅番号', '{actor}/{number}', '{number}{suffix}{part}'],
+  ['仅番号', '{number}', '{number}{suffix}{part}'],
   ['按年份和片商', '{year}/{studio}/{number} {title}', '{number}{suffix}{part}'],
-  ['按编号', '{number}/{number} {title}', '{number}{suffix}{part}'],
 ] as const;
 
 const PARAM_FIELDS = [
@@ -158,6 +168,8 @@ interface NamingRulesController {
   pendingWordCount: number;
   jav: JavConfig | null;
   setJav: (next: JavConfig) => void;
+  nfoFileMode: NfoFileMode;
+  setNfoFileMode: (next: NfoFileMode) => void;
   words: WordsConfig | null;
   setWords: (next: WordsConfig) => void;
   pendingWordInputs: PendingWordInputs;
@@ -234,6 +246,8 @@ function useNamingRules(
   const [loading, setLoading] = useState(true);
   const [jav, setJav] = useState<JavConfig | null>(null);
   const [baselineJav, setBaselineJav] = useState<JavConfig | null>(null);
+  const [nfoFileMode, setNfoFileMode] = useState<NfoFileMode>('movie');
+  const [baselineNfoFileMode, setBaselineNfoFileMode] = useState<NfoFileMode>('movie');
   const [words, setWordsState] = useState<WordsConfig | null>(draftWords ?? null);
   const [baselineWords, setBaselineWords] = useState<EditableWordsFields | null>(null);
   const [pendingWordInputs, setPendingWordInputs] = useState<PendingWordInputs>(
@@ -254,8 +268,11 @@ function useNamingRules(
 
   const isJavDirty = useMemo(() => {
     if (!jav || !baselineJav) return false;
-    return JSON.stringify(jav) !== JSON.stringify(baselineJav);
-  }, [baselineJav, jav]);
+    return (
+      JSON.stringify(jav) !== JSON.stringify(baselineJav) ||
+      nfoFileMode !== baselineNfoFileMode
+    );
+  }, [baselineJav, baselineNfoFileMode, jav, nfoFileMode]);
 
   const pendingWordCount = useMemo(
     () => (words ? mergePendingWords(words, pendingWordInputs).addedCount : 0),
@@ -346,6 +363,9 @@ function useNamingRules(
         const cfg = await api.getConfig();
         setJav(cfg.jav);
         setBaselineJav(cfg.jav);
+        const mode: NfoFileMode = cfg.artwork?.nfo_file_mode === 'video' ? 'video' : 'movie';
+        setNfoFileMode(mode);
+        setBaselineNfoFileMode(mode);
         const draft = discardDraft ? null : draftWordsRef.current;
         const nextWords: WordsConfig = {
           ...(draft ?? cfg.words),
@@ -436,6 +456,9 @@ function useNamingRules(
     try {
       const updatedCfg = await api.updateConfig({
         jav,
+        ...(nfoFileMode !== baselineNfoFileMode
+          ? { artwork: { nfo_file_mode: nfoFileMode } }
+          : {}),
         words: {
           ad_words: merged.ad_words,
           tech_tokens: merged.tech_tokens,
@@ -445,6 +468,10 @@ function useNamingRules(
       });
       setJav(updatedCfg.jav);
       setBaselineJav(updatedCfg.jav);
+      const nextMode: NfoFileMode =
+        updatedCfg.artwork?.nfo_file_mode === 'video' ? 'video' : 'movie';
+      setNfoFileMode(nextMode);
+      setBaselineNfoFileMode(nextMode);
       wordsRef.current = updatedCfg.words;
       setWordsState(updatedCfg.words);
       const nextBase = pickEditableWords(updatedCfg.words);
@@ -465,7 +492,7 @@ function useNamingRules(
     } finally {
       setSaving(false);
     }
-  }, [jav, onWordsDraftChange, pendingWordInputs, toast, words]);
+  }, [baselineNfoFileMode, jav, nfoFileMode, onWordsDraftChange, pendingWordInputs, toast, words]);
 
   const handleResetWords = useCallback(async () => {
     setResetting(true);
@@ -496,6 +523,8 @@ function useNamingRules(
     pendingWordCount,
     jav,
     setJav,
+    nfoFileMode,
+    setNfoFileMode,
     words,
     setWords,
     pendingWordInputs,
@@ -516,35 +545,42 @@ function useNamingRules(
 
 interface NamingTemplateCardsProps {
   jav: JavConfig;
+  nfoFileMode: NfoFileMode;
   activeField: 'dir' | 'file';
   onActiveFieldChange: (field: 'dir' | 'file') => void;
   onChangeJav: (next: JavConfig) => void;
+  onChangeNfoFileMode: (next: NfoFileMode) => void;
 }
 
 /** 左栏：日区命名模板 + 参数 + 开关（单个 .panel，对照原型 field-grid 左列） */
 function NamingTemplatePanel({
   jav,
+  nfoFileMode,
   activeField,
   onActiveFieldChange,
   onChangeJav,
+  onChangeNfoFileMode,
 }: NamingTemplateCardsProps) {
   return (
     <Panel
       title="日区命名模板"
       className="crystal-lens"
-      actions={PRESET_TEMPLATES.map(([name, dir, file]) => (
-        <button
-          key={name}
-          type="button"
-          className="btn btn-sm"
-          onClick={() =>
-            onChangeJav({ ...jav, dir_template: dir, file_template: file })
-          }
-        >
-          <Sparkles size={12} aria-hidden="true" />
-          {name}
-        </button>
-      ))}
+      actions={PRESET_TEMPLATES.map(([name, dir, file]) => {
+        const isActive = jav.dir_template.trim() === dir;
+        return (
+          <button
+            key={name}
+            type="button"
+            className={`btn btn-sm${isActive ? ' btn-primary' : ''}`}
+            onClick={() =>
+              onChangeJav({ ...jav, dir_template: dir, file_template: file })
+            }
+          >
+            <Sparkles size={12} aria-hidden="true" />
+            {name}
+          </button>
+        );
+      })}
     >
       <div className="stack-sm">
         {(
@@ -643,6 +679,21 @@ function NamingTemplatePanel({
             </div>
           ))}
         </div>
+        <label htmlFor="jav-nfo-file-mode" className="u-grid u-gap-1">
+          <span className="t-label">NFO 文件命名</span>
+          <select
+            id="jav-nfo-file-mode"
+            className="input u-w-full"
+            value={nfoFileMode}
+            onChange={(e) => onChangeNfoFileMode(e.target.value as NfoFileMode)}
+          >
+            <option value="movie">movie.nfo（默认）</option>
+            <option value="video">与视频文件同名（&lt;视频名&gt;.nfo）</option>
+          </select>
+          <span className="t-meta">
+            单作品目录可选输出 movie.nfo 或与主视频同名的 .nfo；多作品同目录始终按视频同名拆分。
+          </span>
+        </label>
       </div>
     </Panel>
   );
@@ -657,13 +708,16 @@ interface TreeLine {
 
 function NamingPreviewPanel({
   jav,
+  nfoFileMode,
   previewCases,
 }: {
   jav: JavConfig;
+  nfoFileMode: NfoFileMode;
   previewCases: NamingPreviewCases | null;
 }) {
   if (!previewCases) return null;
   const d = previewCases.dirParts.length;
+  const nfoName = nfoFileMode === 'video' ? `${previewCases.fileC}.nfo` : 'movie.nfo';
   const lines: TreeLine[] = [
     ...previewCases.dirParts.map<TreeLine>((p, i) => ({
       depth: i,
@@ -674,6 +728,7 @@ function NamingPreviewPanel({
     { depth: d, icon: <Film size={14} />, text: `${previewCases.fileU}.mp4`, tag: <span className="badge b-warn">无码</span> },
     { depth: d, icon: <Film size={14} />, text: `${previewCases.fileUC}.mp4`, tag: <span className="badge b-jav">无码+中字</span> },
     { depth: d, icon: <FileCode2 size={14} />, text: `${previewCases.fileC}.strm`, tag: <span className="badge b-accent">STRM</span> },
+    { depth: d, icon: <FileText size={14} />, text: nfoName, tag: <span className="badge">NFO</span> },
     { depth: d, icon: <ImageIcon size={14} />, text: 'poster.jpg / fanart.jpg' },
   ];
   if (jav.keep_subtitles) {
@@ -834,12 +889,18 @@ export function NamingRulesTab({
       >
         <NamingTemplatePanel
           jav={rules.jav}
+          nfoFileMode={rules.nfoFileMode}
           activeField={rules.activeField}
           onActiveFieldChange={rules.setActiveField}
           onChangeJav={rules.setJav}
+          onChangeNfoFileMode={rules.setNfoFileMode}
         />
         <div className="stack">
-          <NamingPreviewPanel jav={rules.jav} previewCases={rules.previewCases} />
+          <NamingPreviewPanel
+            jav={rules.jav}
+            nfoFileMode={rules.nfoFileMode}
+            previewCases={rules.previewCases}
+          />
           <WordsLibraryPanel
             words={rules.words}
             pendingWordInputs={rules.pendingWordInputs}
@@ -886,6 +947,31 @@ export function NamingRulesTab({
           保存
         </Button>
       </InlineRow>
+
+      <FloatingSaveBar
+        open={rules.isDirty}
+        label="命名规则或词表有未保存更改"
+        ariaLabel="命名规则未保存更改"
+      >
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={rules.saving}
+          onClick={() => void rules.loadRulesAndWords(true)}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          放弃修改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={rules.saving}
+          onClick={() => void rules.handleSave()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存规则
+        </Button>
+      </FloatingSaveBar>
 
       <ConfirmDialog
         open={rules.confirmResetOpen}

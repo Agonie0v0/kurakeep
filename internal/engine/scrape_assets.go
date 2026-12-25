@@ -668,10 +668,17 @@ func effectiveArtifactRoots(cfg config.AppConfig) (localStrmRoot, metadataRoot, 
 
 func readExistingMovieNFOBytes(
 	ctx context.Context,
-	localStrmRoot, metadataRoot, mode, relDir, targetDirID string,
+	localStrmRoot, metadataRoot, mode, relDir, targetDirID, nfoFileName string,
 	client storage.Client,
 	dlOpts storage.DownloadOptions,
 ) []byte {
+	candNames := []string{strings.TrimSpace(nfoFileName)}
+	if candNames[0] == "" {
+		candNames[0] = "movie.nfo"
+	} else if !strings.EqualFold(candNames[0], "movie.nfo") {
+		candNames = append(candNames, "movie.nfo")
+	}
+
 	var localRoot string
 	switch mode {
 	case config.ArtworkModeMetadataDir:
@@ -681,26 +688,77 @@ func readExistingMovieNFOBytes(
 	}
 	if localRoot != "" && relDir != "" {
 		if dir, err := cover.ResolveLocalStrmDir(localRoot, relDir); err == nil {
-			if b, rErr := os.ReadFile(filepath.Join(dir, "movie.nfo")); rErr == nil && len(b) > 0 {
-				return b
+			for _, name := range candNames {
+				if b, rErr := os.ReadFile(filepath.Join(dir, name)); rErr == nil && len(b) > 0 {
+					return b
+				}
 			}
 		}
 	}
 	if (mode == config.ArtworkModeCloud || mode == config.ArtworkModeBoth) && client != nil && targetDirID != "" {
 		if acc, ok := client.(storage.FileAccessClient); ok && acc != nil {
 			if entries, err := client.ListDir(ctx, targetDirID); err == nil {
-				for _, ent := range entries {
-					if !ent.IsDir && strings.EqualFold(ent.Name, "movie.nfo") {
-						if b, bErr := acc.DownloadBytes(ctx, ent.ID, 2<<20, dlOpts); bErr == nil && len(b) > 0 {
-							return b
+				for _, name := range candNames {
+					for _, ent := range entries {
+						if !ent.IsDir && strings.EqualFold(ent.Name, name) {
+							if b, bErr := acc.DownloadBytes(ctx, ent.ID, 2<<20, dlOpts); bErr == nil && len(b) > 0 {
+								return b
+							}
+							break
 						}
-						break
 					}
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func (e *Engine) captureScrapeFallbackFrame(
+	ctx context.Context,
+	cfg config.AppConfig,
+	runID int64,
+	hist *db.HistoryItem,
+	st *scrapeJobState,
+	client storage.Client,
+) (image.Image, error) {
+	if e == nil || e.coverSvc == nil || st == nil || strings.TrimSpace(st.PrimaryFileID) == "" {
+		return nil, nil
+	}
+	if !e.coverSvc.FFmpegAvailable() {
+		e.logf("WARN", "cover", runID, "运行环境未安装 ffmpeg，跳过无海报刮削条目抽帧回退 (%s)", st.RelDir)
+		return nil, nil
+	}
+	acc, ok := client.(storage.FileAccessClient)
+	if !ok || acc == nil {
+		return nil, nil
+	}
+	dlOpts := downloadOptsFromConfig(cfg)
+	src, srcErr := acc.GetDownloadSource(ctx, st.PrimaryFileID, dlOpts)
+	if srcErr != nil {
+		if isStopRunError(srcErr) {
+			return nil, srcErr
+		}
+		e.logf("WARN", "cover", runID, "获取视频直链失败，跳过无海报刮削条目抽帧回退 (%s): %v", st.RelDir, srcErr)
+		return nil, nil
+	}
+	capRes, _, retryStopErr, capErr := e.captureWithSingleTransientRetry(
+		ctx, client, acc, st.PrimaryFileID, dlOpts, src, cfg.Cover.CapturePercents,
+		func(s *storage.DownloadSource) (*cover.CaptureResult, error) {
+			return e.coverSvc.CaptureBestDetailed(ctx, s, cfg.Cover.CapturePercents, cfg.Cover.AntiFakeEnabled)
+		},
+	)
+	if capRes != nil {
+		mergeProbeIntoHistory(hist, st.Quality, capRes.Probe)
+		if capRes.Image != nil {
+			e.logf("INFO", "cover", runID, "刮削无海报已回退视频抽帧封面 (%.1fs): %s", capRes.Timestamp, st.RelDir)
+			return capRes.Image, retryStopErr
+		}
+	}
+	if capErr != nil {
+		e.logf("WARN", "cover", runID, "无海报刮削条目 ffmpeg 抽帧回退失败 (%s): %v", st.RelDir, capErr)
+	}
+	return nil, retryStopErr
 }
 
 func isDeliveryWarningFailure(warnings []string) bool {
@@ -864,14 +922,26 @@ func (e *Engine) executeScrapeAssetDelivery(
 	dl := e.effectiveArtworkDownloader(cfg)
 
 	var (
-		failedStep string
-		errMsgs    []string
-		posterJPEG []byte
-		fanartJPEG []byte
-		nfoBytes   []byte
-		syncedArts []ingestedArtifactRecord
-		posterIdx  = -1
+		failedStep       string
+		errMsgs          []string
+		posterJPEG       []byte
+		fanartJPEG       []byte
+		nfoBytes         []byte
+		syncedArts       []ingestedArtifactRecord
+		posterIdx        = -1
+		posterFromFFmpeg bool
 	)
+	isNonJAVScrape := !isJAVScrapeCategory(cat)
+	primaryVideoName := strings.TrimSpace(st.PrimaryVideoName)
+	if primaryVideoName == "" && hist != nil {
+		for _, k := range hist.KeptFiles {
+			if cleaner.IsVideo(k) {
+				primaryVideoName = k
+				break
+			}
+		}
+	}
+	nfoFileName := config.ResolveNFOFileName(cfg.Artwork.NFOFileMode, primaryVideoName, st.Number)
 	recordFailure := func(step string, err error) {
 		if err == nil {
 			return
@@ -1088,18 +1158,39 @@ func (e *Engine) executeScrapeAssetDelivery(
 	}
 
 	// 2. Poster, Thumb, Fanart
-	if fatalErr == nil && artEnabled && st.Movie != nil && !st.CompletedSteps["artwork"] &&
+	if fatalErr == nil && artEnabled && (st.Movie != nil || (isNonJAVScrape && cfg.Cover.CaptureEnabled)) && !st.CompletedSteps["artwork"] &&
 		(cfg.Artwork.DownloadPoster || cfg.Artwork.DownloadThumb || cfg.Artwork.DownloadFanart) {
-		posterImg, fanartImg, dlErr := downloadPosterAndFanartImages(ctx, dl, st.Movie, cfg.Artwork.PreferHDPoster)
-		if dlErr != nil {
+		var (
+			posterImg image.Image
+			fanartImg image.Image
+			dlErr     error
+		)
+		if st.Movie != nil {
+			posterImg, fanartImg, dlErr = downloadPosterAndFanartImages(ctx, dl, st.Movie, cfg.Artwork.PreferHDPoster)
+		}
+		if posterImg == nil && isNonJAVScrape && cfg.Cover.CaptureEnabled {
+			capImg, capStopErr := e.captureScrapeFallbackFrame(ctx, cfg, runID, hist, st, client)
+			if capStopErr != nil {
+				fatalErr = capStopErr
+				recordFailure("artwork", capStopErr)
+			} else if capImg != nil {
+				posterImg = capImg
+				if fanartImg == nil {
+					fanartImg = capImg
+				}
+				posterFromFFmpeg = true
+				dlErr = nil
+			}
+		}
+		if fatalErr == nil && dlErr != nil {
 			recordFailure("artwork", dlErr)
-		} else if posterImg != nil || fanartImg != nil {
+		} else if fatalErr == nil && (posterImg != nil || fanartImg != nil) {
 			extraTexts := make([]string, 0, 3+len(st.SourceFileNames))
 			if st.SourcePath != "" {
 				extraTexts = append(extraTexts, st.SourcePath)
 			}
-			if st.PrimaryVideoName != "" {
-				extraTexts = append(extraTexts, st.PrimaryVideoName)
+			if primaryVideoName != "" {
+				extraTexts = append(extraTexts, primaryVideoName)
 			}
 			if st.TargetDir != "" {
 				extraTexts = append(extraTexts, st.TargetDir)
@@ -1122,6 +1213,15 @@ func (e *Engine) executeScrapeAssetDelivery(
 				posterJPEG = rendered.PosterJPEG
 				fanartJPEG = rendered.FanartJPEG
 				artAllOK := true
+				var posterSrcURL, thumbSrcURL, fanartSrcURL, artProvider string
+				if posterFromFFmpeg {
+					artProvider = "ffmpeg"
+				} else if st.Movie != nil {
+					posterSrcURL = firstNonEmpty(st.Movie.HDPosterURL, st.Movie.PosterURL, st.Movie.BigCoverURL, st.Movie.CoverURL, st.Movie.BigThumbURL, st.Movie.ThumbURL)
+					thumbSrcURL = firstNonEmpty(st.Movie.BigThumbURL, st.Movie.ThumbURL, st.Movie.BigCoverURL, st.Movie.CoverURL)
+					fanartSrcURL = firstNonEmpty(st.Movie.BigCoverURL, st.Movie.CoverURL, st.Movie.BigThumbURL, st.Movie.ThumbURL, st.Movie.PosterURL)
+					artProvider = st.Movie.Provider
+				}
 				if cfg.Artwork.DownloadPoster && len(rendered.PosterJPEG) > 0 && !st.CompletedSteps["poster"] {
 					d, ok, fErr := deliverFile("artwork", "poster.jpg", rendered.PosterJPEG)
 					if len(d) > 0 {
@@ -1131,8 +1231,8 @@ func (e *Engine) executeScrapeAssetDelivery(
 							Kind:      "poster",
 							AssetKey:  "poster",
 							RelPath:   "poster.jpg",
-							SourceURL: firstNonEmpty(st.Movie.HDPosterURL, st.Movie.PosterURL, st.Movie.BigCoverURL, st.Movie.CoverURL, st.Movie.BigThumbURL, st.Movie.ThumbURL),
-							Provider:  st.Movie.Provider,
+							SourceURL: posterSrcURL,
+							Provider:  artProvider,
 							Delivered: d,
 							Data:      rendered.PosterJPEG,
 						})
@@ -1154,8 +1254,8 @@ func (e *Engine) executeScrapeAssetDelivery(
 							Kind:      "thumb",
 							AssetKey:  "thumb",
 							RelPath:   "thumb.jpg",
-							SourceURL: firstNonEmpty(st.Movie.BigThumbURL, st.Movie.ThumbURL, st.Movie.BigCoverURL, st.Movie.CoverURL),
-							Provider:  st.Movie.Provider,
+							SourceURL: thumbSrcURL,
+							Provider:  artProvider,
 							Delivered: d,
 							Data:      rendered.ThumbJPEG,
 						})
@@ -1177,8 +1277,8 @@ func (e *Engine) executeScrapeAssetDelivery(
 							Kind:      "fanart",
 							AssetKey:  "fanart",
 							RelPath:   "fanart.jpg",
-							SourceURL: firstNonEmpty(st.Movie.BigCoverURL, st.Movie.CoverURL, st.Movie.BigThumbURL, st.Movie.ThumbURL, st.Movie.PosterURL),
-							Provider:  st.Movie.Provider,
+							SourceURL: fanartSrcURL,
+							Provider:  artProvider,
 							Delivered: d,
 							Data:      rendered.FanartJPEG,
 						})
@@ -1272,11 +1372,19 @@ func (e *Engine) executeScrapeAssetDelivery(
 		}
 	}
 
-	// 5. Full movie.nfo (preserving locked fields & unknown tags)
-	if fatalErr == nil && nfoEnabled && (st.Movie != nil || st.Number != "") && !st.CompletedSteps["nfo"] {
+	// 5. Full NFO (movie.nfo or <video_stem>.nfo, preserving locked fields & unknown tags)
+	hasNFOSource := st.Movie != nil || st.Number != "" || (isNonJAVScrape && (primaryVideoName != "" || st.OriginalName != ""))
+	if fatalErr == nil && nfoEnabled && hasNFOSource && !st.CompletedSteps["nfo"] {
 		dateAdded := e.nowFn().Format("2006-01-02")
 		doc := movieToNFODoc(st.Movie, st.Number, dateAdded, st.HasPoster, st.HasThumb, st.HasFanart, st.ExtraFanarts, st.TrailerFile)
-		existingXML := readExistingMovieNFOBytes(ctx, localStrmRoot, metadataRoot, mode, deliveryRelDir, st.TargetDirID, client, downloadOptsFromConfig(cfg))
+		if st.Movie == nil && st.Number == "" {
+			fallbackTitle := firstNonEmpty(hist.JavTitle, videoStem(primaryVideoName), st.OriginalName)
+			if fallbackTitle != "" {
+				doc.Title = fallbackTitle
+				doc.OriginalTitle = firstNonEmpty(st.OriginalName, fallbackTitle)
+			}
+		}
+		existingXML := readExistingMovieNFOBytes(ctx, localStrmRoot, metadataRoot, mode, deliveryRelDir, st.TargetDirID, nfoFileName, client, downloadOptsFromConfig(cfg))
 		var locked []string
 		if st.Movie != nil {
 			locked = st.Movie.LockedFields
@@ -1286,7 +1394,7 @@ func (e *Engine) executeScrapeAssetDelivery(
 		if nErr != nil {
 			recordFailure("nfo", nErr)
 		} else {
-			d, ok, fErr := deliverFile("nfo", "movie.nfo", nfoBytes)
+			d, ok, fErr := deliverFile("nfo", nfoFileName, nfoBytes)
 			if len(d) > 0 {
 				prov := ""
 				if st.Movie != nil {
@@ -1295,7 +1403,7 @@ func (e *Engine) executeScrapeAssetDelivery(
 				syncedArts = append(syncedArts, ingestedArtifactRecord{
 					Kind:      "nfo",
 					AssetKey:  "nfo",
-					RelPath:   "movie.nfo",
+					RelPath:   nfoFileName,
 					Provider:  prov,
 					Delivered: d,
 					Data:      nfoBytes,
@@ -1311,11 +1419,15 @@ func (e *Engine) executeScrapeAssetDelivery(
 
 	// 6. Save local poster cache for WebUI preview
 	if len(posterJPEG) > 0 && hist.ID > 0 {
+		coverSource := "scraper"
+		if posterFromFFmpeg {
+			coverSource = "ffmpeg"
+		}
 		if coverFile, cErr := e.coverSvc.SaveCache(hist.ID, posterJPEG, fanartJPEG); cErr == nil {
 			hist.CoverFile = coverFile
-			hist.CoverSource = "scraper"
+			hist.CoverSource = coverSource
 			if e.db != nil {
-				_ = e.db.UpdateHistoryCover(context.Background(), hist.ID, coverFile, "scraper")
+				_ = e.db.UpdateHistoryCover(context.Background(), hist.ID, coverFile, coverSource)
 			}
 		}
 	}

@@ -44,6 +44,7 @@ import {
   Cluster,
   EmptyState,
   FilterBar,
+  FloatingSaveBar,
   InlineRow,
   Modal,
   PageHeader,
@@ -1321,32 +1322,31 @@ export function SubtitlesPage({
           )}
         </Stack>
 
-        {isSubtitleDirty ? (
-          <div className="kk-dirty-bar" role="region" aria-label="字幕设置未保存更改">
-            <span className="kk-dirty-bar-text">字幕设置有未保存更改</span>
-            <div className="kk-dirty-bar-actions">
-              <Button
-                size="sm"
-                variant="secondary"
-                disabled={savingSubtitleConfig}
-                onClick={handleDiscardSubtitleConfig}
-              >
-                <RotateCcw size={14} aria-hidden="true" />
-                撤销更改
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                loading={savingSubtitleConfig}
-                data-testid="subtitles-settings-save"
-                onClick={() => void handleSaveSubtitleConfig()}
-              >
-                <Save size={14} aria-hidden="true" />
-                保存字幕设置
-              </Button>
-            </div>
-          </div>
-        ) : null}
+        <FloatingSaveBar
+          open={isSubtitleDirty}
+          label="字幕设置有未保存更改"
+          ariaLabel="字幕设置未保存更改"
+        >
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={savingSubtitleConfig}
+            onClick={handleDiscardSubtitleConfig}
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+            撤销更改
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            loading={savingSubtitleConfig}
+            data-testid="subtitles-settings-save"
+            onClick={() => void handleSaveSubtitleConfig()}
+          >
+            <Save size={14} aria-hidden="true" />
+            保存字幕设置
+          </Button>
+        </FloatingSaveBar>
       </div>
     );
   }

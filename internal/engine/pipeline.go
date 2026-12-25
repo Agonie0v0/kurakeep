@@ -898,12 +898,24 @@ func shouldTranslateCleanCategory(cfg config.AppConfig, cat config.CategoryConfi
 	return cfg.Translator.TranslateTitle
 }
 
+func isJAVScrapeCategory(cat config.CategoryConfig) bool {
+	return strings.EqualFold(strings.TrimSpace(cat.ID), mediaTypeJAV) ||
+		strings.EqualFold(strings.TrimSpace(cat.MatchRules.Builtin), config.MatchBuiltinJav)
+}
+
+func supportsFreeTextScrape(cat config.CategoryConfig, opts planOptions) bool {
+	if strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperTPDB) ||
+		strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperStashDB) {
+		return true
+	}
+	return !isJAVScrapeCategory(cat) && len(effectiveScraperProviders(cat, opts)) > 0
+}
+
 func isUnidentifiedNumberScrape(cat config.CategoryConfig, number string, movie *metadata.Movie) bool {
 	if !strings.EqualFold(strings.TrimSpace(cat.Pipeline), config.PipelineScrape) {
 		return false
 	}
-	if strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperTPDB) ||
-		strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperStashDB) {
+	if supportsFreeTextScrape(cat, planOptions{}) {
 		return false
 	}
 	return strings.TrimSpace(number) == "" && movie == nil
@@ -1026,7 +1038,32 @@ func buildScraperPlan(
 		number = parsed.Number
 	}
 
-	if number == "" && opts.AllowAI && opts.ExistingMovie == nil && advisor != nil && advisor.AssistJavEnabled() {
+	freeTextScrape := supportsFreeTextScrape(cat, opts)
+	maxLen := cfg.Jav.MaxTitleLen
+	if maxLen <= 0 {
+		maxLen = 60
+	}
+	overrideTitle := sanitizeCNTitle(opts.OverrideTitle, maxLen)
+
+	var fallbackTitle string
+	if freeTextScrape {
+		fallbackTitle = overrideTitle
+		if fallbackTitle == "" {
+			titleSrc := entry.Name
+			if entry.IsDir && len(keptVideos) > 0 {
+				titleSrc = cleaner.ChooseTitleSource(entry.Name, keptVideos[0].entry.Name)
+			}
+			fallbackTitle = sanitizeCNTitle(cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit), maxLen)
+			if fallbackTitle == "" && len(keptVideos) > 0 {
+				fallbackTitle = sanitizeCNTitle(strings.TrimSuffix(keptVideos[0].entry.Name, filepathExtLower(keptVideos[0].entry.Name)), maxLen)
+			}
+			if fallbackTitle == "" {
+				fallbackTitle = sanitizeCNTitle(strings.TrimSuffix(entry.Name, filepathExtLower(entry.Name)), maxLen)
+			}
+		}
+	}
+
+	if number == "" && !freeTextScrape && opts.AllowAI && opts.ExistingMovie == nil && advisor != nil && advisor.AssistJavEnabled() {
 		guessNames := collectGuessNames(entry.Name, qualifyingVideos)
 		if guessed, err := advisor.GuessJavNumber(ctx, guessNames); err == nil && strings.TrimSpace(guessed) != "" {
 			plan.AiUsed = true
@@ -1059,10 +1096,10 @@ func buildScraperPlan(
 			number = strings.TrimSpace(m.Number)
 			plan.Number = number
 		}
-	} else if opts.LiveScrape && cfg.Scraper.Enabled && scraperEng != nil && (number != "" || strings.TrimSpace(opts.ScrapeURL) != "" || strings.EqualFold(cat.Scraper, config.ScraperStashDB)) {
+	} else if opts.LiveScrape && cfg.Scraper.Enabled && scraperEng != nil && (number != "" || strings.TrimSpace(opts.ScrapeURL) != "" || freeTextScrape) {
 		scOpts := scraper.ScrapeOptions{
 			Providers:    effectiveScraperProviders(cat, opts),
-			Force:        strings.EqualFold(cat.Scraper, config.ScraperStashDB) || len(opts.Providers) > 0,
+			Force:        strings.EqualFold(cat.Scraper, config.ScraperStashDB) || len(opts.Providers) > 0 || freeTextScrape,
 			Dir:          opts.SourceDirPath,
 			Existing:     opts.ExistingMovie,
 			LockedFields: opts.LockedFields,
@@ -1078,7 +1115,17 @@ func buildScraperPlan(
 		case number != "":
 			res, err = scraperEng.ScrapeByNumber(ctx, number, &scOpts)
 		default:
-			res, err = scraperEng.ScrapeFilename(ctx, entry.Name, &scOpts)
+			cleanQuery := entry.Name
+			if strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperStashDB) {
+				if overrideTitle != "" {
+					cleanQuery = overrideTitle
+				} else if entry.IsDir && cleaner.IsGenericDirName(entry.Name) && len(keptVideos) > 0 {
+					cleanQuery = keptVideos[0].entry.Name
+				}
+			} else if fallbackTitle != "" {
+				cleanQuery = fallbackTitle
+			}
+			res, err = scraperEng.ScrapeFilename(ctx, cleanQuery, &scOpts)
 		}
 		if res != nil {
 			plan.Traces = res.Traces
@@ -1093,19 +1140,23 @@ func buildScraperPlan(
 		} else if res != nil {
 			m := res.Movie
 			plan.Movie = &m
+			if number == "" && strings.TrimSpace(m.Number) != "" {
+				number = strings.TrimSpace(m.Number)
+				plan.Number = number
+			}
 			if res.Conflict {
 				plan.Conflict = true
 				plan.NeedsReview = true
 				plan.Reason = firstNonEmpty(res.ConflictReason, "刮削候选存在冲突，请人工核对")
 			}
 		}
-	} else if number == "" {
+	} else if !freeTextScrape && number == "" {
 		plan.ScrapeErr = "未识别出日区番号"
 	} else if !cfg.Scraper.Enabled {
 		plan.ScrapeErr = "刮削引擎已禁用"
 	}
 
-	if isUnidentifiedNumberScrape(cat, number, plan.Movie) {
+	if !freeTextScrape && isUnidentifiedNumberScrape(cat, number, plan.Movie) {
 		plan.NeedsReview = true
 		if strings.TrimSpace(plan.ScrapeErr) == "" {
 			plan.ScrapeErr = "未识别出日区番号"
@@ -1124,11 +1175,6 @@ func buildScraperPlan(
 		return plan, nil
 	}
 
-	maxLen := cfg.Jav.MaxTitleLen
-	if maxLen <= 0 {
-		maxLen = 60
-	}
-	overrideTitle := sanitizeCNTitle(opts.OverrideTitle, maxLen)
 	if overrideTitle != "" {
 		if plan.Movie != nil {
 			applyOverrideTitleToMovie(plan.Movie, overrideTitle)
@@ -1137,20 +1183,37 @@ func buildScraperPlan(
 		}
 	}
 
-	dirTpl := strings.TrimSpace(cat.DirTemplate)
-	if dirTpl == "" {
-		dirTpl = cfg.Jav.DirTemplate
-	}
-	fileTpl := strings.TrimSpace(cat.FileTemplate)
-	if fileTpl == "" {
-		fileTpl = cfg.Jav.FileTemplate
-	}
-
 	meta := buildJavMeta(number, suffix, plan.Movie)
 	if overrideTitle != "" {
 		meta.Title = overrideTitle
+	} else if strings.TrimSpace(meta.Title) == "" && fallbackTitle != "" {
+		meta.Title = fallbackTitle
 	}
+	if freeTextScrape && plan.CleanTitle == "" {
+		plan.CleanTitle = firstNonEmpty(strings.TrimSpace(meta.Title), fallbackTitle)
+	}
+
+	dirTpl := strings.TrimSpace(cat.DirTemplate)
+	if dirTpl == "" {
+		if freeTextScrape && number == "" {
+			dirTpl = "{title}"
+		} else {
+			dirTpl = cfg.Jav.DirTemplate
+		}
+	}
+	fileTpl := strings.TrimSpace(cat.FileTemplate)
+	if fileTpl == "" {
+		if freeTextScrape && number == "" {
+			fileTpl = "{title}{suffix}{part}"
+		} else {
+			fileTpl = cfg.Jav.FileTemplate
+		}
+	}
+
 	plan.RelDir = jav.RenderDir(dirTpl, meta, cfg.Jav)
+	if freeTextScrape && number == "" && (plan.RelDir == "" || plan.RelDir == "unknown") && strings.TrimSpace(meta.Title) != "" {
+		plan.RelDir = jav.RenderDir("{title}", meta, cfg.Jav)
+	}
 	plan.TargetDir = joinDisplayPath(categoryLibraryDirFallback(cfg, cat), plan.RelDir)
 
 	usedTargetNames := make(map[string]struct{}, len(keptVideos)+len(subs))
@@ -1162,6 +1225,9 @@ func buildScraperPlan(
 		vMeta.Part = jav.FormatPart(kv.part, cfg.Jav)
 		ext := filepathExtLower(kv.entry.Name)
 		targetName := jav.RenderFile(fileTpl, vMeta, ext, cfg.Jav)
+		if freeTextScrape && number == "" && targetName == "video"+ext && strings.TrimSpace(vMeta.Title) != "" {
+			targetName = jav.RenderFile("{title}{suffix}{part}", vMeta, ext, cfg.Jav)
+		}
 		targetName = deduplicateFileName(targetName, usedTargetNames)
 		usedTargetNames[strings.ToLower(targetName)] = struct{}{}
 

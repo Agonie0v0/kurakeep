@@ -3,6 +3,7 @@ package config
 import (
 	"maps"
 	"net/url"
+	"path"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -27,6 +28,10 @@ const (
 
 	OverwriteFillMissing = "fill_missing"
 	OverwriteReplace     = "overwrite"
+
+	// NFO filename modes for single-work directories.
+	NFOFileModeMovie = "movie"
+	NFOFileModeVideo = "video"
 
 	// Translator backends.
 	TranslatorOpenAI = "openai"
@@ -272,6 +277,7 @@ type ArtworkConfig struct {
 	PreferHDPoster       bool                  `json:"prefer_hd_poster"`
 	SmartFaceCrop        bool                  `json:"smart_face_crop"`
 	GenerateNFO          bool                  `json:"generate_nfo"`
+	NFOFileMode          string                `json:"nfo_file_mode"` // movie | video
 	WatermarkEnabled     bool                  `json:"watermark_enabled"`
 	WatermarkPosition    string                `json:"watermark_position"`
 	WatermarkStyle       string                `json:"watermark_style"`
@@ -297,6 +303,7 @@ type ArtworkConfigPatch struct {
 	PreferHDPoster       *bool                  `json:"prefer_hd_poster"`
 	SmartFaceCrop        *bool                  `json:"smart_face_crop"`
 	GenerateNFO          *bool                  `json:"generate_nfo"`
+	NFOFileMode          *string                `json:"nfo_file_mode"`
 	WatermarkEnabled     *bool                  `json:"watermark_enabled"`
 	WatermarkPosition    *string                `json:"watermark_position"`
 	WatermarkStyle       *string                `json:"watermark_style"`
@@ -505,9 +512,10 @@ func DefaultArtworkConfig() ArtworkConfig {
 		DownloadExtrafanart: false,
 		MaxExtrafanart:      6,
 		DownloadTrailer:     false,
-		PreferHDPoster:      true,
-		SmartFaceCrop:       true,
-		GenerateNFO:         true,
+		PreferHDPoster:       true,
+		SmartFaceCrop:        true,
+		GenerateNFO:          true,
+		NFOFileMode:          NFOFileModeMovie,
 		WatermarkEnabled:     false,
 		WatermarkPosition:    WatermarkPosTopRight,
 		WatermarkStyle:       WatermarkStylePill,
@@ -1205,6 +1213,33 @@ func CustomWatermarkColorMap(rules []CustomWatermarkRule) map[string]string {
 	return out
 }
 
+// ResolveNFOFileName returns the target NFO filename for a single-work directory.
+// When mode is "video", it uses "<primary_video_stem>.nfo" (falling back to fallbackStem),
+// otherwise it returns "movie.nfo".
+func ResolveNFOFileName(mode, primaryVideoName, fallbackStem string) string {
+	if strings.EqualFold(strings.TrimSpace(mode), NFOFileModeVideo) {
+		if base := strings.TrimSpace(primaryVideoName); base != "" {
+			base = path.Base(strings.ReplaceAll(base, `\`, "/"))
+			if base != "." && base != "/" {
+				stem := strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
+				if stem != "" {
+					return stem + ".nfo"
+				}
+			}
+		}
+		if fb := strings.TrimSpace(fallbackStem); fb != "" {
+			fb = path.Base(strings.ReplaceAll(fb, `\`, "/"))
+			if fb != "." && fb != "/" {
+				if strings.HasSuffix(strings.ToLower(fb), ".nfo") {
+					return fb
+				}
+				return fb + ".nfo"
+			}
+		}
+	}
+	return "movie.nfo"
+}
+
 func (a *ArtworkConfig) normalize() {
 	a.Mode = strings.ToLower(strings.TrimSpace(a.Mode))
 	switch a.Mode {
@@ -1218,6 +1253,12 @@ func (a *ArtworkConfig) normalize() {
 	case OverwriteFillMissing, OverwriteReplace:
 	default:
 		a.OverwritePolicy = OverwriteFillMissing
+	}
+	a.NFOFileMode = strings.ToLower(strings.TrimSpace(a.NFOFileMode))
+	switch a.NFOFileMode {
+	case NFOFileModeVideo:
+	default:
+		a.NFOFileMode = NFOFileModeMovie
 	}
 	if a.MaxExtrafanart < 0 {
 		a.MaxExtrafanart = 6
@@ -1287,6 +1328,9 @@ func (a *ArtworkConfig) applyPatch(p ArtworkConfigPatch) {
 	}
 	if p.GenerateNFO != nil {
 		a.GenerateNFO = *p.GenerateNFO
+	}
+	if p.NFOFileMode != nil {
+		a.NFOFileMode = *p.NFOFileMode
 	}
 	if p.WatermarkEnabled != nil {
 		a.WatermarkEnabled = *p.WatermarkEnabled

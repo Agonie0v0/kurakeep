@@ -2130,3 +2130,59 @@ func TestLegacyFullConfigPreservesOldUserSettings(t *testing.T) {
 		t.Fatalf("legacy Replacement.Enabled=false was overwritten: %+v", cfg.Replacement)
 	}
 }
+
+func TestArtworkNFOFileModeDefaultNormalizePatchAndResolve(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.Artwork.NFOFileMode != NFOFileModeMovie {
+		t.Fatalf("expected default NFOFileMode=%q, got %q", NFOFileModeMovie, cfg.Artwork.NFOFileMode)
+	}
+	if pub := cfg.ToPublic(); pub.Artwork.NFOFileMode != NFOFileModeMovie {
+		t.Fatalf("expected public NFOFileMode=%q, got %q", NFOFileModeMovie, pub.Artwork.NFOFileMode)
+	}
+
+	// Normalize trims & lowercases valid "video", falls back invalid values to "movie".
+	cfg.Artwork.NFOFileMode = "  VIDEO "
+	cfg.Normalize()
+	if cfg.Artwork.NFOFileMode != NFOFileModeVideo {
+		t.Fatalf("expected normalized NFOFileMode=%q, got %q", NFOFileModeVideo, cfg.Artwork.NFOFileMode)
+	}
+	cfg.Artwork.NFOFileMode = "custom_invalid"
+	cfg.Normalize()
+	if cfg.Artwork.NFOFileMode != NFOFileModeMovie {
+		t.Fatalf("expected invalid NFOFileMode normalized to %q, got %q", NFOFileModeMovie, cfg.Artwork.NFOFileMode)
+	}
+
+	// JSON patch updates NFOFileMode and partial patch omitting it preserves the value.
+	var patchVideo AppConfigPatch
+	if err := json.Unmarshal([]byte(`{"artwork":{"nfo_file_mode":"VIDEO"}}`), &patchVideo); err != nil {
+		t.Fatalf("unmarshal artwork patch: %v", err)
+	}
+	cfg.ApplyUpdate(patchVideo)
+	if cfg.Artwork.NFOFileMode != NFOFileModeVideo {
+		t.Fatalf("expected patched NFOFileMode=%q, got %q", NFOFileModeVideo, cfg.Artwork.NFOFileMode)
+	}
+	gen := false
+	cfg.ApplyUpdate(AppConfigPatch{
+		Artwork: &ArtworkConfigPatch{GenerateNFO: &gen},
+	})
+	if cfg.Artwork.NFOFileMode != NFOFileModeVideo || cfg.Artwork.GenerateNFO {
+		t.Fatalf("partial artwork patch altered NFOFileMode: %+v", cfg.Artwork)
+	}
+
+	// ResolveNFOFileName helper cases.
+	if got := ResolveNFOFileName(NFOFileModeMovie, "SSIS-001-C.mp4", "SSIS-001"); got != "movie.nfo" {
+		t.Fatalf("movie mode = %q, want movie.nfo", got)
+	}
+	if got := ResolveNFOFileName("video", "SSIS-001-C.mp4", "SSIS-001"); got != "SSIS-001-C.nfo" {
+		t.Fatalf("video mode = %q, want SSIS-001-C.nfo", got)
+	}
+	if got := ResolveNFOFileName(" VIDEO ", `dir\sub\精彩国产.4K.mkv`, "fallback"); got != "精彩国产.4K.nfo" {
+		t.Fatalf("video mode nested path = %q, want 精彩国产.4K.nfo", got)
+	}
+	if got := ResolveNFOFileName("video", "", "SSIS-001"); got != "SSIS-001.nfo" {
+		t.Fatalf("video mode fallback stem = %q, want SSIS-001.nfo", got)
+	}
+	if got := ResolveNFOFileName("video", "", ""); got != "movie.nfo" {
+		t.Fatalf("video mode empty fallback = %q, want movie.nfo", got)
+	}
+}

@@ -1247,3 +1247,43 @@ export function SearchInput({
     </div>
   );
 }
+
+export interface FloatingSaveBarProps {
+  open: boolean;
+  label: ReactNode;
+  ariaLabel?: string;
+  className?: string;
+  'data-testid'?: string;
+  children: ReactNode;
+}
+
+/**
+ * 悬浮在视口底部的未保存更改保存栏。
+ * 通过 Portal 挂载到 document.body，避免受页面过渡动画 transform / backdrop-filter / overflow 影响，
+ * 确保移动端与桌面端均始终固定悬浮在屏幕底部导航栏上方。
+ */
+export function FloatingSaveBar({
+  open,
+  label,
+  ariaLabel = '未保存更改',
+  className,
+  'data-testid': dataTestId,
+  children,
+}: FloatingSaveBarProps) {
+  if (!open) return null;
+  const bar = (
+    <div
+      className={cx('kk-dirty-bar', className)}
+      role="region"
+      aria-label={ariaLabel}
+      data-testid={dataTestId}
+    >
+      <span className="kk-dirty-bar-text">{label}</span>
+      <div className="kk-dirty-bar-actions">{children}</div>
+    </div>
+  );
+  if (typeof document === 'undefined' || !document.body) {
+    return bar;
+  }
+  return createPortal(bar, document.body);
+}

@@ -10,6 +10,7 @@ import { UpdateSettings } from '../components/UpdateSettings';
 import {
   Button,
   Callout,
+  FloatingSaveBar,
   InlineRow,
   PageHeader,
   Panel,
@@ -1224,42 +1225,41 @@ export function SettingsPage({
         </div>
       </div>
 
-      {isDirty && !isEmbeddedView ? (
-        <div className="kk-dirty-bar" role="region" aria-label="未保存更改">
-          <span className="kk-dirty-bar-text">{dirtyText}</span>
-          <div className="kk-dirty-bar-actions">
-            {jumpTarget ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={saving}
-                onClick={() => handleTabChange(jumpTarget.tab, jumpTarget.sub)}
-              >
-                查看更改项
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={saving}
-              onClick={handleDiscard}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              撤销更改
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={saving}
-              data-testid="settings-save"
-              onClick={() => void handleSaveConfig()}
-            >
-              <Save size={14} aria-hidden="true" />
-              保存设置
-            </Button>
-          </div>
-        </div>
-      ) : null}
+      <FloatingSaveBar
+        open={isDirty && !isEmbeddedView}
+        label={dirtyText}
+        ariaLabel="未保存更改"
+      >
+        {jumpTarget ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={saving}
+            onClick={() => handleTabChange(jumpTarget.tab, jumpTarget.sub)}
+          >
+            查看更改项
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={saving}
+          onClick={handleDiscard}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          撤销更改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={saving}
+          data-testid="settings-save"
+          onClick={() => void handleSaveConfig()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存设置
+        </Button>
+      </FloatingSaveBar>
 
       {config ? (
         <DirPickerDialog

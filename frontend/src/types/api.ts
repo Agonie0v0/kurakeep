@@ -1153,6 +1153,8 @@ export interface CustomWatermarkRule {
   enabled: boolean;
 }
 
+export type NfoFileMode = 'movie' | 'video';
+
 export interface ArtworkConfig {
   enabled: boolean;
   mode: CoverMode;
@@ -1167,6 +1169,7 @@ export interface ArtworkConfig {
   prefer_hd_poster: boolean;
   smart_face_crop: boolean;
   generate_nfo: boolean;
+  nfo_file_mode?: NfoFileMode;
   watermark_enabled: boolean;
   watermark_position: WatermarkPosition;
   watermark_style: WatermarkStyle;
@@ -1651,15 +1654,26 @@ export interface SystemVersionInfo {
   state: UpdateState;
 }
 
+export interface ReleaseSummary {
+  tag_name: string;
+  name: string;
+  body: string;
+  published_at: string;
+  url: string;
+  prerelease?: boolean;
+}
+
 export interface UpdateCheckResponse {
   current: VersionBuildInfo;
   latest_version: string;
   latest_commit: string;
   latest_short_commit: string;
   latest_message: string;
+  latest_body?: string;
   latest_date: string;
   release_url: string;
   commits: CommitSummary[];
+  releases?: ReleaseSummary[];
   update_available: boolean;
   is_dev: boolean;
   in_docker: boolean;
@@ -3103,12 +3117,25 @@ export interface StrmRotateSecretResponse {
 
 export type P115QRApp =
   | 'tv'
+  | 'apple_tv'
   | 'alipaymini'
   | 'wechatmini'
+  | 'harmony'
+  | 'qharmony'
+  | 'os_harmony'
+  | 'os_linux'
+  | 'os_windows'
+  | 'os_mac'
   | 'qandroid'
+  | 'qios'
+  | 'qipad'
   | 'web'
   | 'android'
-  | 'ios';
+  | 'ios'
+  | 'ipad'
+  | '115android'
+  | '115ios'
+  | '115ipad';
 
 export interface P115QRStartResponse {
   session_id: string;

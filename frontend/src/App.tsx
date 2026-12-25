@@ -275,6 +275,8 @@ function AppContent() {
   const updateRequest = useRef(0);
   const panelRequest = useRef<AbortController | null>(null);
   const offlineRequest = useRef(0);
+  const offlineLastSyncMsRef = useRef(0);
+  const offlineSyncInFlightRef = useRef(false);
   const statusRevision = useRef(0);
 
   const navigate = useCallback((rawPage: NavPage, rawSubTab?: string): boolean => {
@@ -378,19 +380,29 @@ function AppContent() {
     setUsername(me.authenticated ? me.username?.trim() || 'admin' : '');
   }, []);
 
-  const refreshOfflineCount = useCallback(async () => {
-    const request = ++offlineRequest.current;
+  const refreshOfflineCount = useCallback(async (sync = false) => {
+    const onOfflinePage = () => activePage.current === 'offline';
     // 离线页在挂载和 refreshNonce 变化时自行读取同一个本地列表，并回传角标。
-    if (activePage.current === 'offline') return;
-    setOfflineTasks((prior) => prior ?? undefined);
+    if (onOfflinePage()) return;
+    if (sync && offlineSyncInFlightRef.current) return;
+    const request = ++offlineRequest.current;
+    if (sync) {
+      offlineSyncInFlightRef.current = true;
+      offlineLastSyncMsRef.current = Date.now();
+    } else {
+      setOfflineTasks((prior) => prior ?? undefined);
+    }
     try {
-      const res = await api.listOfflineTasks();
-      if (request !== offlineRequest.current) return;
+      const res = await api.listOfflineTasks(sync);
+      if (request !== offlineRequest.current || onOfflinePage()) return;
       const tasks = Array.isArray(res.tasks) ? res.tasks : [];
       setOfflineTasks(tasks);
       setOfflineActiveCount(tasks.filter(isOfflineTaskActive).length);
+      if (sync) offlineLastSyncMsRef.current = Date.now();
     } catch {
-      if (request === offlineRequest.current) setOfflineTasks(null);
+      if (request === offlineRequest.current && !sync) setOfflineTasks(null);
+    } finally {
+      if (sync) offlineSyncInFlightRef.current = false;
     }
   }, []);
 
@@ -506,6 +518,28 @@ function AppContent() {
   }, [authenticated, route.page, refreshOverview]);
 
   useEffect(() => {
+    if (!authenticated || offlineActiveCount <= 0 || route.page === 'offline') {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void refreshOfflineCount(true);
+    }, 60_000);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - offlineLastSyncMsRef.current > 30_000) {
+        void refreshOfflineCount(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [authenticated, offlineActiveCount, route.page, refreshOfflineCount]);
+
+  useEffect(() => {
     if (authenticated) return;
     sessionRevision.current++;
     updateRequest.current++;
@@ -516,6 +550,8 @@ function AppContent() {
     setLiveStrmProgress(null);
     panelRequest.current?.abort();
     offlineRequest.current++;
+    offlineLastSyncMsRef.current = 0;
+    offlineSyncInFlightRef.current = false;
     statusRevision.current++;
     lastStatus.current = null;
     setPreviewRunId(null);

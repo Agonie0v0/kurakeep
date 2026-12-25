@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -16,10 +18,84 @@ const (
 	KVOfflineTrackedHashes = "offline_tracked_hashes"
 	// KVOfflineOrganizedHashes stores offline task hashes that have already triggered auto-organize.
 	KVOfflineOrganizedHashes = "offline_organized_hashes"
+	// KVOfflineSnapshot stores the latest synced offline task snapshot (shared with api/offline.go).
+	KVOfflineSnapshot = "offline_snapshot_v1"
+	// KVOfflineLocalTasks stores locally submitted pending offline tasks awaiting cloud sync (shared with api/offline.go).
+	KVOfflineLocalTasks = "offline_local_tasks_v1"
 
 	defaultOfflinePollInterval = 120 * time.Second
 	maxOrganizedHashesHistory  = 500
 )
+
+type persistedOfflineSnapshot struct {
+	Fingerprint       string                `json:"fingerprint"`
+	SyncedAt          int64                 `json:"synced_at"`
+	Backend           string                `json:"backend"`
+	Supported         bool                  `json:"supported"`
+	Tasks             []storage.OfflineTask `json:"tasks"`
+	InboxRefs         []string              `json:"inbox_refs,omitempty"`
+	ResolvedTargetMap map[string]string     `json:"resolved_target_map,omitempty"`
+	QuotaTotal        int                   `json:"quota_total"`
+	QuotaRemain       int                   `json:"quota_remain"`
+	Quota             *storage.OfflineQuota `json:"quota,omitempty"`
+}
+
+type persistedOfflineLocalTasks struct {
+	Fingerprint string                `json:"fingerprint"`
+	Tasks       []storage.OfflineTask `json:"tasks"`
+}
+
+func normalizedOfflineBackend(cfg config.AppConfig) string {
+	b := strings.ToLower(strings.TrimSpace(cfg.Backend))
+	if b == "" {
+		return config.BackendCD2
+	}
+	return b
+}
+
+func storageOfflineFingerprint(cfg config.AppConfig) string {
+	h := sha256.New()
+	writeField := func(k, v string) {
+		_, _ = h.Write([]byte(k))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(v)))
+		_, _ = h.Write([]byte{0})
+	}
+	writeField("backend", normalizedOfflineBackend(cfg))
+	writeField("cd2_addr", cfg.Cd2Address)
+	writeField("cd2_tok", cfg.Cd2Token)
+	writeField("115_ck", cfg.Cookies115)
+	writeField("local_root", cfg.LocalRoot)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// OfflineConfigFingerprint computes the offline cache namespace fingerprint shared with internal/api.
+func OfflineConfigFingerprint(cfg config.AppConfig) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(storageOfflineFingerprint(cfg)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strings.TrimSpace(cfg.MixedInbox)))
+	if cfg.Article.Inbox != "" {
+		_, _ = h.Write([]byte("\x00article\x00" + cfg.Article.Inbox))
+		for _, rule := range cfg.Article.Rules {
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(strings.TrimSpace(rule.Section)))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(strings.TrimSpace(rule.Category)))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(strings.TrimSpace(rule.Target)))
+		}
+	}
+	for _, cat := range cfg.EnabledCategories() {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(cat.ID))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(cat.Name))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(strings.TrimSpace(cat.InboxDir)))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
 
 // WithOfflinePollInterval overrides the offline auto-organize polling interval (primarily for deterministic tests).
 func WithOfflinePollInterval(d time.Duration) Option {
@@ -55,14 +131,22 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 		return
 	}
 	cfg, err := e.db.LoadConfig(ctx)
-	if err != nil || !cfg.Engine.AutoOrganizeOffline || !cfg.Configured() {
+	if err != nil || !cfg.Configured() {
 		return
 	}
 	if e.IsRunning() {
 		return
 	}
-	if !e.hasTrackedOrActiveOfflineTasks(ctx) {
-		return
+	fp := OfflineConfigFingerprint(cfg)
+	autoOrg := cfg.Engine.AutoOrganizeOffline
+	if autoOrg {
+		if !e.hasTrackedOrActiveOfflineTasksWithFP(ctx, fp) {
+			return
+		}
+	} else {
+		if !e.hasOfflineActiveSeen() && !e.hasPendingLocalOfflineTasks(ctx, fp) && !e.hasActiveCachedOfflineTasks(ctx, fp) {
+			return
+		}
 	}
 
 	now := e.nowFn()
@@ -72,6 +156,8 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 	if !lastErrAt.IsZero() && now.Sub(lastErrAt) < 2*time.Minute {
 		return
 	}
+
+	preLocalKeys := e.readLocalOfflineTaskKeys(ctx, fp)
 
 	client, err := e.storageFactory(cfg)
 	if err != nil {
@@ -97,6 +183,8 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 	e.lastOfflineErrAt = time.Time{}
 	e.stateMu.Unlock()
 
+	e.persistOfflineWatchSnapshot(ctx, cfg, client, fp, now.Unix(), listRes, preLocalKeys)
+
 	trackedList := e.readKVHashList(ctx, KVOfflineTrackedHashes)
 	organizedList := e.readKVHashList(ctx, KVOfflineOrganizedHashes)
 
@@ -114,6 +202,7 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 		e.offlineActiveSeen = make(map[string]struct{})
 	}
 	var readyHashes []string
+	var readyTrackedAliases []string
 	readySet := make(map[string]struct{})
 	seenInListing := make(map[string]struct{}, len(listRes.Tasks))
 
@@ -122,6 +211,7 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 		if hash == "" {
 			continue
 		}
+		urlKey := offlineTaskURLKey(task)
 		seenInListing[hash] = struct{}{}
 		if isOfflineTaskActive(task) {
 			if _, alreadyOrg := organizedSet[hash]; !alreadyOrg {
@@ -134,13 +224,24 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 				delete(e.offlineActiveSeen, hash)
 				continue
 			}
-			_, wasTracked := trackedSet[hash]
+			_, wasTrackedByHash := trackedSet[hash]
+			wasTrackedByURL := false
+			if urlKey != "" {
+				_, wasTrackedByURL = trackedSet[urlKey]
+			}
+			wasTracked := wasTrackedByHash || wasTrackedByURL
 			_, wasActive := e.offlineActiveSeen[hash]
 			if wasTracked || wasActive {
 				if _, dup := readySet[hash]; !dup {
 					readySet[hash] = struct{}{}
 					readyHashes = append(readyHashes, hash)
 				}
+				if wasTrackedByURL && urlKey != hash {
+					readyTrackedAliases = append(readyTrackedAliases, urlKey)
+				}
+			}
+			if !autoOrg {
+				delete(e.offlineActiveSeen, hash)
 			}
 			continue
 		}
@@ -153,7 +254,7 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 	}
 	e.offlineMu.Unlock()
 
-	if len(readyHashes) == 0 {
+	if !autoOrg || len(readyHashes) == 0 {
 		return
 	}
 
@@ -168,18 +269,268 @@ func (e *Engine) maybeTriggerOfflineAutoOrganize(ctx context.Context) {
 	}
 	e.offlineMu.Unlock()
 
-	e.markOfflineHashesOrganized(ctx, readyHashes)
+	e.markOfflineHashesOrganized(ctx, readyHashes, readyTrackedAliases...)
 	e.logf("INFO", "offline", runID, "检测到 %d 个离线下载任务完成，已自动触发整理任务", len(readyHashes))
 }
 
-func (e *Engine) hasTrackedOrActiveOfflineTasks(ctx context.Context) bool {
+func (e *Engine) hasOfflineActiveSeen() bool {
 	if e == nil {
 		return false
 	}
 	e.offlineMu.Lock()
 	hasActive := len(e.offlineActiveSeen) > 0
 	e.offlineMu.Unlock()
-	if hasActive {
+	return hasActive
+}
+
+func (e *Engine) hasPendingLocalOfflineTasks(ctx context.Context, fp string) bool {
+	if e == nil || e.db == nil {
+		return false
+	}
+	raw, found, err := e.db.GetKV(ctx, KVOfflineLocalTasks)
+	if err != nil || !found || strings.TrimSpace(raw) == "" {
+		return false
+	}
+	var local persistedOfflineLocalTasks
+	if err := json.Unmarshal([]byte(raw), &local); err != nil {
+		return false
+	}
+	if fp != "" && local.Fingerprint != fp {
+		return false
+	}
+	return len(local.Tasks) > 0
+}
+
+func (e *Engine) hasActiveCachedOfflineTasks(ctx context.Context, fp string) bool {
+	if e == nil || e.db == nil {
+		return false
+	}
+	raw, found, err := e.db.GetKV(ctx, KVOfflineSnapshot)
+	if err != nil || !found || strings.TrimSpace(raw) == "" {
+		return false
+	}
+	var snap persistedOfflineSnapshot
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		return false
+	}
+	if fp != "" && snap.Fingerprint != fp {
+		return false
+	}
+	for _, t := range snap.Tasks {
+		if isOfflineTaskActive(t) {
+			return true
+		}
+	}
+	return false
+}
+
+func offlineTaskURLKey(task storage.OfflineTask) string {
+	if u := strings.ToLower(strings.TrimSpace(task.URL)); u != "" {
+		return "url:" + u
+	}
+	return ""
+}
+
+func localOfflineTaskKey(t storage.OfflineTask) string {
+	if h := strings.ToLower(strings.TrimSpace(t.InfoHash)); h != "" {
+		return "h:" + h
+	}
+	if h := strings.ToLower(strings.TrimSpace(storage.ExtractMagnetInfoHash(t.URL))); h != "" {
+		return "h:" + h
+	}
+	if u := strings.ToLower(strings.TrimSpace(t.URL)); u != "" {
+		return "u:" + u
+	}
+	return "n:" + strings.ToLower(strings.TrimSpace(t.Name))
+}
+
+func (e *Engine) readLocalOfflineTaskKeys(ctx context.Context, fp string) map[string]struct{} {
+	if e == nil || e.db == nil {
+		return nil
+	}
+	raw, found, err := e.db.GetKV(ctx, KVOfflineLocalTasks)
+	if err != nil || !found || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var local persistedOfflineLocalTasks
+	if err := json.Unmarshal([]byte(raw), &local); err != nil || local.Fingerprint != fp || len(local.Tasks) == 0 {
+		return nil
+	}
+	keys := make(map[string]struct{}, len(local.Tasks))
+	for _, t := range local.Tasks {
+		keys[localOfflineTaskKey(t)] = struct{}{}
+	}
+	return keys
+}
+
+func (e *Engine) persistOfflineWatchSnapshot(
+	ctx context.Context,
+	cfg config.AppConfig,
+	client storage.Client,
+	fp string,
+	syncedAt int64,
+	listRes storage.OfflineListResult,
+	preLocalKeys map[string]struct{},
+) {
+	if e == nil || e.db == nil {
+		return
+	}
+	bgCtx := context.Background()
+
+	tasks := append([]storage.OfflineTask(nil), listRes.Tasks...)
+	if tasks == nil {
+		tasks = []storage.OfflineTask{}
+	}
+
+	// Preserve existing snapshot metadata (InboxRefs / ResolvedTargetMap) for the same fingerprint.
+	var prevSnap persistedOfflineSnapshot
+	if raw, found, err := e.db.GetKV(ctx, KVOfflineSnapshot); err == nil && found && strings.TrimSpace(raw) != "" {
+		var parsed persistedOfflineSnapshot
+		if json.Unmarshal([]byte(raw), &parsed) == nil && parsed.Fingerprint == fp {
+			prevSnap = parsed
+		}
+	}
+
+	// Reconcile and prune local tasks submitted before this cloud poll.
+	if raw, found, err := e.db.GetKV(ctx, KVOfflineLocalTasks); err == nil && found && strings.TrimSpace(raw) != "" {
+		var local persistedOfflineLocalTasks
+		if json.Unmarshal([]byte(raw), &local) == nil && local.Fingerprint == fp && len(local.Tasks) > 0 {
+			localByKey := make(map[string]storage.OfflineTask, len(local.Tasks))
+			localByURL := make(map[string]storage.OfflineTask, len(local.Tasks))
+			localByName := make(map[string]storage.OfflineTask, len(local.Tasks))
+			for _, lt := range local.Tasks {
+				localByKey[localOfflineTaskKey(lt)] = lt
+				if u := strings.ToLower(strings.TrimSpace(lt.URL)); u != "" {
+					localByURL[u] = lt
+				}
+				if n := strings.ToLower(strings.TrimSpace(lt.Name)); n != "" {
+					localByName[n] = lt
+				}
+			}
+			remoteKeys := make(map[string]struct{}, len(tasks))
+			remoteURLs := make(map[string]struct{}, len(tasks))
+			remoteNames := make(map[string]struct{}, len(tasks))
+			for i := range tasks {
+				rt := &tasks[i]
+				k := localOfflineTaskKey(*rt)
+				remoteKeys[k] = struct{}{}
+				u := strings.ToLower(strings.TrimSpace(rt.URL))
+				if u != "" {
+					remoteURLs[u] = struct{}{}
+				}
+				n := strings.ToLower(strings.TrimSpace(rt.Name))
+				if n != "" {
+					remoteNames[n] = struct{}{}
+				}
+				lt, matched := localByKey[k]
+				if !matched && u != "" {
+					lt, matched = localByURL[u]
+				}
+				if !matched && n != "" {
+					lt, matched = localByName[n]
+				}
+				if matched {
+					if strings.TrimSpace(rt.SavePath) == "" && strings.TrimSpace(lt.SavePath) != "" {
+						rt.SavePath = lt.SavePath
+					}
+					if strings.TrimSpace(rt.Name) == "" && strings.TrimSpace(lt.Name) != "" {
+						rt.Name = lt.Name
+					}
+				}
+			}
+
+			remaining := make([]storage.OfflineTask, 0, len(local.Tasks))
+			for _, lt := range local.Tasks {
+				k := localOfflineTaskKey(lt)
+				if _, existedBefore := preLocalKeys[k]; existedBefore {
+					continue
+				}
+				if _, synced := remoteKeys[k]; synced {
+					continue
+				}
+				if u := strings.ToLower(strings.TrimSpace(lt.URL)); u != "" {
+					if _, synced := remoteURLs[u]; synced {
+						continue
+					}
+				}
+				if n := strings.ToLower(strings.TrimSpace(lt.Name)); n != "" {
+					if _, synced := remoteNames[n]; synced {
+						continue
+					}
+				}
+				remaining = append(remaining, lt)
+			}
+			if encoded, err := json.Marshal(persistedOfflineLocalTasks{
+				Fingerprint: fp,
+				Tasks:       remaining,
+			}); err == nil {
+				_ = e.db.SetKV(bgCtx, KVOfflineLocalTasks, string(encoded))
+			}
+		}
+	}
+
+	backend := strings.TrimSpace(listRes.Backend)
+	if backend == "" && client != nil {
+		backend = strings.TrimSpace(client.BackendName())
+	}
+	if backend == "" {
+		backend = normalizedOfflineBackend(cfg)
+	}
+
+	var quotaCopy *storage.OfflineQuota
+	if listRes.Quota != nil {
+		q := *listRes.Quota
+		quotaCopy = &q
+	} else if listRes.QuotaTotal > 0 || listRes.QuotaRemain > 0 {
+		used := listRes.QuotaTotal - listRes.QuotaRemain
+		if used < 0 {
+			used = 0
+		}
+		quotaCopy = &storage.OfflineQuota{
+			Total: listRes.QuotaTotal,
+			Used:  used,
+			Left:  listRes.QuotaRemain,
+		}
+	}
+
+	snap := persistedOfflineSnapshot{
+		Fingerprint:       fp,
+		SyncedAt:          syncedAt,
+		Backend:           backend,
+		Supported:         true,
+		Tasks:             tasks,
+		InboxRefs:         prevSnap.InboxRefs,
+		ResolvedTargetMap: prevSnap.ResolvedTargetMap,
+		QuotaTotal:        listRes.QuotaTotal,
+		QuotaRemain:       listRes.QuotaRemain,
+		Quota:             quotaCopy,
+	}
+	if encoded, err := json.Marshal(snap); err == nil {
+		_ = e.db.SetKV(bgCtx, KVOfflineSnapshot, string(encoded))
+	}
+}
+
+func (e *Engine) hasTrackedOrActiveOfflineTasks(ctx context.Context) bool {
+	if e == nil {
+		return false
+	}
+	fp := ""
+	if e.db != nil {
+		if cfg, err := e.db.LoadConfig(ctx); err == nil {
+			fp = OfflineConfigFingerprint(cfg)
+		}
+	}
+	return e.hasTrackedOrActiveOfflineTasksWithFP(ctx, fp)
+}
+
+func (e *Engine) hasTrackedOrActiveOfflineTasksWithFP(ctx context.Context, fp string) bool {
+	if e == nil {
+		return false
+	}
+	if e.hasOfflineActiveSeen() {
+		return true
+	}
+	if e.hasPendingLocalOfflineTasks(ctx, fp) {
 		return true
 	}
 	tracked := e.readKVHashList(ctx, KVOfflineTrackedHashes)
@@ -202,7 +553,7 @@ func (e *Engine) hasTrackedOrActiveOfflineTasks(ctx context.Context) bool {
 	return false
 }
 
-func (e *Engine) markOfflineHashesOrganized(ctx context.Context, hashes []string) {
+func (e *Engine) markOfflineHashesOrganized(ctx context.Context, hashes []string, extraPruneTracked ...string) {
 	if e.db == nil || len(hashes) == 0 {
 		return
 	}
@@ -211,7 +562,7 @@ func (e *Engine) markOfflineHashesOrganized(ctx context.Context, hashes []string
 	for _, h := range organized {
 		orgSet[h] = struct{}{}
 	}
-	doneNow := make(map[string]struct{}, len(hashes))
+	doneNow := make(map[string]struct{}, len(hashes)+len(extraPruneTracked))
 	for _, h := range hashes {
 		norm := strings.ToLower(strings.TrimSpace(h))
 		if norm == "" {
@@ -221,6 +572,11 @@ func (e *Engine) markOfflineHashesOrganized(ctx context.Context, hashes []string
 		if _, exists := orgSet[norm]; !exists {
 			orgSet[norm] = struct{}{}
 			organized = append(organized, norm)
+		}
+	}
+	for _, alias := range extraPruneTracked {
+		if norm := strings.ToLower(strings.TrimSpace(alias)); norm != "" {
+			doneNow[norm] = struct{}{}
 		}
 	}
 	if len(organized) > maxOrganizedHashesHistory {

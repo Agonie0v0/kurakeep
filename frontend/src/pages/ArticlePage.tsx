@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import { ArrowUpRight, Clock3, FolderOutput, RotateCcw, Save, ScanEye } from 'lucide-react';
 import { DirPickerDialog } from '../components/DirPickerDialog';
 import { useToast } from '../components/Toast';
-import { Badge, Button, Callout, Skeleton } from '../components/ui';
+import { Badge, Button, Callout, FloatingSaveBar, Skeleton } from '../components/ui';
 import { api } from '../lib/api';
 import { getCategoryColorMeta, useCategories } from '../lib/categories';
 import { changedFields } from '../lib/changedFields';
@@ -246,6 +246,31 @@ export default function ArticlePage({
         <button onClick={() => onNavigate('settings', 'organize')}>定时与自动化设置<ArrowUpRight /></button>
         <button onClick={() => onNavigate('review')}>待确认<ArrowUpRight /></button>
       </div>
+      <FloatingSaveBar
+        open={dirty}
+        label={error ? `联动配置存在错误：${error}` : 'Article 联动有未保存更改'}
+        ariaLabel="Article 联动未保存更改"
+      >
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={saving}
+          onClick={() => setDraft(editable(config))}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          撤销更改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={Boolean(error)}
+          loading={saving}
+          onClick={() => void save()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存联动
+        </Button>
+      </FloatingSaveBar>
       <DirPickerDialog open={Boolean(picker)} title={picker ? '选择' + picker.label : '选择目录'}
         initialRef={picker?.initial ?? ''} backend={config.backend} onClose={() => setPicker(undefined)}
         onSelect={ref => { picker?.select(ref); setPicker(undefined); }} />

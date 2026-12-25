@@ -553,13 +553,16 @@ func (e *Engine) executeIngestWithCover(
 			}
 			primaryName := ""
 			sourceFileNames := make([]string, 0, len(plan.Moves))
-			for i, mv := range plan.Moves {
-				if i == 0 {
+			for _, mv := range plan.Moves {
+				if primaryName == "" && cleaner.IsVideo(mv.TargetName) {
 					primaryName = mv.TargetName
 				}
 				if mv.Source.Name != "" {
 					sourceFileNames = append(sourceFileNames, mv.Source.Name)
 				}
+			}
+			if primaryName == "" && len(plan.Moves) > 0 {
+				primaryName = plan.Moves[0].TargetName
 			}
 			jobState := scrapeJobState{
 				HistoryID:        hist.ID,
@@ -608,15 +611,16 @@ func (e *Engine) executeIngestWithCover(
 	}
 
 	var (
-		posterJPEG     []byte
-		fanartJPEG     []byte
-		coverDelivered []string
-		nfoDelivered   []string
-		nfoBytes       []byte
-		hasPoster      bool
-		hasFanart      bool
-		coverFatalErr  error
-		extraCNArts    []ingestedArtifactRecord
+		posterJPEG        []byte
+		fanartJPEG        []byte
+		coverDelivered    []string
+		nfoDelivered      []string
+		nfoBytes          []byte
+		singleNFOFileName = "movie.nfo"
+		hasPoster         bool
+		hasFanart         bool
+		coverFatalErr     error
+		extraCNArts       []ingestedArtifactRecord
 	)
 
 	if (coverEnabled || nfoEnabled) && !dryRun && e.coverSvc != nil {
@@ -1207,7 +1211,7 @@ func (e *Engine) executeIngestWithCover(
 				}
 			}
 
-			// Generate NFOs into each SubDir: multi-video dir -> <stem>.nfo; single-video nested subdir -> movie.nfo.
+			// Generate NFOs into each SubDir: multi-video dir -> <stem>.nfo; single-video nested subdir -> configured NFO filename.
 			if nfoEnabled && coverFatalErr == nil {
 				if !hasDestination {
 					e.logf("WARN", "nfo", runID, "未设置本地 STRM 封面目录，跳过写入本地视频 NFO (%s)", plan.RelDir)
@@ -1219,19 +1223,20 @@ func (e *Engine) executeIngestWithCover(
 						if sub != "" && len(idxs) == 1 {
 							nfoStep++
 							v := videos[idxs[0]]
-							e.updateStepProgress("cover", fmt.Sprintf("正在写入 NFO 文件 (%d/%d): %s/movie.nfo", nfoStep, len(videos), sub), nfoStep, len(videos))
+							subNFOFileName := config.ResolveNFOFileName(cfg.Artwork.NFOFileMode, v.targetName, v.stem)
+							e.updateStepProgress("cover", fmt.Sprintf("正在写入 NFO 文件 (%d/%d): %s/%s", nfoStep, len(videos), sub, subNFOFileName), nfoStep, len(videos))
 							vNFODel, vNFOBytes, vNFOErr := e.deliverCNNamedNFODetailed(
 								ctx, runID, cfg, hist,
-								"movie.nfo", v.sourceName, originalName, subTitle,
+								subNFOFileName, v.sourceName, originalName, subTitle,
 								subStrmRel, subCloudDirID,
 								subDirHasPoster[sub], "poster.jpg", subDirHasFanart[sub],
 								client, pacer,
 							)
-							if slices.Contains(vNFODel, "cloud:movie.nfo") {
-								hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, joinRelSubDir(sub, "movie.nfo"))
+							if slices.Contains(vNFODel, "cloud:"+subNFOFileName) {
+								hist.KeptFiles, _ = appendKeptFileIfMissing(hist.KeptFiles, joinRelSubDir(sub, subNFOFileName))
 							}
-							if nTok := filterDeliveredTokens(vNFODel, "movie.nfo"); len(nTok) > 0 {
-								relNFO := joinRelSubDir(sub, "movie.nfo")
+							if nTok := filterDeliveredTokens(vNFODel, subNFOFileName); len(nTok) > 0 {
+								relNFO := joinRelSubDir(sub, subNFOFileName)
 								extraCNArts = append(extraCNArts, ingestedArtifactRecord{
 									Kind:      "nfo",
 									AssetKey:  "nfo:" + relNFO,
@@ -1416,9 +1421,20 @@ func (e *Engine) executeIngestWithCover(
 				}
 			}
 
+			primaryVideoName := ""
+			if len(videos) == 1 {
+				primaryVideoName = videos[0].targetName
+			}
+			singleNFOFileName = config.ResolveNFOFileName(cfg.Artwork.NFOFileMode, primaryVideoName, "")
 			if nfoEnabled && coverFatalErr == nil {
 				e.updateStepProgress("cover", fmt.Sprintf("正在写入 NFO 文件: %s", plan.RelDir), 1, max(1, len(videos)))
-				nfoDelivered, nfoBytes, coverFatalErr = e.deliverCNMetadataNFODetailed(ctx, runID, cfg, hist, originalName, plan.CleanTitle, strmRelDir, execRes.TargetDirID, hasPoster, hasFanart, client, pacer)
+				nfoDelivered, nfoBytes, coverFatalErr = e.deliverCNNamedNFODetailed(
+					ctx, runID, cfg, hist,
+					singleNFOFileName, originalName, "", plan.CleanTitle,
+					strmRelDir, execRes.TargetDirID,
+					hasPoster, "", hasFanart,
+					client, pacer,
+				)
 			}
 		}
 	}
@@ -1477,11 +1493,11 @@ func (e *Engine) executeIngestWithCover(
 				Data:      fanartJPEG,
 			})
 		}
-		if nTok := filterDeliveredTokens(nfoDelivered, "movie.nfo"); len(nTok) > 0 {
+		if nTok := filterDeliveredTokens(nfoDelivered, singleNFOFileName); len(nTok) > 0 {
 			cnArts = append(cnArts, ingestedArtifactRecord{
 				Kind:      "nfo",
 				AssetKey:  "nfo",
-				RelPath:   "movie.nfo",
+				RelPath:   singleNFOFileName,
 				Delivered: nTok,
 				Data:      nfoBytes,
 			})

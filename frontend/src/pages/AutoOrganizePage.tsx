@@ -34,6 +34,7 @@ import {
   Callout,
   ConfirmDialog,
   EmptyState,
+  FloatingSaveBar,
   PageHeader,
   Panel,
   SectionTabs,
@@ -1511,113 +1512,105 @@ export function AutoOrganizePage({
         />
       ) : null}
 
-      {currentTab === 'routes' && routesDirty && !scheduleDirty ? (
-        <div className="kk-dirty-bar" role="region" aria-label="未保存的分类路由更改">
-          <span className="kk-dirty-bar-text">分类路由有未保存更改</span>
-          <div className="kk-dirty-bar-actions">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={savingRoutes}
-              onClick={handleDiscardRoutes}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              撤销更改
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={savingRoutes}
-              data-testid="auto-organize-save-routes"
-              onClick={() => void handleSaveRoutes()}
-            >
-              <Save size={14} aria-hidden="true" />
-              保存分类路由
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      {currentTab === 'schedule' && scheduleDirty && !routesDirty ? (
-        <div className="kk-dirty-bar" role="region" aria-label="未保存的定时计划更改">
-          <span className="kk-dirty-bar-text">定时计划有未保存更改</span>
-          <div className="kk-dirty-bar-actions">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={savingSchedule}
-              onClick={handleDiscardSchedule}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              撤销更改
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={savingSchedule}
-              data-testid="auto-organize-save-schedule"
-              onClick={() => void handleSaveSchedule()}
-            >
-              <Save size={14} aria-hidden="true" />
-              保存定时计划
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      {anyDirty &&
-      !(currentTab === 'routes' && routesDirty && !scheduleDirty) &&
-      !(currentTab === 'schedule' && scheduleDirty && !routesDirty) ? (
-        <div
-          className="kk-dirty-bar"
-          role="region"
-          aria-label="未保存的自动整理更改"
-          data-testid="auto-organize-cross-tab-dirty-bar"
+      <FloatingSaveBar
+        open={currentTab === 'routes' && routesDirty && !scheduleDirty}
+        label="分类路由有未保存更改"
+        ariaLabel="未保存的分类路由更改"
+      >
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={savingRoutes}
+          onClick={handleDiscardRoutes}
         >
-          <span className="kk-dirty-bar-text">
-            {[routesDirty ? '分类路由' : '', scheduleDirty ? '定时计划' : '']
-              .filter(Boolean)
-              .join(' / ')}
-            有未保存更改，未保存前整理任务将按旧配置执行
-          </span>
-          <div className="kk-dirty-bar-actions">
-            {(currentTab !== 'routes' && routesDirty) ||
-            (currentTab !== 'schedule' && scheduleDirty) ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={savingAny}
-                onClick={() =>
-                  onTabChange(
-                    currentTab !== 'routes' && routesDirty ? 'routes' : 'schedule',
-                  )
-                }
-              >
-                查看更改项
-              </Button>
-            ) : null}
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={savingAny}
-              onClick={handleDiscardAll}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              撤销更改
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={savingAny}
-              data-testid="auto-organize-save-all"
-              onClick={() => void handleSaveAll()}
-            >
-              <Save size={14} aria-hidden="true" />
-              保存更改
-            </Button>
-          </div>
-        </div>
-      ) : null}
+          <RotateCcw size={14} aria-hidden="true" />
+          撤销更改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={savingRoutes}
+          data-testid="auto-organize-save-routes"
+          onClick={() => void handleSaveRoutes()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存分类路由
+        </Button>
+      </FloatingSaveBar>
+
+      <FloatingSaveBar
+        open={currentTab === 'schedule' && scheduleDirty && !routesDirty}
+        label="定时计划有未保存更改"
+        ariaLabel="未保存的定时计划更改"
+      >
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={savingSchedule}
+          onClick={handleDiscardSchedule}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          撤销更改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={savingSchedule}
+          data-testid="auto-organize-save-schedule"
+          onClick={() => void handleSaveSchedule()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存定时计划
+        </Button>
+      </FloatingSaveBar>
+
+      <FloatingSaveBar
+        open={
+          anyDirty &&
+          !(currentTab === 'routes' && routesDirty && !scheduleDirty) &&
+          !(currentTab === 'schedule' && scheduleDirty && !routesDirty)
+        }
+        label={`${[routesDirty ? '分类路由' : '', scheduleDirty ? '定时计划' : '']
+          .filter(Boolean)
+          .join(' / ')}有未保存更改，未保存前整理任务将按旧配置执行`}
+        ariaLabel="未保存的自动整理更改"
+        data-testid="auto-organize-cross-tab-dirty-bar"
+      >
+        {(currentTab !== 'routes' && routesDirty) ||
+        (currentTab !== 'schedule' && scheduleDirty) ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={savingAny}
+            onClick={() =>
+              onTabChange(
+                currentTab !== 'routes' && routesDirty ? 'routes' : 'schedule',
+              )
+            }
+          >
+            查看更改项
+          </Button>
+        ) : null}
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={savingAny}
+          onClick={handleDiscardAll}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          撤销更改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={savingAny}
+          data-testid="auto-organize-save-all"
+          onClick={() => void handleSaveAll()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存更改
+        </Button>
+      </FloatingSaveBar>
 
       <ConfirmDialog
         open={confirmLiveOpen}

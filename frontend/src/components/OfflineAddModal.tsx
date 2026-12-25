@@ -41,16 +41,157 @@ export function writeOfflineAutoOrganize(next: boolean): void {
   }
 }
 
-export function parseOfflineUrls(raw: string): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
+const OFFLINE_URL_SCHEMES = [
+  'ed2k://',
+  'magnet:?',
+  'https://',
+  'http://',
+  'ftp://',
+  'thunder://',
+] as const;
+
+type OfflineURLScheme = (typeof OFFLINE_URL_SCHEMES)[number];
+
+function isAsciiSchemePrefixChar(ch: string): boolean {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    ch === '+' ||
+    ch === '-' ||
+    ch === '.'
+  );
+}
+
+function asciiLowerString(input: string): string {
+  return input.replace(/[A-Z]/g, (c) => c.toLowerCase());
+}
+
+function findNextOfflineScheme(
+  lower: string,
+  from: number,
+): { idx: number; scheme: OfflineURLScheme } | null {
+  let bestIdx = -1;
+  let bestScheme: OfflineURLScheme | null = null;
+  for (const scheme of OFFLINE_URL_SCHEMES) {
+    let searchPos = from;
+    while (searchPos < lower.length) {
+      const cand = lower.indexOf(scheme, searchPos);
+      if (cand < 0) break;
+      if (cand > 0 && isAsciiSchemePrefixChar(lower[cand - 1] ?? '')) {
+        searchPos = cand + 1;
+        continue;
+      }
+      if (bestIdx < 0 || cand < bestIdx) {
+        bestIdx = cand;
+        bestScheme = scheme;
+      }
+      break;
+    }
   }
+  return bestIdx >= 0 && bestScheme ? { idx: bestIdx, scheme: bestScheme } : null;
+}
+
+const TRAILING_CJK_PUNCT_RE = /[，。；、！？）】》」』]+$/;
+
+function isValidExtractedOfflineUrl(
+  scheme: OfflineURLScheme,
+  candidate: string,
+): boolean {
+  if (candidate.length <= scheme.length) return false;
+  const body = candidate.slice(scheme.length).trim();
+  if (!body) return false;
+  if (scheme === 'ed2k://') {
+    return body !== '|/' && body !== '/';
+  }
+  if (scheme === 'http://' || scheme === 'https://' || scheme === 'ftp://') {
+    return !body.startsWith('/');
+  }
+  return true;
+}
+
+function extractOfflineUrlsFromLine(line: string): string[] {
+  if (!line.trim()) return [];
+  const lower = asciiLowerString(line);
+  const out: string[] = [];
+  let pos = 0;
+
+  while (pos < line.length) {
+    const found = findNextOfflineScheme(lower, pos);
+    if (!found) break;
+    const { idx, scheme } = found;
+    const afterScheme = idx + scheme.length;
+
+    if (scheme === 'ed2k://') {
+      const termIdx = line.indexOf('|/', afterScheme);
+      let cand: string;
+      if (termIdx >= 0) {
+        const end = termIdx + 2;
+        cand = line.slice(idx, end).trim();
+        pos = end;
+      } else {
+        const nextFound = findNextOfflineScheme(lower, afterScheme);
+        const end = nextFound ? nextFound.idx : line.length;
+        cand = line
+          .slice(idx, end)
+          .trim()
+          .replace(/["'<>]+$/, '')
+          .replace(TRAILING_CJK_PUNCT_RE, '');
+        pos = end;
+      }
+      if (isValidExtractedOfflineUrl(scheme, cand)) {
+        out.push(cand);
+      }
+      continue;
+    }
+
+    let end = afterScheme;
+    while (end < line.length) {
+      const ch = line[end] ?? '';
+      if (/[\s\u3000<>"']/.test(ch)) break;
+      end += 1;
+    }
+    const cand = line.slice(idx, end).replace(TRAILING_CJK_PUNCT_RE, '');
+    if (isValidExtractedOfflineUrl(scheme, cand)) {
+      out.push(cand);
+    }
+    pos = end;
+  }
+
   return out;
+}
+
+export interface OfflineUrlParseResult {
+  urls: string[];
+  ignoredLines: number;
+}
+
+export function analyzeOfflineUrls(raw: string): OfflineUrlParseResult {
+  const seen = new Set<string>();
+  const urls: string[] = [];
+  let ignoredLines = 0;
+
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const extracted = extractOfflineUrlsFromLine(line);
+    if (extracted.length === 0) {
+      ignoredLines += 1;
+      continue;
+    }
+    for (const url of extracted) {
+      if (seen.has(url)) continue;
+      seen.add(url);
+      urls.push(url);
+    }
+  }
+
+  return { urls, ignoredLines };
+}
+
+export function parseOfflineUrls(raw: string): string[] {
+  return analyzeOfflineUrls(raw).urls;
 }
 
 function fileIdentity(file: File): string {
@@ -349,7 +490,11 @@ export function OfflineComposer({
     }
   }, [configuredTargets, defaultTargetDir, displayTargets, targetDir]);
 
-  const parsedUrls = useMemo(() => parseOfflineUrls(urlsText), [urlsText]);
+  const { urls: parsedUrls, ignoredLines } = useMemo(
+    () => analyzeOfflineUrls(urlsText),
+    [urlsText],
+  );
+  const hasRawUrlsText = urlsText.trim().length > 0;
   const itemCount = parsedUrls.length + torrents.length;
   const blocked = !configured || !supported;
   const canSubmit = !loadingTargets && !blocked && itemCount > 0 && !submitting;
@@ -482,12 +627,31 @@ export function OfflineComposer({
           if (errorMsg) setErrorMsg('');
         }}
         rows={4}
-        placeholder="粘贴磁力、ed2k 或 HTTP 链接，每行一条"
+        placeholder="粘贴 magnet、ed2k、http/https、ftp 或 thunder 链接，自动忽略备注文本"
         aria-label="下载链接"
         data-testid="offline-urls-input"
         className="stitch-offline-textarea"
         disabled={blocked || submitting}
       />
+
+      {parsedUrls.length > 0 && ignoredLines > 0 ? (
+        <div
+          className="t-meta"
+          data-testid="offline-url-parse-hint"
+          aria-live="polite"
+        >
+          已识别 {parsedUrls.length} 条下载链接，自动忽略 {ignoredLines} 行非链接文本
+        </div>
+      ) : parsedUrls.length === 0 && hasRawUrlsText ? (
+        <div
+          className="t-meta"
+          style={{ color: 'var(--warn)' }}
+          data-testid="offline-url-parse-hint"
+          role="status"
+        >
+          未识别到有效的下载链接（支持 magnet、ed2k、http/https、ftp、thunder）
+        </div>
+      ) : null}
 
       <div className="stitch-offline-dropbar">
         <div className="u-flex u-items-center u-gap-2 u-min-w-0">

@@ -99,7 +99,11 @@ func (s *Service) syncMoviesNFOAfterActorChange(ctx context.Context, movieIDs []
 			}
 		}
 
-		nfoFileName := determineNFOFileName(ctx, s.db, item, assets)
+		nfoFileMode := ""
+		if configLoaded {
+			nfoFileMode = cfg.Artwork.NFOFileMode
+		}
+		nfoFileName := determineNFOFileName(ctx, s.db, nfoFileMode, item, assets)
 
 		var (
 			cloudClient storage.Client
@@ -347,7 +351,7 @@ func mediaItemToNFODoc(it *db.MediaItem, assets []db.MediaAsset) *nfo.Document {
 	return doc
 }
 
-func determineNFOFileName(ctx context.Context, d *db.DB, item *db.MediaItem, assets []db.MediaAsset) string {
+func determineNFOFileName(ctx context.Context, d *db.DB, nfoFileMode string, item *db.MediaItem, assets []db.MediaAsset) string {
 	for _, a := range assets {
 		if strings.EqualFold(a.Kind, "nfo") && strings.TrimSpace(a.LocalPath) != "" {
 			base := path.Base(cleanSlashActor(a.LocalPath))
@@ -357,20 +361,26 @@ func determineNFOFileName(ctx context.Context, d *db.DB, item *db.MediaItem, ass
 		}
 	}
 	if d != nil && item != nil {
-		if cnt, err := d.CountOtherMediaItemsInDir(ctx, item.ID, item.TargetDir, item.TargetDirID); err == nil && cnt > 0 {
+		cnt, err := d.CountOtherMediaItemsInDir(ctx, item.ID, item.TargetDir, item.TargetDirID)
+		multiWork := err == nil && cnt > 0
+		if multiWork || strings.EqualFold(strings.TrimSpace(nfoFileMode), config.NFOFileModeVideo) {
+			primaryName := ""
 			if files, ferr := d.ListMediaFiles(ctx, item.ID); ferr == nil {
-				for _, f := range files {
-					if (f.Kind == "video" || f.Kind == "strm") && strings.TrimSpace(f.FileName) != "" {
-						stem := strings.TrimSuffix(strings.TrimSpace(f.FileName), filepath.Ext(strings.TrimSpace(f.FileName)))
-						if stem != "" {
-							return stem + ".nfo"
-						}
+				var best *db.MediaFile
+				for i := range files {
+					f := &files[i]
+					if (f.Kind != "video" && f.Kind != "strm") || strings.TrimSpace(f.FileName) == "" {
+						continue
+					}
+					if best == nil || (f.Part > 0 && (best.Part == 0 || f.Part < best.Part)) {
+						best = f
 					}
 				}
+				if best != nil {
+					primaryName = strings.TrimSpace(best.FileName)
+				}
 			}
-			if fb := firstNonEmptyActor(item.Number, item.OriginalNumber); fb != "" {
-				return fb + ".nfo"
-			}
+			return config.ResolveNFOFileName(config.NFOFileModeVideo, primaryName, firstNonEmptyActor(item.Number, item.OriginalNumber))
 		}
 	}
 	return "movie.nfo"

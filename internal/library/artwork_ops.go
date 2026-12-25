@@ -81,7 +81,12 @@ func (s *Service) GetArtworkBytes(ctx context.Context, itemID int64, kind string
 	// 2. Check local_strm / metadata_dir directories with strict symlink containment and size limits.
 	if normKind == "nfo" {
 		if nfoName := s.nfoFileNameForItem(ctx, ic); nfoName != "" && !strings.EqualFold(nfoName, "movie.nfo") {
-			candidates = []string{nfoName}
+			otherCount, oerr := s.db.CountOtherMediaItemsInDir(ctx, ic.item.ID, ic.item.TargetDir, ic.item.TargetDirID)
+			if oerr == nil && otherCount <= 0 {
+				candidates = []string{nfoName, "movie.nfo"}
+			} else {
+				candidates = []string{nfoName}
+			}
 		}
 	}
 	artCfg := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)

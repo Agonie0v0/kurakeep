@@ -1038,3 +1038,98 @@ func TestOfflineCacheSingleflightForceAndInvalidation(t *testing.T) {
 		t.Fatalf("expected persisted local tasks capped at %d, got ok=%v len=%d", maxOfflineLocalTasks, ok, len(localStored.Tasks))
 	}
 }
+
+func TestOfflineURLExtractionAndFiltering(t *testing.T) {
+	mock := &apiMockOfflineStorage{
+		apiMockStorage: newAPIMockStorage(),
+		backendName:    config.Backend115,
+		addHashes:      nil,
+	}
+	env := setupOfflineTestEnv(t, mock)
+	env.login(t, "secret")
+	configureStorage(t, env.testEnv, map[string]any{
+		"backend":     config.Backend115,
+		"cookies_115": "UID=1001_A1_1; CID=c1; SEID=s1",
+		"mixed_inbox": "777",
+	})
+
+	// 1. Issue #13 repro: note line + ed2k link must submit ONLY the 1 valid ed2k link.
+	ed2kLink := "ed2k://|file|www.98T.la@EBWH-384_restored_LTX.mp4|9196110402|43053AB9544930D71585B2FFA1EF2215|/"
+	resp, raw := env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
+		"urls":       "8gb版本的ltx破解\n" + ed2kLink,
+		"target_dir": "777",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("Issue #13 POST status = %d, body=%s", resp.StatusCode, raw)
+	}
+	resMap := decodeMap(t, raw)
+	if int(resMap["submitted"].(float64)) != 1 {
+		t.Fatalf("expected submitted=1, got %s", raw)
+	}
+	mock.mu.Lock()
+	if len(mock.addCalls) != 1 || len(mock.addCalls[0].URLs) != 1 || mock.addCalls[0].URLs[0] != ed2kLink {
+		mock.mu.Unlock()
+		t.Fatalf("unexpected addCalls for Issue #13: %+v", mock.addCalls)
+	}
+	mock.mu.Unlock()
+
+	// Verify ED2K without returned hash recorded "url:<lowercased>" in kvOfflineTrackedHashes.
+	kvRaw, ok, err := env.db.GetKV(context.Background(), kvOfflineTrackedHashes)
+	if err != nil || !ok {
+		t.Fatalf("expected %s populated for ed2k without addHashes, ok=%v err=%v", kvOfflineTrackedHashes, ok, err)
+	}
+	wantTracked := "url:" + strings.ToLower(ed2kLink)
+	if !strings.Contains(kvRaw, wantTracked) {
+		t.Fatalf("expected tracked hashes to contain %q, got %s", wantTracked, kvRaw)
+	}
+
+	// 2. Mixed schemes, prefix text, ed2k with spaces, and case-insensitive schemes.
+	ed2kSpaces := "ed2k://|file|My Movie 2024 1080p.mp4|123456|ABCDEF0123456789ABCDEF0123456789|/"
+	magnet := "MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sample"
+	httpURL := "HTTPS://example.com/path/video.mp4"
+	ftpURL := "ftp://files.example.com/pub/clip.mkv"
+	thunderURL := "Thunder://QUFodHRwOi8vZXhhbXBsZS5jb20vYS5tcDRaWg=="
+
+	mixedPayload := strings.Join([]string{
+		"纯文本备注行，应被忽略",
+		"片源：" + ed2kSpaces + " 后面有说明文字",
+		"链接：" + magnet,
+		"<" + httpURL + "> " + ftpURL,
+		"迅雷：" + thunderURL + "。",
+		"sftp://should.be.ignored/file.mp4",
+		"http://",
+		"magnet:?",
+	}, "\n")
+
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
+		"urls":       mixedPayload,
+		"target_dir": "777",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("mixed schemes POST status = %d, body=%s", resp.StatusCode, raw)
+	}
+	mock.mu.Lock()
+	gotMixed := mock.addCalls[len(mock.addCalls)-1].URLs
+	mock.mu.Unlock()
+	wantMixed := []string{ed2kSpaces, magnet, httpURL, ftpURL, thunderURL}
+	if len(gotMixed) != len(wantMixed) {
+		t.Fatalf("extracted %d URLs %v, want %d %v", len(gotMixed), gotMixed, len(wantMixed), wantMixed)
+	}
+	for i := range wantMixed {
+		if gotMixed[i] != wantMixed[i] {
+			t.Fatalf("extracted[%d] = %q, want %q", i, gotMixed[i], wantMixed[i])
+		}
+	}
+
+	// 3. Plain-text only or invalid scheme payload -> 400 with Chinese error hint.
+	resp, raw = env.doJSON(t, http.MethodPost, "/api/offline/tasks", map[string]any{
+		"urls":       []string{"8gb版本的ltx破解", "只是备注没有链接", "sftp://bad/path"},
+		"target_dir": "777",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("plain-text only POST status = %d, want 400 (body=%s)", resp.StatusCode, raw)
+	}
+	if !strings.Contains(string(raw), "未识别到有效的下载链接") {
+		t.Fatalf("expected clear Chinese validation error, got %s", raw)
+	}
+}

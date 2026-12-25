@@ -14,9 +14,12 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
 	"github.com/Agonie0v0/kurakeep/internal/storage"
 )
 
@@ -468,30 +471,7 @@ func storageConfigFingerprint(cfg config.AppConfig) string {
 }
 
 func offlineConfigFingerprint(cfg config.AppConfig) string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(storageConfigFingerprint(cfg)))
-	_, _ = h.Write([]byte{0})
-	_, _ = h.Write([]byte(strings.TrimSpace(cfg.MixedInbox)))
-	if cfg.Article.Inbox != "" {
-		_, _ = h.Write([]byte("\x00article\x00" + cfg.Article.Inbox))
-		for _, rule := range cfg.Article.Rules {
-			_, _ = h.Write([]byte{0})
-			_, _ = h.Write([]byte(strings.TrimSpace(rule.Section)))
-			_, _ = h.Write([]byte{0})
-			_, _ = h.Write([]byte(strings.TrimSpace(rule.Category)))
-			_, _ = h.Write([]byte{0})
-			_, _ = h.Write([]byte(strings.TrimSpace(rule.Target)))
-		}
-	}
-	for _, cat := range cfg.EnabledCategories() {
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(cat.ID))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(cat.Name))
-		_, _ = h.Write([]byte{0})
-		_, _ = h.Write([]byte(strings.TrimSpace(cat.InboxDir)))
-	}
-	return hex.EncodeToString(h.Sum(nil))
+	return engine.OfflineConfigFingerprint(cfg)
 }
 
 func cloneOfflineListResponse(in offlineListResponse) offlineListResponse {
@@ -877,7 +857,7 @@ func (s *Server) handleAddOfflineTasks(w http.ResponseWriter, r *http.Request) {
 
 	urls := dedupeOfflineURLs(rawURLs)
 	if len(urls) == 0 {
-		writeError(w, http.StatusBadRequest, "请至少提供一个下载链接或种子文件")
+		writeError(w, http.StatusBadRequest, "未识别到有效的下载链接（支持 magnet、ed2k、http/https、ftp、thunder）")
 		return
 	}
 
@@ -1153,15 +1133,148 @@ func parseMultipartURLValues(values []string) []string {
 	return out
 }
 
+var offlineURLSchemes = []string{
+	"ed2k://",
+	"magnet:?",
+	"https://",
+	"http://",
+	"ftp://",
+	"thunder://",
+}
+
+func isSchemePrefixChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') ||
+		(b >= 'A' && b <= 'Z') ||
+		(b >= '0' && b <= '9') ||
+		b == '+' || b == '-' || b == '.'
+}
+
+func findNextOfflineScheme(lower string, from int) (idx int, scheme string) {
+	bestIdx := -1
+	bestScheme := ""
+	for _, s := range offlineURLSchemes {
+		searchPos := from
+		for searchPos < len(lower) {
+			rel := strings.Index(lower[searchPos:], s)
+			if rel < 0 {
+				break
+			}
+			cand := searchPos + rel
+			if cand > 0 && isSchemePrefixChar(lower[cand-1]) {
+				searchPos = cand + 1
+				continue
+			}
+			if bestIdx < 0 || cand < bestIdx {
+				bestIdx = cand
+				bestScheme = s
+			}
+			break
+		}
+	}
+	return bestIdx, bestScheme
+}
+
+func trimOfflineURLTrailingPunct(raw string) string {
+	return strings.TrimRight(raw, "，。；、！？）】》」』")
+}
+
+func isValidExtractedOfflineURL(scheme, candidate string) bool {
+	if len(candidate) <= len(scheme) {
+		return false
+	}
+	body := strings.TrimSpace(candidate[len(scheme):])
+	if body == "" {
+		return false
+	}
+	switch scheme {
+	case "ed2k://":
+		return body != "|/" && body != "/"
+	case "http://", "https://", "ftp://":
+		return body[0] != '/'
+	default:
+		return true
+	}
+}
+
+func asciiLower(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			if b.Len() == 0 {
+				b.Grow(len(s))
+				b.WriteString(s[:i])
+			}
+			b.WriteByte(c + ('a' - 'A'))
+		} else if b.Len() > 0 {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return s
+	}
+	return b.String()
+}
+
+func extractOfflineURLsFromLine(line string) []string {
+	if strings.TrimSpace(line) == "" {
+		return nil
+	}
+	lower := asciiLower(line)
+	var out []string
+	pos := 0
+	for pos < len(line) {
+		idx, scheme := findNextOfflineScheme(lower, pos)
+		if idx < 0 {
+			break
+		}
+		afterScheme := idx + len(scheme)
+		if scheme == "ed2k://" {
+			var cand string
+			if termRel := strings.Index(line[afterScheme:], "|/"); termRel >= 0 {
+				end := afterScheme + termRel + 2
+				cand = strings.TrimSpace(line[idx:end])
+				pos = end
+			} else {
+				nextIdx, _ := findNextOfflineScheme(lower, afterScheme)
+				end := len(line)
+				if nextIdx >= 0 {
+					end = nextIdx
+				}
+				cand = strings.TrimRight(strings.TrimSpace(line[idx:end]), "\"'<>")
+				cand = trimOfflineURLTrailingPunct(cand)
+				pos = end
+			}
+			if isValidExtractedOfflineURL(scheme, cand) {
+				out = append(out, cand)
+			}
+			continue
+		}
+
+		end := afterScheme
+		for end < len(line) {
+			r, size := utf8.DecodeRuneInString(line[end:])
+			if unicode.IsSpace(r) || r == '<' || r == '>' || r == '"' || r == '\'' {
+				break
+			}
+			end += size
+		}
+		cand := trimOfflineURLTrailingPunct(line[idx:end])
+		if isValidExtractedOfflineURL(scheme, cand) {
+			out = append(out, cand)
+		}
+		pos = end
+	}
+	return out
+}
+
 func splitURLStrings(inputs []string) []string {
 	var out []string
 	for _, s := range inputs {
 		for _, line := range strings.FieldsFunc(s, func(r rune) bool {
 			return r == '\n' || r == '\r'
 		}) {
-			if t := strings.TrimSpace(line); t != "" {
-				out = append(out, t)
-			}
+			out = append(out, extractOfflineURLsFromLine(line)...)
 		}
 	}
 	return out
@@ -1211,8 +1324,30 @@ func (s *Server) recordTrackedOfflineHashes(ctx context.Context, returnedHashes 
 	for _, t := range torrents {
 		addHash(t.InfoHash)
 	}
-	for _, u := range submittedURLs {
-		addHash(storage.ExtractMagnetInfoHash(u))
+	hasReturnedHashFor := func(idx int) bool {
+		if len(returnedHashes) == 0 {
+			return false
+		}
+		if len(returnedHashes) == len(submittedURLs) {
+			return strings.TrimSpace(returnedHashes[idx]) != ""
+		}
+		for _, h := range returnedHashes {
+			if strings.TrimSpace(h) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	for i, u := range submittedURLs {
+		if mh := storage.ExtractMagnetInfoHash(u); mh != "" {
+			addHash(mh)
+			continue
+		}
+		if !hasReturnedHashFor(i) {
+			if norm := strings.ToLower(strings.TrimSpace(u)); norm != "" {
+				addHash("url:" + norm)
+			}
+		}
 	}
 	if len(incoming) == 0 {
 		return

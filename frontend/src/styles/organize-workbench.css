@@ -807,16 +807,7 @@
   align-content: start;
 }
 
-/* 悬浮未保存提示栏（桌面端贴底 18px，移动端位于底栏上方 72px） */
-.ow-page .kk-dirty-bar {
-  bottom: 80px;
-  border-radius: 999px;
-  background: var(--prism-dock-bg);
-  backdrop-filter: blur(28px) saturate(200%);
-  -webkit-backdrop-filter: blur(28px) saturate(200%);
-  border: 1px solid var(--prism-border);
-  box-shadow: var(--prism-dock-shadow);
-}
+/* 悬浮未保存提示栏已由 components.css + FloatingSaveBar Portal 统一托管 */
 
 /* ---- 宽屏比例优化（2K@125% / 2K@100%） ---- */
 @media (min-width: 1680px) {
@@ -862,12 +853,6 @@
   }
 }
 
-@media (max-width: 1023px) {
-  .ow-page .kk-dirty-bar {
-    bottom: 76px;
-  }
-}
-
 @media (max-width: 767px) {
   .ow-control-head {
     padding: 0.875rem;
@@ -885,10 +870,6 @@
 
   .ow-optical-shell {
     padding: 0.75rem 0.875rem;
-  }
-
-  .ow-page .kk-dirty-bar {
-    border-radius: 20px;
   }
 
   .ow-optical-rail { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }

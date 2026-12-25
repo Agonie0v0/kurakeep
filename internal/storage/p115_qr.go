@@ -55,24 +55,52 @@ type P115QRPollResult struct {
 // NormalizeP115QRApp validates and maps a 115 QR login app identifier to its canonical name and elevengo option.
 func NormalizeP115QRApp(app string) (string, *option.QrcodeOptions, error) {
 	trimmed := strings.TrimSpace(app)
+	var canonical string
 	switch strings.ToLower(trimmed) {
 	case "", "tv":
-		return "tv", option.Qrcode().LoginTv(), nil
-	case "web":
-		return "web", option.Qrcode().LoginWeb(), nil
-	case "android":
-		return "android", option.Qrcode().LoginAndroid(), nil
-	case "ios":
-		return "ios", option.Qrcode().LoginIos(), nil
-	case "wechatmini":
-		return "wechatmini", option.Qrcode().LoginWechatMiniApp(), nil
+		canonical = "tv"
+	case "apple_tv":
+		canonical = "apple_tv"
 	case "alipaymini":
-		return "alipaymini", option.Qrcode().LoginAlipayMiniApp(), nil
-	case "qandroid":
-		return "qandroid", option.Qrcode().LoginQandroid(), nil
+		canonical = "alipaymini"
+	case "wechatmini":
+		canonical = "wechatmini"
+	case "harmony":
+		canonical = "harmony"
+	case "qharmony":
+		canonical = "qharmony"
+	case "os_harmony":
+		canonical = "os_harmony"
+	case "os_linux", "linux":
+		canonical = "os_linux"
+	case "os_windows", "windows":
+		canonical = "os_windows"
+	case "os_mac", "mac", "macos":
+		canonical = "os_mac"
+	case "qandroid", "qandriod":
+		canonical = "qandroid"
+	case "qios":
+		canonical = "qios"
+	case "qipad":
+		canonical = "qipad"
+	case "web":
+		canonical = "web"
+	case "android":
+		canonical = "android"
+	case "ios":
+		canonical = "ios"
+	case "ipad":
+		canonical = "ipad"
+	case "115android":
+		canonical = "115android"
+	case "115ios":
+		canonical = "115ios"
+	case "115ipad":
+		canonical = "115ipad"
 	default:
 		return "", nil, fmt.Errorf("不支持的 115 扫码登录终端类型: %s", trimmed)
 	}
+	return canonical, &option.QrcodeOptions{App: canonical}, nil
 }
 
 type p115QRAgent interface {

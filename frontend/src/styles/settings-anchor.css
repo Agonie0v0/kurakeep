@@ -277,20 +277,7 @@
   border-top: 1px solid var(--line-soft);
 }
 
-/* 保存操作始终位于底部导航栏上方 */
-.settings-anchor-page .kk-dirty-bar {
-  bottom: calc(80px + env(safe-area-inset-bottom));
-  left: 50%;
-  max-width: calc(100vw - 2rem);
-}
-
-@media (max-width: 1023px) {
-  .settings-anchor-page .kk-dirty-bar {
-    left: 50%;
-    bottom: calc(76px + env(safe-area-inset-bottom));
-    max-width: calc(100vw - 1.5rem);
-  }
-}
+/* 保存操作已通过 FloatingSaveBar Portal 统一悬浮固定在底部导航栏上方 */
 
 @media (max-width: 640px) {
   .settings-layout .field-grid {

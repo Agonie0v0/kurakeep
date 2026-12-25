@@ -18,14 +18,55 @@ import type {
 } from '../../types/api';
 import { Field, SelectInput } from './fields';
 
-const QR_APP_OPTIONS: readonly { value: P115QRApp; label: string }[] = [
-  { value: 'tv', label: 'TV 端（推荐，不顶手机/网页）' },
-  { value: 'alipaymini', label: '支付宝小程序（alipaymini）' },
-  { value: 'wechatmini', label: '微信小程序（wechatmini）' },
-  { value: 'qandroid', label: 'QAndroid（qandroid）' },
-  { value: 'web', label: '网页端（web）' },
-  { value: 'android', label: 'Android 端（android）' },
-  { value: 'ios', label: 'iOS 端（ios）' },
+const QR_APP_GROUPS: readonly {
+  label: string;
+  options: readonly { value: P115QRApp; label: string }[];
+}[] = [
+  {
+    label: '推荐独立端',
+    options: [
+      { value: 'tv', label: '115生活 · TV 端（推荐，不顶手机/网页）' },
+      { value: 'apple_tv', label: '115生活 · Apple TV 端' },
+      { value: 'alipaymini', label: '支付宝小程序' },
+      { value: 'wechatmini', label: '微信小程序' },
+    ],
+  },
+  {
+    label: '鸿蒙端',
+    options: [
+      { value: 'harmony', label: '115 · 鸿蒙端' },
+      { value: 'qharmony', label: '115管理 · 鸿蒙端' },
+      { value: 'os_harmony', label: '115生活 · 鸿蒙电脑端' },
+    ],
+  },
+  {
+    label: '桌面端',
+    options: [
+      { value: 'os_linux', label: '115生活 · Linux 桌面端' },
+      { value: 'os_windows', label: '115生活 · Windows 桌面端' },
+      { value: 'os_mac', label: '115生活 · macOS 桌面端' },
+      { value: 'web', label: '115生活 · 网页端' },
+    ],
+  },
+  {
+    label: '移动与平板端',
+    options: [
+      { value: 'android', label: '115生活 · 安卓端' },
+      { value: 'ios', label: '115生活 · iOS 端' },
+      { value: 'ipad', label: '115生活 · iPad 端' },
+      { value: '115android', label: '115 · 安卓端' },
+      { value: '115ios', label: '115 · iOS 端' },
+      { value: '115ipad', label: '115 · iPad 端' },
+    ],
+  },
+  {
+    label: '115管理端',
+    options: [
+      { value: 'qandroid', label: '115管理 · 安卓端' },
+      { value: 'qios', label: '115管理 · iOS 端' },
+      { value: 'qipad', label: '115管理 · iPad 端' },
+    ],
+  },
 ];
 
 type QRSessionStatus = 'idle' | 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'error';
@@ -261,10 +302,14 @@ export function P115QRLoginModal({
               resetSessionState();
             }}
           >
-            {QR_APP_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
+            {QR_APP_GROUPS.map((group) => (
+              <optgroup key={group.label} label={group.label}>
+                {group.options.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </optgroup>
             ))}
           </SelectInput>
         </Field>

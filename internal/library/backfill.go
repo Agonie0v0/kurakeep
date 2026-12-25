@@ -580,7 +580,8 @@ func (s *Service) executeJobSteps(ctx context.Context, job *db.ScrapeJob, state 
 				if nerr != nil {
 					stepErr = nerr
 				} else if delRes != nil && len(delRes.WrittenTargets) == 0 {
-					stepErr = fmt.Errorf("%s", firstNonEmpty(strings.Join(delRes.Warnings, "; "), "movie.nfo delivery skipped"))
+					nfoFileName := s.nfoFileNameForItem(ctx, ic)
+					stepErr = fmt.Errorf("%s", firstNonEmpty(strings.Join(delRes.Warnings, "; "), nfoFileName+" delivery skipped"))
 				}
 			}
 		case "subtitle":

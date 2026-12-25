@@ -1335,7 +1335,7 @@ func (s *Service) indexScannedDir(
 			}
 		}
 
-		// Pick per-work NFO in multi-work dirs (<primary_video_stem>.nfo), or shared movie.nfo in single-work dirs.
+		// Pick per-work NFO in multi-work dirs (<primary_video_stem>.nfo), or configured NFO in single-work dirs.
 		var effectiveNFO *storage.Entry
 		if multiWork {
 			primaryName := g.Videos[0].Name
@@ -1347,7 +1347,16 @@ func (s *Service) indexScannedDir(
 				}
 			}
 		} else {
-			effectiveNFO = nfoEntry
+			if strings.EqualFold(strings.TrimSpace(cfg.Artwork.NFOFileMode), config.NFOFileModeVideo) && len(g.Videos) > 0 {
+				preferred := strings.ToLower(config.ResolveNFOFileName(config.NFOFileModeVideo, g.Videos[0].Name, g.Number))
+				if e, ok := nfoByName[preferred]; ok {
+					cp := e
+					effectiveNFO = &cp
+				}
+			}
+			if effectiveNFO == nil {
+				effectiveNFO = nfoEntry
+			}
 		}
 
 		var priorAssets []db.MediaAsset

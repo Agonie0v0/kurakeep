@@ -13,6 +13,7 @@ import { useToast } from '../components/Toast';
 import {
   Badge,
   Button,
+  FloatingSaveBar,
   InlineRow,
   PageHeader,
   Panel,
@@ -1178,32 +1179,31 @@ export function ScraperCenterPage({
         )
       ) : null}
 
-      {showDirtyBar ? (
-        <div className="kk-dirty-bar" role="region" aria-label="刮削配置未保存更改">
-          <span className="kk-dirty-bar-text">刮削配置有未保存更改</span>
-          <div className="kk-dirty-bar-actions">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={saving}
-              onClick={handleDiscard}
-            >
-              <RotateCcw size={14} aria-hidden="true" />
-              撤销更改
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              loading={saving}
-              data-testid="scraper-center-save"
-              onClick={() => void handleSave()}
-            >
-              <Save size={14} aria-hidden="true" />
-              保存配置
-            </Button>
-          </div>
-        </div>
-      ) : null}
+      <FloatingSaveBar
+        open={showDirtyBar}
+        label="刮削配置有未保存更改"
+        ariaLabel="刮削配置未保存更改"
+      >
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={saving}
+          onClick={handleDiscard}
+        >
+          <RotateCcw size={14} aria-hidden="true" />
+          撤销更改
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          loading={saving}
+          data-testid="scraper-center-save"
+          onClick={() => void handleSave()}
+        >
+          <Save size={14} aria-hidden="true" />
+          保存配置
+        </Button>
+      </FloatingSaveBar>
     </div>
   );
 }

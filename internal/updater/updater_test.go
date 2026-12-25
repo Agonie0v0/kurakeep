@@ -146,7 +146,7 @@ func TestCheckGitHubVersionedBuildWithoutRelease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/repos/test/repo/releases/latest":
+				case "/repos/test/repo/releases", "/repos/test/repo/releases/latest":
 					http.NotFound(w, r)
 				case "/repos/test/repo/tags":
 					if tc.tags == "" {
@@ -181,6 +181,8 @@ func TestUnchangedImageRechecksReleaseWithoutRestart(t *testing.T) {
 			_, _ = w.Write([]byte(`{"status":"Already exists"}`))
 		case "/images/" + image + "/json":
 			_, _ = w.Write([]byte(`{"Id":"sha256:same"}`))
+		case "/repos/" + version.Current().Repo + "/releases":
+			http.NotFound(w, r)
 		case "/repos/" + version.Current().Repo + "/releases/latest":
 			_ = json.NewEncoder(w).Encode(map[string]string{"tag_name": version.Current().Version, "target_commitish": "main"})
 		default:
@@ -848,5 +850,147 @@ func TestCheckGitHubSemverComparisonLocalDockerBuild(t *testing.T) {
 		version.Info{Version: "v1.0.3", Commit: "none", Repo: "Agonie0v0/kurakeep"}, dockerEnv)
 	if noRel.UpdateAvailable {
 		t.Fatalf("expected UpdateAvailable=false when local Docker has semver v1.0.3 and repo has no newer release, got %+v", noRel)
+	}
+}
+
+func TestCheckGitHubReleasesListAndChangelog(t *testing.T) {
+	const stableSHA = "eb3af3e63963fefd2261e326d13eb4e3093e715b"
+	var releasesCalls, latestCalls, tagsCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/Agonie0v0/kurakeep/releases":
+			releasesCalls++
+			if r.URL.Query().Get("per_page") != "15" {
+				t.Errorf("expected per_page=15, got %q", r.URL.RawQuery)
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"tag_name":     "v2.7.0",
+					"name":         "Draft v2.7.0",
+					"body":         "should be ignored",
+					"published_at": "2026-12-25T10:00:00Z",
+					"html_url":     "https://github.com/Agonie0v0/kurakeep/releases/tag/v2.7.0",
+					"draft":        true,
+					"prerelease":   false,
+				},
+				{
+					"tag_name":     "v2.6.0-rc.1",
+					"name":         "KuraKeep v2.6.0-rc.1",
+					"body":         "## 预发布说明\n- 实验性功能",
+					"published_at": "2026-12-24T10:00:00Z",
+					"html_url":     "https://github.com/Agonie0v0/kurakeep/releases/tag/v2.6.0-rc.1",
+					"draft":        false,
+					"prerelease":   true,
+				},
+				{
+					"tag_name":         "v2.5.1",
+					"name":             "KuraKeep v2.5.1",
+					"body":             "## 新特性\r\n- 支持版本更新日志\r\n- 优化 115 多端扫码",
+					"published_at":     "2026-12-23T08:00:00Z",
+					"html_url":         "https://github.com/Agonie0v0/kurakeep/releases/tag/v2.5.1",
+					"target_commitish": stableSHA,
+					"draft":            false,
+					"prerelease":       false,
+				},
+				{
+					"tag_name":     "v2.5.0",
+					"name":         "KuraKeep v2.5.0",
+					"body":         "## 修复\n- 修复已知问题",
+					"published_at": "2026-12-20T08:00:00Z",
+					"html_url":     "https://github.com/Agonie0v0/kurakeep/releases/tag/v2.5.0",
+					"draft":        false,
+					"prerelease":   false,
+				},
+			})
+		case "/repos/Agonie0v0/kurakeep/commits":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"sha":      stableSHA,
+				"html_url": "https://github.com/Agonie0v0/kurakeep/commit/eb3af3e",
+				"commit": map[string]any{
+					"message": "feat: changelog",
+					"author":  map[string]any{"date": "2026-12-24T12:00:00Z"},
+				},
+			}})
+		case "/repos/Agonie0v0/kurakeep/releases/latest":
+			latestCalls++
+			http.NotFound(w, r)
+		case "/repos/Agonie0v0/kurakeep/tags":
+			tagsCalls++
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// 1. Versioned build on older v2.5.0 -> detects v2.5.1 (skips draft & prerelease) in 1 single API call.
+	res := CheckGitHub(t.Context(), srv.Client(), srv.URL, "Agonie0v0/kurakeep",
+		version.Info{Version: "v2.5.0", Commit: "0000000"}, EnvStatus{InDocker: true})
+	if res.Error != "" {
+		t.Fatalf("unexpected error: %s", res.Error)
+	}
+	if !res.UpdateAvailable || res.LatestVersion != "v2.5.1" || res.LatestShortCommit != "eb3af3e" {
+		t.Fatalf("unexpected latest version comparison: %+v", res)
+	}
+	if res.LatestBody != "## 新特性\n- 支持版本更新日志\n- 优化 115 多端扫码" {
+		t.Fatalf("unexpected LatestBody: %q", res.LatestBody)
+	}
+	if len(res.Releases) != 3 {
+		t.Fatalf("expected 3 non-draft releases, got %d: %+v", len(res.Releases), res.Releases)
+	}
+	if res.Releases[0].TagName != "v2.6.0-rc.1" || !res.Releases[0].Prerelease {
+		t.Fatalf("expected first release to be prerelease v2.6.0-rc.1, got %+v", res.Releases[0])
+	}
+	if res.Releases[1].TagName != "v2.5.1" || res.Releases[1].Prerelease || !strings.Contains(res.Releases[1].Body, "支持版本更新日志") {
+		t.Fatalf("unexpected second release: %+v", res.Releases[1])
+	}
+	if releasesCalls != 1 || latestCalls != 0 || tagsCalls != 0 {
+		t.Fatalf("expected single /releases API call, got releases=%d latest=%d tags=%d", releasesCalls, latestCalls, tagsCalls)
+	}
+
+	// 2. Same version v2.5.1 -> UpdateAvailable=false (prerelease v2.6.0-rc.1 does not trigger update).
+	same := CheckGitHub(t.Context(), srv.Client(), srv.URL, "Agonie0v0/kurakeep",
+		version.Info{Version: "v2.5.1", Commit: stableSHA}, EnvStatus{InDocker: true})
+	if same.UpdateAvailable || same.LatestVersion != "v2.5.1" {
+		t.Fatalf("expected no update for v2.5.1, got %+v", same)
+	}
+
+	// 3. Unversioned dev build -> still populates Releases best-effort alongside Commits.
+	dev := CheckGitHub(t.Context(), srv.Client(), srv.URL, "Agonie0v0/kurakeep",
+		version.Info{Version: "dev", Commit: "none"}, EnvStatus{InDocker: false})
+	if dev.Error != "" || len(dev.Commits) != 1 || len(dev.Releases) != 3 {
+		t.Fatalf("expected dev build to include commits and releases, got %+v", dev)
+	}
+}
+
+func TestCheckGitHubReleasesFallbackToLatest(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/Agonie0v0/kurakeep/releases":
+			http.NotFound(w, r)
+		case "/repos/Agonie0v0/kurakeep/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name":     "v2.5.1",
+				"name":         "KuraKeep v2.5.1",
+				"body":         "## 更新点\n- 兼容回退测试",
+				"published_at": "2026-12-23T08:00:00Z",
+				"html_url":     "https://github.com/Agonie0v0/kurakeep/releases/tag/v2.5.1",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	res := CheckGitHub(t.Context(), srv.Client(), srv.URL, "Agonie0v0/kurakeep",
+		version.Info{Version: "v2.5.0", Commit: "1111111"}, EnvStatus{InDocker: true})
+	if res.Error != "" || !res.UpdateAvailable || res.LatestVersion != "v2.5.1" {
+		t.Fatalf("unexpected fallback result: %+v", res)
+	}
+	if res.LatestBody != "## 更新点\n- 兼容回退测试" {
+		t.Fatalf("unexpected LatestBody on fallback: %q", res.LatestBody)
+	}
+	if len(res.Releases) != 1 || res.Releases[0].TagName != "v2.5.1" || res.Releases[0].Body != "## 更新点\n- 兼容回退测试" {
+		t.Fatalf("expected single ReleaseSummary from /releases/latest fallback, got %+v", res.Releases)
 	}
 }

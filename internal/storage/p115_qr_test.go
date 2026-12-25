@@ -77,19 +77,48 @@ func TestNormalizeP115QRAppWhitelistAndInvalid(t *testing.T) {
 		input   string
 		wantApp string
 	}{
+		// Default & all 20 verified canonical apps
 		{"", "tv"},
 		{"  ", "tv"},
 		{"tv", "tv"},
 		{" TV ", "tv"},
+		{"apple_tv", "apple_tv"},
+		{"APPLE_TV", "apple_tv"},
+		{"alipaymini", "alipaymini"},
+		{"wechatmini", "wechatmini"},
+		{"harmony", "harmony"},
+		{" Harmony ", "harmony"},
+		{"qharmony", "qharmony"},
+		{"os_harmony", "os_harmony"},
+		{"os_linux", "os_linux"},
+		{"OS_LINUX", "os_linux"},
+		{"os_windows", "os_windows"},
+		{"os_mac", "os_mac"},
+		{"qandroid", "qandroid"},
+		{"qios", "qios"},
+		{"qipad", "qipad"},
 		{"web", "web"},
 		{"WEB", "web"},
 		{"android", "android"},
 		{"ios", "ios"},
-		{"wechatmini", "wechatmini"},
-		{"alipaymini", "alipaymini"},
-		{"qandroid", "qandroid"},
+		{"ipad", "ipad"},
+		{"115android", "115android"},
+		{"115ios", "115ios"},
+		{"115ipad", "115ipad"},
+		{" 115iPad ", "115ipad"},
+		// Convenient aliases
+		{"linux", "os_linux"},
+		{"LINUX", "os_linux"},
+		{"windows", "os_windows"},
+		{" Windows ", "os_windows"},
+		{"mac", "os_mac"},
+		{"macos", "os_mac"},
+		{"MacOS", "os_mac"},
+		{"qandriod", "qandroid"},
+		{"QAndriod", "qandroid"},
 	}
 
+	seenCanonical := make(map[string]bool)
 	for _, tc := range cases {
 		gotApp, opt, err := NormalizeP115QRApp(tc.input)
 		if err != nil {
@@ -98,9 +127,13 @@ func TestNormalizeP115QRAppWhitelistAndInvalid(t *testing.T) {
 		if gotApp != tc.wantApp || opt == nil || opt.App != tc.wantApp {
 			t.Fatalf("NormalizeP115QRApp(%q) = (%q, %+v), want %q", tc.input, gotApp, opt, tc.wantApp)
 		}
+		seenCanonical[gotApp] = true
+	}
+	if len(seenCanonical) != 20 {
+		t.Fatalf("expected 20 distinct canonical QR apps covered, got %d", len(seenCanonical))
 	}
 
-	for _, invalid := range []string{"pc", "mac", "desktop", "bad-app"} {
+	for _, invalid := range []string{"pc", "desktop", "bad-app", "harmonyos", "win"} {
 		_, _, err := NormalizeP115QRApp(invalid)
 		if err == nil || !strings.Contains(err.Error(), "不支持") {
 			t.Fatalf("NormalizeP115QRApp(%q) err = %v, want Chinese validation error", invalid, err)

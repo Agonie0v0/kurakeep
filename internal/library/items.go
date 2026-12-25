@@ -490,9 +490,11 @@ func (s *Service) nfoFileNameForItem(ctx context.Context, ic *itemContext) strin
 		return "movie.nfo"
 	}
 	otherCount, err := s.db.CountOtherMediaItemsInDir(ctx, ic.item.ID, ic.item.TargetDir, ic.item.TargetDirID)
-	if err != nil || otherCount <= 0 {
+	multiWork := err == nil && otherCount > 0
+	if !multiWork && !strings.EqualFold(strings.TrimSpace(ic.cfg.Artwork.NFOFileMode), config.NFOFileModeVideo) {
 		return "movie.nfo"
 	}
+	primaryName := ""
 	if files, ferr := s.db.ListMediaFiles(ctx, ic.item.ID); ferr == nil {
 		var best *db.MediaFile
 		for i := range files {
@@ -504,17 +506,12 @@ func (s *Service) nfoFileNameForItem(ctx context.Context, ic *itemContext) strin
 				best = f
 			}
 		}
-		if best != nil && strings.TrimSpace(best.FileName) != "" {
-			stem := strings.TrimSuffix(strings.TrimSpace(best.FileName), filepath.Ext(strings.TrimSpace(best.FileName)))
-			if stem != "" {
-				return stem + ".nfo"
-			}
+		if best != nil {
+			primaryName = strings.TrimSpace(best.FileName)
 		}
 	}
-	if fallback := firstNonEmpty(ic.item.Number, ic.item.OriginalNumber); fallback != "" {
-		return fallback + ".nfo"
-	}
-	return "movie.nfo"
+	fallback := firstNonEmpty(ic.item.Number, ic.item.OriginalNumber)
+	return config.ResolveNFOFileName(config.NFOFileModeVideo, primaryName, fallback)
 }
 
 func findNFOAsset(assets []db.MediaAsset) *db.MediaAsset {
@@ -625,15 +622,18 @@ func (s *Service) verifyNFOTargetBeforeOverwrite(ctx context.Context, ic *itemCo
 	}
 	if (mode == config.ArtworkModeCloud || mode == config.ArtworkModeBoth) &&
 		nfoAsset.CloudFileID != "" && ic.item.TargetDir != "" && isSameOrSubPath(nfoAsset.LocalPath, ic.item.TargetDir) {
-		expected := fileIdentity{
-			name:  path.Base(cleanSlash(nfoAsset.LocalPath)),
-			id:    nfoAsset.CloudFileID,
-			size:  nfoAsset.Size,
-			mtime: nfoAsset.Mtime,
-			fp:    nfoAsset.Fingerprint,
-		}
-		if _, err := expected.verify(ctx, ic.client, ic.item.TargetDirID); err != nil {
-			return err
+		assetBase := path.Base(cleanSlash(nfoAsset.LocalPath))
+		if strings.EqualFold(assetBase, nfoFileName) {
+			expected := fileIdentity{
+				name:  assetBase,
+				id:    nfoAsset.CloudFileID,
+				size:  nfoAsset.Size,
+				mtime: nfoAsset.Mtime,
+				fp:    nfoAsset.Fingerprint,
+			}
+			if _, err := expected.verify(ctx, ic.client, ic.item.TargetDirID); err != nil {
+				return err
+			}
 		}
 	}
 	if (mode == config.ArtworkModeLocalStrm || mode == config.ArtworkModeMetadataDir || mode == config.ArtworkModeBoth) &&
@@ -662,6 +662,19 @@ func (s *Service) loadExistingNFOBytes(ctx context.Context, ic *itemContext) []b
 	}
 
 	nfoFileName := s.nfoFileNameForItem(ctx, ic)
+	nfoCandidates := []string{nfoFileName}
+	otherCount, oerr := s.db.CountOtherMediaItemsInDir(ctx, ic.item.ID, ic.item.TargetDir, ic.item.TargetDirID)
+	if oerr == nil && otherCount <= 0 {
+		if !strings.EqualFold(nfoFileName, "movie.nfo") {
+			nfoCandidates = append(nfoCandidates, "movie.nfo")
+		}
+		if nfoAsset != nil && strings.TrimSpace(nfoAsset.LocalPath) != "" {
+			assetBase := path.Base(cleanSlash(nfoAsset.LocalPath))
+			if strings.HasSuffix(strings.ToLower(assetBase), ".nfo") && !slices.ContainsFunc(nfoCandidates, func(c string) bool { return strings.EqualFold(c, assetBase) }) {
+				nfoCandidates = append(nfoCandidates, assetBase)
+			}
+		}
+	}
 	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
 	mode := artworkDeliveryMode(ic.cfg, ic, art)
 
@@ -670,8 +683,10 @@ func (s *Service) loadExistingNFOBytes(ctx context.Context, ic *itemContext) []b
 			return nil
 		}
 		if dir, err := cover.ResolveLocalStrmDir(root, rel); err == nil {
-			if raw, rerr := os.ReadFile(filepath.Join(dir, nfoFileName)); rerr == nil && len(raw) > 0 {
-				return raw
+			for _, cand := range nfoCandidates {
+				if raw, rerr := os.ReadFile(filepath.Join(dir, cand)); rerr == nil && len(raw) > 0 {
+					return raw
+				}
 			}
 		}
 		return nil
@@ -698,10 +713,13 @@ func (s *Service) loadExistingNFOBytes(ctx context.Context, ic *itemContext) []b
 		if err != nil {
 			return nil
 		}
-		for _, e := range entries {
-			if !e.IsDir && strings.EqualFold(e.Name, nfoFileName) {
-				if raw, derr := acc.DownloadBytes(ctx, e.ID, maxScanNFOSize, downloadOptsFromConfig(ic.cfg)); derr == nil && len(raw) > 0 {
-					return raw
+		for _, cand := range nfoCandidates {
+			for _, e := range entries {
+				if !e.IsDir && strings.EqualFold(e.Name, cand) {
+					if raw, derr := acc.DownloadBytes(ctx, e.ID, maxScanNFOSize, downloadOptsFromConfig(ic.cfg)); derr == nil && len(raw) > 0 {
+						return raw
+					}
+					break
 				}
 			}
 		}

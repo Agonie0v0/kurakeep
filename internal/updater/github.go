@@ -30,6 +30,16 @@ type CommitSummary struct {
 	URL      string `json:"url"`
 }
 
+// ReleaseSummary represents a published GitHub release shown in the changelog.
+type ReleaseSummary struct {
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	Body        string `json:"body"`
+	PublishedAt string `json:"published_at"`
+	URL         string `json:"url"`
+	Prerelease  bool   `json:"prerelease,omitempty"`
+}
+
 // EnvStatus describes runtime container and tooling capabilities on the host.
 type EnvStatus struct {
 	InDocker              bool
@@ -44,26 +54,28 @@ type EnvStatus struct {
 
 // CheckResult holds version comparison, release notes, and self-update availability.
 type CheckResult struct {
-	Current               version.Info    `json:"current"`
-	LatestVersion         string          `json:"latest_version"`
-	LatestCommit          string          `json:"latest_commit"`
-	LatestShortCommit     string          `json:"latest_short_commit"`
-	LatestMessage         string          `json:"latest_message"`
-	LatestDate            string          `json:"latest_date"`
-	ReleaseURL            string          `json:"release_url"`
-	Commits               []CommitSummary `json:"commits"`
-	UpdateAvailable       bool            `json:"update_available"`
-	IsDev                 bool            `json:"is_dev"`
-	InDocker              bool            `json:"in_docker"`
-	DockerSocketAvailable bool            `json:"docker_socket_available"`
-	DockerSocketPath      string          `json:"docker_socket_path"`
-	CanSelfUpdate         bool            `json:"can_self_update"`
-	ContainerName         string          `json:"container_name"`
-	CurrentImage          string          `json:"current_image"`
-	FFmpegAvailable       bool            `json:"ffmpeg_available"`
-	UpdateCommand         string          `json:"update_command"`
-	CheckedAt             int64           `json:"checked_at"`
-	Error                 string          `json:"error,omitempty"`
+	Current               version.Info     `json:"current"`
+	LatestVersion         string           `json:"latest_version"`
+	LatestCommit          string           `json:"latest_commit"`
+	LatestShortCommit     string           `json:"latest_short_commit"`
+	LatestMessage         string           `json:"latest_message"`
+	LatestBody            string           `json:"latest_body,omitempty"`
+	LatestDate            string           `json:"latest_date"`
+	ReleaseURL            string           `json:"release_url"`
+	Commits               []CommitSummary  `json:"commits"`
+	Releases              []ReleaseSummary `json:"releases"`
+	UpdateAvailable       bool             `json:"update_available"`
+	IsDev                 bool             `json:"is_dev"`
+	InDocker              bool             `json:"in_docker"`
+	DockerSocketAvailable bool             `json:"docker_socket_available"`
+	DockerSocketPath      string           `json:"docker_socket_path"`
+	CanSelfUpdate         bool             `json:"can_self_update"`
+	ContainerName         string           `json:"container_name"`
+	CurrentImage          string           `json:"current_image"`
+	FFmpegAvailable       bool             `json:"ffmpeg_available"`
+	UpdateCommand         string           `json:"update_command"`
+	CheckedAt             int64            `json:"checked_at"`
+	Error                 string           `json:"error,omitempty"`
 }
 
 type githubCommitResp struct {
@@ -83,9 +95,12 @@ type githubCommitResp struct {
 type githubReleaseResp struct {
 	TagName         string `json:"tag_name"`
 	Name            string `json:"name"`
+	Body            string `json:"body"`
 	HTMLURL         string `json:"html_url"`
 	PublishedAt     string `json:"published_at"`
 	TargetCommitish string `json:"target_commitish"`
+	Draft           bool   `json:"draft"`
+	Prerelease      bool   `json:"prerelease"`
 }
 
 // CheckGitHub compares versioned builds with published versions. Only unversioned
@@ -117,6 +132,7 @@ func CheckGitHub(
 		Current:               current,
 		ReleaseURL:            "https://github.com/" + repo,
 		Commits:               []CommitSummary{},
+		Releases:              []ReleaseSummary{},
 		InDocker:              env.InDocker,
 		DockerSocketAvailable: env.DockerSocketAvailable,
 		DockerSocketPath:      env.DockerSocketPath,
@@ -136,29 +152,31 @@ func CheckGitHub(
 	res.IsDev = !env.InDocker && noCommit
 
 	if local, ok := parseSemver(current.Version); ok {
-		release, remote, err := latestGitHubVersion(reqCtx, httpClient, base, repo)
-		if err != nil {
-			res.Error = fmt.Sprintf("检查 GitHub 发布版本失败: %v", err)
-			return res
-		}
-		res.LatestVersion = strings.TrimSpace(release.TagName)
-		res.LatestMessage = strings.TrimSpace(release.Name)
-		if res.LatestMessage == "" {
-			res.LatestMessage = res.LatestVersion
-		}
-		res.LatestDate = strings.TrimSpace(release.PublishedAt)
-		if url := strings.TrimSpace(release.HTMLURL); url != "" {
-			res.ReleaseURL = url
-		}
-		// GitHub also accepts a branch name as target_commitish.
-		sha := strings.TrimSpace(release.TargetCommitish)
-		if len(sha) == 40 {
-			if _, err := hex.DecodeString(sha); err == nil {
-				res.LatestCommit = sha
-				res.LatestShortCommit = sha[:7]
+		var (
+			release  githubReleaseResp
+			remote   semverVersion
+			hasValid bool
+		)
+		if rel, ver, summaries, found, err := fetchGitHubReleases(reqCtx, httpClient, base, repo); err == nil {
+			res.Releases = summaries
+			if found {
+				release = rel
+				remote = ver
+				hasValid = true
 			}
 		}
-		res.UpdateAvailable = !res.IsDev && compareSemver(local, remote) < 0
+		if !hasValid {
+			var err error
+			release, remote, err = latestGitHubVersion(reqCtx, httpClient, base, repo)
+			if err != nil {
+				res.Error = fmt.Sprintf("检查 GitHub 发布版本失败: %v", err)
+				return res
+			}
+			if len(res.Releases) == 0 && strings.TrimSpace(release.TagName) != "" {
+				res.Releases = []ReleaseSummary{releaseToSummary(release, repo)}
+			}
+		}
+		applyReleaseToCheckResult(&res, release, local, remote)
 		return res
 	}
 
@@ -184,7 +202,106 @@ func CheckGitHub(
 	shortLen := min(len(commit), len(latest.SHA))
 	sameCommit := strings.EqualFold(commit[:shortLen], latest.SHA[:shortLen])
 	res.UpdateAvailable = !res.IsDev && (noCommit || !sameCommit)
+
+	// Best-effort fetch of published releases so dev/unversioned builds can browse version changelogs.
+	if _, _, summaries, _, relErr := fetchGitHubReleases(reqCtx, httpClient, base, repo); relErr == nil && len(summaries) > 0 {
+		res.Releases = summaries
+	}
 	return res
+}
+
+func applyReleaseToCheckResult(res *CheckResult, release githubReleaseResp, local, remote semverVersion) {
+	res.LatestVersion = strings.TrimSpace(release.TagName)
+	res.LatestMessage = strings.TrimSpace(release.Name)
+	if res.LatestMessage == "" {
+		res.LatestMessage = res.LatestVersion
+	}
+	res.LatestBody = normalizeReleaseBody(release.Body)
+	res.LatestDate = strings.TrimSpace(release.PublishedAt)
+	if url := strings.TrimSpace(release.HTMLURL); url != "" {
+		res.ReleaseURL = url
+	}
+	// GitHub also accepts a branch name as target_commitish.
+	sha := strings.TrimSpace(release.TargetCommitish)
+	if len(sha) == 40 {
+		if _, err := hex.DecodeString(sha); err == nil {
+			res.LatestCommit = sha
+			res.LatestShortCommit = sha[:7]
+		}
+	}
+	res.UpdateAvailable = !res.IsDev && compareSemver(local, remote) < 0
+}
+
+func normalizeReleaseBody(raw string) string {
+	return strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+}
+
+func releaseToSummary(release githubReleaseResp, repo string) ReleaseSummary {
+	tag := strings.TrimSpace(release.TagName)
+	name := strings.TrimSpace(release.Name)
+	if name == "" {
+		name = tag
+	}
+	relURL := strings.TrimSpace(release.HTMLURL)
+	if relURL == "" && tag != "" && repo != "" {
+		relURL = "https://github.com/" + repo + "/releases/tag/" + tag
+	}
+	isPre := release.Prerelease
+	if v, ok := parseSemver(tag); ok && v.prerelease != "" {
+		isPre = true
+	}
+	return ReleaseSummary{
+		TagName:     tag,
+		Name:        name,
+		Body:        normalizeReleaseBody(release.Body),
+		PublishedAt: strings.TrimSpace(release.PublishedAt),
+		URL:         relURL,
+		Prerelease:  isPre,
+	}
+}
+
+func fetchGitHubReleases(
+	ctx context.Context,
+	client *http.Client,
+	base, repo string,
+) (githubReleaseResp, semverVersion, []ReleaseSummary, bool, error) {
+	endpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=15", base, repo)
+	var raw []githubReleaseResp
+	if err := fetchGitHubJSON(ctx, client, endpoint, &raw); err != nil {
+		return githubReleaseResp{}, semverVersion{}, []ReleaseSummary{}, false, err
+	}
+
+	summaries := make([]ReleaseSummary, 0, len(raw))
+	var (
+		best    githubReleaseResp
+		bestVer semverVersion
+		hasBest bool
+	)
+	for _, rel := range raw {
+		if rel.Draft {
+			continue
+		}
+		tag := strings.TrimSpace(rel.TagName)
+		if tag == "" {
+			continue
+		}
+		summary := releaseToSummary(rel, repo)
+		summaries = append(summaries, summary)
+
+		if summary.Prerelease {
+			continue
+		}
+		v, ok := parseSemver(tag)
+		if !ok || v.prerelease != "" {
+			continue
+		}
+		if !hasBest || compareSemver(v, bestVer) > 0 {
+			best = rel
+			bestVer = v
+			hasBest = true
+		}
+	}
+	return best, bestVer, summaries, hasBest, nil
 }
 
 var errGitHubNotFound = errors.New("HTTP 404")
