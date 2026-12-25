@@ -544,16 +544,26 @@ export function UpdateSettings({
     [updateCheck?.commits],
   );
   const latestRelease = useMemo<ReleaseSummary | null>(() => {
-    if (releases.length === 0) return null;
-    return releases.find((r) => !r.prerelease) ?? releases[0] ?? null;
-  }, [releases]);
+    if (releases.length > 0) {
+      return releases.find((r) => !r.prerelease) ?? releases[0] ?? null;
+    }
+    if (updateCheck?.latest_body?.trim()) {
+      return {
+        tag_name: updateCheck.latest_version || '',
+        name: updateCheck.latest_message || '',
+        body: updateCheck.latest_body,
+        published_at: updateCheck.latest_date || '',
+        url: updateCheck.release_url || '',
+      };
+    }
+    return null;
+  }, [releases, updateCheck]);
 
   const latestLabel = updateCheck?.latest_version
     ? /^v\d/i.test(updateCheck.latest_version.trim())
       ? formatDisplayVersion(updateCheck.latest_version)
       : updateCheck.latest_version.trim()
     : updateCheck?.latest_short_commit || '';
-  const releaseHref = safeExternalHref(updateCheck?.release_url);
   const repoHref = resolveRepoHref(cur?.repo);
   const progressPct =
     healthPhase === 'ready_reloading'
@@ -760,17 +770,6 @@ export function UpdateSettings({
                 立即更新并重启
               </Button>
             ) : null}
-            {releaseHref ? (
-              <a
-                className="btn btn-sm"
-                href={releaseHref}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Release
-                <ExternalLink size={13} aria-hidden="true" />
-              </a>
-            ) : null}
           </div>
         </div>
       ) : null}
@@ -813,41 +812,6 @@ export function UpdateSettings({
         </div>
       ) : null}
 
-      {!canSelfUpdate ? (
-        <div className="kv u-gap-2" role="note">
-          <InlineRow gap="2" className="t-meta u-warn u-fw-semibold">
-            <CircleAlert size={15} aria-hidden="true" />
-            <span>
-              {inDocker
-                ? '未挂载 /var/run/docker.sock，请使用下方命令更新'
-                : '非 Docker 环境，请使用命令行更新'}
-            </span>
-          </InlineRow>
-          <div className="kk-input-row">
-            <div className="update-cmd-box prism-code-panel">
-              <Terminal
-                size={14}
-                className="u-accent u-shrink-0"
-                aria-hidden="true"
-              />
-              <span className="kk-truncate kk-mono">{updateCmd}</span>
-            </div>
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => void handleCopyCmd()}
-            >
-              {copiedCmd ? (
-                <Check size={14} aria-hidden="true" />
-              ) : (
-                <Copy size={14} aria-hidden="true" />
-              )}
-              {copiedCmd ? '已复制' : '复制命令'}
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
       {latestRelease ? (
         <div className="stack-sm" aria-label="最近更新日志">
           <div className="opt-row">
@@ -855,15 +819,11 @@ export function UpdateSettings({
               <FileText size={14} className="muted" aria-hidden="true" />
               <strong className="t-item">最近更新日志</strong>
             </InlineRow>
-            <a
-              className="text-button t-meta"
-              href={`${repoHref}/releases`}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              全部历史版本
-              <ExternalLink size={12} aria-hidden="true" />
-            </a>
+            {latestRelease.published_at ? (
+              <span className="t-meta kk-mono">
+                发布于 {formatShortTime(latestRelease.published_at)}
+              </span>
+            ) : null}
           </div>
 
           <div
@@ -912,33 +872,6 @@ export function UpdateSettings({
                   <Badge variant="ok">当前版本</Badge>
                 ) : null}
               </div>
-
-              <div
-                className="u-shrink-0"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.5rem',
-                }}
-              >
-                {latestRelease.published_at ? (
-                  <span className="t-meta kk-mono">
-                    {formatShortTime(latestRelease.published_at)}
-                  </span>
-                ) : null}
-                {safeExternalHref(latestRelease.url) ? (
-                  <a
-                    className="text-button t-meta"
-                    href={safeExternalHref(latestRelease.url)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title={`在 GitHub 查看 ${latestRelease.tag_name}`}
-                    aria-label={`在 GitHub 查看 ${latestRelease.tag_name}`}
-                  >
-                    <ExternalLink size={13} aria-hidden="true" />
-                  </a>
-                ) : null}
-              </div>
             </div>
 
             <div
@@ -965,42 +898,63 @@ export function UpdateSettings({
           </div>
           <div className="kv">
             <ul className="update-commit-list">
-              {commits.slice(0, 1).map((c) => {
-                const commitHref = safeExternalHref(c.url);
-                return (
-                  <li key={c.sha} className="update-commit-row">
-                    <div
-                      className="u-min-w-0"
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.5rem',
-                        flex: '1 1 12rem',
-                      }}
-                    >
-                      {commitHref ? (
-                        <a
-                          className="text-button kk-mono u-shrink-0"
-                          href={commitHref}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {c.short_sha}
-                        </a>
-                      ) : (
-                        <span className="kk-mono u-shrink-0">{c.short_sha}</span>
-                      )}
-                      <span className="u-break-word">{c.message}</span>
-                    </div>
-                    {c.date ? (
-                      <span className="t-meta kk-mono u-shrink-0">
-                        {formatShortTime(c.date)}
-                      </span>
-                    ) : null}
-                  </li>
-                );
-              })}
+              {commits.slice(0, 1).map((c) => (
+                <li key={c.sha} className="update-commit-row">
+                  <div
+                    className="u-min-w-0"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      flex: '1 1 12rem',
+                    }}
+                  >
+                    <span className="kk-mono u-shrink-0">{c.short_sha}</span>
+                    <span className="u-break-word">{c.message}</span>
+                  </div>
+                  {c.date ? (
+                    <span className="t-meta kk-mono u-shrink-0">
+                      {formatShortTime(c.date)}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
             </ul>
+          </div>
+        </div>
+      ) : null}
+
+      {!canSelfUpdate ? (
+        <div className="kv u-gap-2" role="note">
+          <InlineRow gap="2" className="t-meta u-warn u-fw-semibold">
+            <CircleAlert size={15} aria-hidden="true" />
+            <span>
+              {inDocker
+                ? '未挂载 /var/run/docker.sock，请使用下方命令更新'
+                : '非 Docker 环境，请使用命令行更新'}
+            </span>
+          </InlineRow>
+          <div className="kk-input-row">
+            <div className="update-cmd-box prism-code-panel">
+              <Terminal
+                size={14}
+                className="u-accent u-shrink-0"
+                aria-hidden="true"
+              />
+              <span className="kk-truncate kk-mono">{updateCmd}</span>
+            </div>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void handleCopyCmd()}
+            >
+              {copiedCmd ? (
+                <Check size={14} aria-hidden="true" />
+              ) : (
+                <Copy size={14} aria-hidden="true" />
+              )}
+              {copiedCmd ? '已复制' : '复制命令'}
+            </Button>
           </div>
         </div>
       ) : null}

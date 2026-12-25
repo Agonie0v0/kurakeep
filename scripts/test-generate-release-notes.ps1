@@ -51,9 +51,9 @@ try {
     Assert-Contains $notes '### 🐛 问题修复' '问题修复分组'
     Assert-Contains $notes '- 修复版本详情默认折叠的问题' '自动归类修复项'
     Assert-Contains $notes '- 修复离线任务状态不刷新' '单行 fix 提交'
-    Assert-Contains $notes '**完整变更记录**：[`v1.0.0...v1.0.1`](https://github.com/Agonie0v0/kurakeep/compare/v1.0.0...v1.0.1)' '中文对比链接'
     Assert-NotContains $notes 'chore(release)' '过滤发布提交'
     Assert-NotContains $notes 'Full Changelog' '不含英文默认文案'
+    Assert-NotContains $notes '/compare/' '日志正文不附带纯跳转对比链接'
 
     Write-Output 'Release notes generation tests passed.'
 } finally {

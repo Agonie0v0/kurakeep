@@ -172,11 +172,6 @@ if (-not $hasAny) {
     }
 }
 
-if (-not [string]::IsNullOrWhiteSpace($prev)) {
-    $outLines.Add('---')
-    $outLines.Add("**完整变更记录**：[``$prev...$targetTag``](https://github.com/$Repo/compare/$prev...$targetTag)")
-}
-
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = $utf8NoBom
-Write-Output ($outLines -join "`n")
+Write-Output (($outLines -join "`n").TrimEnd())
