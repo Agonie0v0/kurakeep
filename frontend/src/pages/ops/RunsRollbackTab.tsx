@@ -82,17 +82,8 @@ export function RunsRollbackTab({
   const onRefreshAllRef = useRef(onRefreshAll);
   onRefreshAllRef.current = onRefreshAll;
 
-  const loadRuns = useCallback(async () => {
-    setRunsLoading(true);
-    try {
-      const res = await api.getRuns(30);
-      setRuns(Array.isArray(res.items) ? res.items : []);
-    } catch (err) {
-      toast.error('加载批次失败', errMsg(err));
-    } finally {
-      setRunsLoading(false);
-    }
-  }, [toast]);
+  const selectedIdRef = useRef<number | null>(selectedId);
+  selectedIdRef.current = selectedId;
 
   const loadActionsForRun = useCallback(
     async (run: RunRecord) => {
@@ -120,6 +111,26 @@ export function RunsRollbackTab({
     },
     [toast],
   );
+
+  const loadRuns = useCallback(async () => {
+    setRunsLoading(true);
+    try {
+      const res = await api.getRuns(30);
+      const list = Array.isArray(res.items) ? res.items : [];
+      setRuns(list);
+      if (list.length > 0) {
+        const curId = selectedIdRef.current;
+        const stillExists = curId !== null && list.some((r) => r.id === curId);
+        if (!stillExists && list[0]) {
+          void loadActionsForRun(list[0]);
+        }
+      }
+    } catch (err) {
+      toast.error('加载批次失败', errMsg(err));
+    } finally {
+      setRunsLoading(false);
+    }
+  }, [toast, loadActionsForRun]);
 
   const rollbackTask = useBgTask('rollback', {
     onFinished: (snap) => {
@@ -400,9 +411,30 @@ export function RunsRollbackTab({
               <span className="badge tnum">{runActions.length} 条</span>
             ) : undefined
           }
-          className="crystal-lens sticky"
+          className={`crystal-lens sticky runs-detail-panel${selectedRun ? ' has-selection' : ''}`}
           flush
         >
+          {selectedRun ? (
+            <div className="runs-detail-summary">
+              <div className="u-flex u-wrap u-items-center u-gap-2">
+                <span className="badge mono">#{selectedRun.id}</span>
+                <span className="t-meta mono tnum">
+                  {formatShortTime(selectedRun.started_at)}
+                </span>
+                <span className="t-meta mono tnum">
+                  耗时 {formatDuration(selectedRun.started_at, selectedRun.finished_at)}
+                </span>
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => onOpenRunLogs(selectedRun.id)}
+              >
+                <FileText size={13} aria-hidden="true" />
+                查看本批日志
+              </Button>
+            </div>
+          ) : null}
           {!selectedRun ? (
             <div className="panel-body">
               <EmptyState
@@ -425,7 +457,8 @@ export function RunsRollbackTab({
               <EmptyState
                 compact
                 icon={<History size={20} />}
-                title="没有文件变更"
+                title="本次整理没有文件变更"
+                description={`跳过 ${selectedRun.skipped_count} · 清理 ${selectedRun.deleted_count} · 操作 ${selectedRun.ops_used}`}
               />
             </div>
           ) : (

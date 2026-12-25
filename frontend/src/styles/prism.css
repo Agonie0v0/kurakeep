@@ -124,7 +124,7 @@
   opacity: 0.72;
 }
 
-/* ---------- Two-Tier Spatial Shell (Wide 1720px / Reading 1240px) ---------- */
+/* ---------- Fluid Multi-Resolution Spatial Shell (1280px..4K, 100%~200% DPI) ---------- */
 .prism-app {
   position: relative;
   z-index: 1;
@@ -132,9 +132,9 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: min(95vw, 1720px);
+  max-width: min(95vw, 2240px);
   margin: 0 auto;
-  padding: clamp(10px, 1.2dvh, 16px) clamp(12px, 1.5vw, 24px) clamp(82px, 8.8dvh, 98px);
+  padding: clamp(10px, 1.2dvh, 16px) clamp(12px, 1.5vw, 26px) clamp(82px, 8.8dvh, 98px);
   overflow-x: clip;
 }
 
@@ -151,16 +151,16 @@
   margin: 0;
 }
 
-/* Shared semantic container helpers for form/reading pages & wide workbenches */
+/* Shared semantic container helpers: scale proportionally across 1080p / 2K / 4K & 100%-200% DPI */
 .prism-reading-shell {
   width: 100%;
-  max-width: 1240px;
+  max-width: min(92vw, 1840px);
   margin-inline: auto;
   min-width: 0;
 }
 .prism-wide-shell {
   width: 100%;
-  max-width: 1480px;
+  max-width: min(95vw, 2160px);
   margin-inline: auto;
   min-width: 0;
 }
@@ -789,6 +789,22 @@
 .prism-app .settings-section.crystal-lens,
 .prism-app .kk-section.crystal-lens {
   padding: 0;
+}
+
+/* Preserve sticky positioning on glass panels (prevent .prism-app .panel position:relative + .sticky top:5rem offset bug) */
+.prism-app .panel.sticky,
+.prism-app .crystal-lens.sticky,
+.prism-app .panel.crystal-lens.sticky {
+  position: sticky;
+  top: calc(var(--prism-top-h, 4.15rem) + 0.875rem);
+}
+@media (max-width: 1280px) {
+  .prism-app .panel.sticky,
+  .prism-app .crystal-lens.sticky,
+  .prism-app .panel.crystal-lens.sticky {
+    position: static;
+    top: auto;
+  }
 }
 
 /* L2 inner surfaces stay calm & non-nested (never double glowing glass) */

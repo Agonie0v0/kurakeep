@@ -184,7 +184,7 @@ jobs:
           build-args: |
             VERSION=${{ steps.release.outputs.tag }}
             COMMIT=${{ steps.release.outputs.release_sha }}
-            BUILD_TIME=${{ github.run_id }}
+            BUILD_TIME=${{ steps.release.outputs.build_time }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Create GitHub Release

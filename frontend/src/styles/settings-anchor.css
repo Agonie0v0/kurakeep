@@ -5,7 +5,7 @@
 /* ==================== 1. 系统设置：左侧 粘性分类栏 + 右侧自适应双栏 ==================== */
 .settings-anchor-page {
   width: 100%;
-  max-width: 1240px;
+  max-width: min(92vw, 1840px);
   margin-inline: auto;
   min-width: 0;
   display: grid;
@@ -18,8 +18,8 @@
 
 .settings-layout {
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr);
-  gap: 1.25rem;
+  grid-template-columns: clamp(208px, 13.5vw, 244px) minmax(0, 1fr);
+  gap: clamp(1rem, 1.3vw, 1.5rem);
   align-items: start;
   min-width: 0;
 }
@@ -490,7 +490,8 @@
 .update-release-body {
   border-top: 1px solid var(--prism-hairline);
   padding: 1rem 1.125rem;
-  max-width: 72ch;
+  width: 100%;
+  min-width: 0;
 }
 
 @media (max-width: 960px) {
@@ -1161,6 +1162,27 @@
   white-space: nowrap;
 }
 
+.runs-table th.u-right,
+.runs-table td.u-right {
+  text-align: right;
+}
+
+.runs-detail-panel.has-selection {
+  min-height: 20rem;
+}
+
+.runs-detail-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.75rem 1.125rem;
+  background: var(--prism-lens-soft, var(--surface-2));
+  border-bottom: 1px solid var(--prism-hairline, var(--line-soft));
+  font-size: 0.8125rem;
+}
+
 .runs-table td {
   padding: 0.6875rem 0.875rem;
   border-bottom: 1px solid var(--prism-hairline, var(--line-soft));
@@ -1517,10 +1539,12 @@
 }
 
 /* 深色磨砂代码/路径面板 & 剥离词高亮 */
-.prism-code-panel {
+.prism-code-panel,
+.update-cmd-box.prism-code-panel {
   padding: 0.75rem 0.875rem;
   border-radius: 0.875rem;
   background: rgba(9, 13, 24, 0.92);
+  border-color: rgba(255, 255, 255, 0.12);
   color: #dce8ff;
   font-family: var(--mono);
   font-size: 0.75rem;

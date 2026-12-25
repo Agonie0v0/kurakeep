@@ -764,7 +764,7 @@
 
 /* ---- Rules Hub Reading Shell ---- */
 .rules-reading-shell {
-  max-width: 1280px;
+  max-width: min(92vw, 1840px);
 }
 
 .stitch-naming-root.is-dirty {

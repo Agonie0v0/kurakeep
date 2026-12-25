@@ -265,8 +265,7 @@ export function HealthCheckTab({ onNavigate }: HealthCheckTabProps) {
 
   return (
     <div
-      className="stack"
-      style={{ maxWidth: 1320, width: '100%', marginInline: 'auto' }}
+      className="stack prism-reading-shell"
       data-testid="ops-health-page"
     >
       <div className="kk-bar">
