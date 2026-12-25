@@ -1023,12 +1023,15 @@
   flex-shrink: 0;
 }
 
+.emby-cast-avatar img,
 .emby-cast-avatar-img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: top center;
+  display: block;
 }
 
 .emby-overview-text {
@@ -2285,11 +2288,18 @@
   border-radius: 50%;
 }
 
-.prism-cover-veil img,
+.prism-cover-veil img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 .prism-avatar-veil img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: top center;
+  display: block;
 }
 
 /* Poster & Backdrop Cards */

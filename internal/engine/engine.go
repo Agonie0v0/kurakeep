@@ -206,6 +206,7 @@ type Engine struct {
 	scraperFactory    func(config.AppConfig) (*scraper.Engine, error)
 	artworkDownloader *artwork.Downloader
 	subtitleRegistry  *subtitle.Registry
+	actorAvatarHook   func(ctx context.Context, names []string, hints map[string]string) map[string]string
 	nowFn             func() time.Time
 	delayOverride     bool
 	delayMin          time.Duration
@@ -322,6 +323,27 @@ func (e *Engine) CoverService() *cover.Service {
 // NewStorageClient builds a storage client using the Engine's configured factory.
 func (e *Engine) NewStorageClient(cfg config.AppConfig) (storage.Client, error) {
 	return e.storageFactory(cfg)
+}
+
+// SetActorAvatarHook registers an optional callback that ensures scraped actors have cached avatars
+// and returns normalized actor name -> avatar_url mappings for NFO rendering.
+func (e *Engine) SetActorAvatarHook(fn func(ctx context.Context, names []string, hints map[string]string) map[string]string) {
+	if e == nil {
+		return
+	}
+	e.stateMu.Lock()
+	e.actorAvatarHook = fn
+	e.stateMu.Unlock()
+}
+
+func (e *Engine) getActorAvatarHook() func(ctx context.Context, names []string, hints map[string]string) map[string]string {
+	if e == nil {
+		return nil
+	}
+	e.stateMu.RLock()
+	fn := e.actorAvatarHook
+	e.stateMu.RUnlock()
+	return fn
 }
 
 // Start launches the background scheduler and SSE heartbeat goroutines.

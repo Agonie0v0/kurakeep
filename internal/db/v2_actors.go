@@ -32,10 +32,12 @@ type Actor struct {
 
 // MediaActorLink represents an actor association for a media item.
 type MediaActorLink struct {
-	ActorID   int64  `json:"actor_id"`
-	Name      string `json:"name"`
-	RoleName  string `json:"role_name"`
-	SortOrder int    `json:"sort_order"`
+	ActorID     int64  `json:"actor_id"`
+	Name        string `json:"name"`
+	RoleName    string `json:"role_name"`
+	SortOrder   int    `json:"sort_order"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+	AvatarCache string `json:"avatar_cache,omitempty"`
 }
 
 // ActorConflict describes two or more actor records with overlapping normalized names or aliases.
@@ -529,7 +531,7 @@ func (d *DB) ListMediaActors(ctx context.Context, mediaItemID int64) ([]MediaAct
 
 	rows, err := sqlDB.QueryContext(
 		ctx,
-		`SELECT ma.actor_id, a.name, ma.role_name, ma.sort_order
+		`SELECT ma.actor_id, a.name, ma.role_name, ma.sort_order, a.avatar_url, a.avatar_cache
 		FROM media_actors ma
 		JOIN actors a ON a.id = ma.actor_id
 		WHERE ma.media_item_id = ?
@@ -544,7 +546,7 @@ func (d *DB) ListMediaActors(ctx context.Context, mediaItemID int64) ([]MediaAct
 	out := make([]MediaActorLink, 0)
 	for rows.Next() {
 		var ln MediaActorLink
-		if err := rows.Scan(&ln.ActorID, &ln.Name, &ln.RoleName, &ln.SortOrder); err != nil {
+		if err := rows.Scan(&ln.ActorID, &ln.Name, &ln.RoleName, &ln.SortOrder, &ln.AvatarURL, &ln.AvatarCache); err != nil {
 			return nil, fmt.Errorf("scan media actor: %w", err)
 		}
 		out = append(out, ln)

@@ -346,3 +346,65 @@ func TestMergeLockedFieldAliases(t *testing.T) {
 		t.Fatalf("locked year failed: release_date=%q", resYear.Movie.ReleaseDate)
 	}
 }
+
+func TestMergeActorAvatarsPriorityAndAliases(t *testing.T) {
+	srcs := []Source{
+		src("JAVBUS", metadata.Movie{
+			ID:          "SSIS-001",
+			Number:      "SSIS-001",
+			Title:       "新人NO.1STYLE 三上悠亜AVデビュー",
+			Actors:      []string{"Yua Mikami", "河北彩花"},
+			ReleaseDate: "2023-05-01",
+			ActorAvatars: map[string]string{
+				"Yua Mikami": "https://javbus.example/yua.jpg",
+				"河北彩花":       "https://javbus.example/saika.jpg",
+			},
+		}),
+		src("AVBASE", metadata.Movie{
+			ID:          "ssis-001",
+			Number:      "SSIS-001",
+			Title:       "新人NO.1STYLE 三上悠亜AVデビュー",
+			Actors:      []string{"三上悠亜", "橋本ありな"},
+			ReleaseDate: "2023-05-01",
+			ActorAvatars: map[string]string{
+				"三上悠亜": "https://avbase.example/yua-high.jpg",
+				"橋本ありな": "https://avbase.example/arina.jpg",
+			},
+		}),
+	}
+	cfg := Config{
+		ProviderPriority: []string{"AVBASE", "JAVBUS"},
+		ActorAliasMap:    map[string]string{"Yua Mikami": "三上悠亜"},
+	}
+	res := Merge(context.Background(), cfg, Input{
+		Identity: metadata.NewIdentity("SSIS-001"),
+		Sources:  srcs,
+	})
+	if res.Conflict {
+		t.Fatalf("unexpected conflict: %s", res.ConflictReason)
+	}
+	got := res.Movie.ActorAvatars
+	if len(got) != 3 {
+		t.Fatalf("expected 3 merged actor avatars, got %+v", got)
+	}
+	// AVBASE has higher priority than JAVBUS so 三上悠亜 keeps AVBASE URL despite alias match from JAVBUS.
+	if got["三上悠亜"] != "https://avbase.example/yua-high.jpg" {
+		t.Fatalf("三上悠亜 = %q, want AVBASE URL", got["三上悠亜"])
+	}
+	// JAVBUS fills in 河北彩花 which AVBASE lacked.
+	if got["河北彩花"] != "https://javbus.example/saika.jpg" {
+		t.Fatalf("河北彩花 = %q, want JAVBUS fallback URL", got["河北彩花"])
+	}
+	if got["橋本ありな"] != "https://avbase.example/arina.jpg" {
+		t.Fatalf("橋本ありな = %q, want AVBASE URL", got["橋本ありな"])
+	}
+
+	// When no source provides avatars, ActorAvatars remains nil.
+	emptyRes := Merge(context.Background(), Config{}, Input{
+		Identity: metadata.NewIdentity("SSIS-001"),
+		Sources:  baseSources(),
+	})
+	if emptyRes.Movie.ActorAvatars != nil {
+		t.Fatalf("expected nil ActorAvatars when sources have none, got %+v", emptyRes.Movie.ActorAvatars)
+	}
+}

@@ -160,3 +160,50 @@ func TestAvbaseMatchURL(t *testing.T) {
 		}
 	}
 }
+
+func TestAvbaseGetMovieActorAvatars(t *testing.T) {
+	const detailWithAvatars = `<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"work":{
+"work_id":"ssis-900","prefix":"SSIS-900","title":"SSIS-900 Avatar Test","min_date":"2024-05-01",
+"casts":[
+  {"name":"三上悠亜","image_url":"/talents/yua.jpg"},
+  {"actor":{"name":"河北彩花","image_url":"https://img.example.com/saika.jpg"}},
+  {"name":"橋本ありな"},
+  {"name":"PlaceholderCast","thumb":"/img/noimage.jpg"}
+],
+"products":[
+  {"id":"dmm:ssis00900","image_url":"https://img.example.com/cover.jpg",
+   "casts":[
+     {"name":"三上悠亜","avatar_url":"https://img.example.com/should-not-override.jpg"},
+     {"name":"橋本ありな","avatar_url":"https://img.example.com/arina.jpg"}
+   ]}
+]
+}}}}</script></body></html>`
+
+	s := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/works/ssis-900" {
+			_, _ = w.Write([]byte(detailWithAvatars))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	p := NewAvbase(Options{BaseURL: s.URL})
+	m, err := p.GetMovie(context.Background(), "ssis-900")
+	if err != nil {
+		t.Fatalf("GetMovie: %v", err)
+	}
+	if len(m.ActorAvatars) != 3 {
+		t.Fatalf("expected 3 actor avatars, got %+v", m.ActorAvatars)
+	}
+	if got := m.ActorAvatars["三上悠亜"]; got != s.URL+"/talents/yua.jpg" {
+		t.Fatalf("三上悠亜 avatar = %q, want %q", got, s.URL+"/talents/yua.jpg")
+	}
+	if got := m.ActorAvatars["河北彩花"]; got != "https://img.example.com/saika.jpg" {
+		t.Fatalf("河北彩花 avatar = %q", got)
+	}
+	if got := m.ActorAvatars["橋本ありな"]; got != "https://img.example.com/arina.jpg" {
+		t.Fatalf("橋本ありな avatar (from products.casts fallback) = %q", got)
+	}
+	if _, ok := m.ActorAvatars["PlaceholderCast"]; ok {
+		t.Fatalf("placeholder avatar should be filtered: %+v", m.ActorAvatars)
+	}
+}

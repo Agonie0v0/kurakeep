@@ -562,10 +562,12 @@ export function HistoryDetailContent({
     setSavingTags(false);
   }, [activeKey]);
 
+  const itemTagsKey = item ? JSON.stringify(safeParseJsonArray<string>(item.user_tags)) : '';
+
   useEffect(() => {
     setRating(item?.user_rating ?? 0);
-    setTags(item ? safeParseJsonArray<string>(item.user_tags) : []);
-  }, [item]);
+    setTags(itemTagsKey ? (JSON.parse(itemTagsKey) as string[]) : []);
+  }, [item?.id, item?.user_rating, itemTagsKey]);
 
   useEffect(() => {
     if (embyServerUrl) {
@@ -1524,15 +1526,17 @@ export function HistoryDetailDrawer({
   onSelectActor,
 }: HistoryDetailDrawerProps) {
   const open = item !== null || (embyItem !== null && embyItem !== undefined);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

@@ -131,6 +131,7 @@ func TestMediaLibraryEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv)
+	t.Cleanup(srv.Close)
 	t.Cleanup(ts.Close)
 
 	jar, _ := cookiejar.New(nil)
@@ -391,6 +392,7 @@ func TestMediaNFODeliveryStatusAndIndexedOnlyRootDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv)
+	t.Cleanup(srv.Close)
 	t.Cleanup(ts.Close)
 
 	env := &testEnv{db: database, srv: srv, httpTS: ts, client: newJarClient(t)}
@@ -523,6 +525,7 @@ func TestMediaRootEditAndNFOMultiWorkAndRetryPreservation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv)
+	t.Cleanup(srv.Close)
 	t.Cleanup(ts.Close)
 
 	env := &testEnv{db: database, srv: srv, httpTS: ts, client: newJarClient(t)}
@@ -635,6 +638,7 @@ func TestMediaV204DeletePreviewStaleBudgetAndQueryConfirm(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv)
+	t.Cleanup(srv.Close)
 	t.Cleanup(ts.Close)
 
 	env := &testEnv{db: database, srv: srv, httpTS: ts, client: newJarClient(t)}
@@ -780,6 +784,7 @@ func TestMediaV204StorageMismatch409AndCrossRootReorganize(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv)
+	t.Cleanup(srv.Close)
 	t.Cleanup(ts.Close)
 
 	env := &testEnv{db: database, srv: srv, httpTS: ts, client: newJarClient(t)}
@@ -975,6 +980,7 @@ func TestMediaLibraryV207SecurityCropFilterAndBackfillAsync(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := httptest.NewServer(srv)
+	t.Cleanup(srv.Close)
 	t.Cleanup(ts.Close)
 
 	jar, _ := cookiejar.New(nil)

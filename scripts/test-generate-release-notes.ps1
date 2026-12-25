@@ -55,6 +55,11 @@ try {
     Assert-NotContains $notes 'Full Changelog' '不含英文默认文案'
     Assert-NotContains $notes '/compare/' '日志正文不附带纯跳转对比链接'
 
+    $workflowPath = Join-Path $repo '.github/workflows/docker.yml'
+    $workflowActiveLines = (Get-Content -LiteralPath $workflowPath | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+    Assert-Contains $workflowActiveLines './scripts/generate-release-notes.ps1' 'CI 工作流必须使用中文更新日志脚本'
+    Assert-NotContains $workflowActiveLines '--generate-notes' 'CI 工作流禁止回退到 GitHub 英文自动日志'
+
     Write-Output 'Release notes generation tests passed.'
 } finally {
     $resolved = (Resolve-Path -LiteralPath $sandbox).ProviderPath

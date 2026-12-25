@@ -583,23 +583,42 @@ export function MediaIndexView({
     }
   };
 
-  const handleItemUpdated = (updatedItem: MediaItem) => {
-    setCoverBusts((prev) => ({ ...prev, [updatedItem.id]: Date.now() }));
-    update((prev) => ({
-      ...prev,
-      items: prev.items.map((it) => (it.id === updatedItem.id ? updatedItem : it)),
-    }));
-  };
+  const handleItemUpdated = useCallback(
+    (updatedItem: MediaItem) => {
+      setCoverBusts((prev) => ({ ...prev, [updatedItem.id]: Date.now() }));
+      update((prev) => ({
+        ...prev,
+        items: prev.items.map((it) => (it.id === updatedItem.id ? updatedItem : it)),
+      }));
+    },
+    [update],
+  );
 
-  const handleItemDeleted = (deletedId: number) => {
-    setSelectedIds((prev) => {
-      if (!prev.has(deletedId)) return prev;
-      const next = new Set(prev);
-      next.delete(deletedId);
-      return next;
-    });
-    reload();
-  };
+  const handleItemDeleted = useCallback(
+    (deletedId: number) => {
+      setSelectedIds((prev) => {
+        if (!prev.has(deletedId)) return prev;
+        const next = new Set(prev);
+        next.delete(deletedId);
+        return next;
+      });
+      reload();
+    },
+    [reload],
+  );
+
+  const handleCloseDetail = useCallback(() => {
+    setActiveItemId(null);
+  }, []);
+
+  const handleCancelSwitchDetail = useCallback((currentId: number) => {
+    setActiveItemId(currentId);
+  }, []);
+
+  const handleSelectActorFromDetail = useCallback((name: string) => {
+    setActor(name);
+    setPage(1);
+  }, []);
 
   const renderTile = (item: MediaItem, variant: 'poster' | 'backdrop') => {
     const isChecked = selectedIds.has(item.id);
@@ -1331,14 +1350,11 @@ export function MediaIndexView({
 
       <MediaDetailDrawer
         itemId={activeItemId}
-        onClose={() => setActiveItemId(null)}
-        onCancelSwitch={(currentId) => setActiveItemId(currentId)}
+        onClose={handleCloseDetail}
+        onCancelSwitch={handleCancelSwitchDetail}
         onItemUpdated={handleItemUpdated}
         onItemDeleted={handleItemDeleted}
-        onSelectActor={(name) => {
-          setActor(name);
-          setPage(1);
-        }}
+        onSelectActor={handleSelectActorFromDetail}
       />
 
       <ConfirmDialog

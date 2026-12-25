@@ -48,19 +48,52 @@ func avbaseMap(v any) map[string]any { m, _ := v.(map[string]any); return m }
 
 func avbaseArr(v any) []any { a, _ := v.([]any); return a }
 
-// avbaseName reads a string, or the name of an object ({"name": ...}).
+// avbaseName reads a string, or the name of an object ({"name": ...} or {"actor": {"name": ...}}).
 func avbaseName(v any) string {
 	switch x := v.(type) {
 	case string:
 		return strings.TrimSpace(x)
 	case map[string]any:
-		return avbaseStr(x, "name", "title")
+		if s := avbaseStr(x, "name", "title"); s != "" {
+			return s
+		}
+		if actor := avbaseMap(x["actor"]); actor != nil {
+			return avbaseStr(actor, "name", "title")
+		}
 	case []any:
 		if len(x) > 0 {
 			return avbaseName(x[0])
 		}
 	}
 	return ""
+}
+
+func (p *Avbase) collectCastAvatars(v any, dst map[string]string) {
+	for _, e := range avbaseArr(v) {
+		c := avbaseMap(e)
+		if c == nil {
+			continue
+		}
+		actorObj := avbaseMap(c["actor"])
+		name := avbaseStr(c, "name", "title")
+		if name == "" && actorObj != nil {
+			name = avbaseStr(actorObj, "name", "title")
+		}
+		if name == "" {
+			continue
+		}
+		if _, exists := dst[name]; exists {
+			continue
+		}
+		rawImg := avbaseStr(c, "image_url", "thumb", "avatar_url", "image")
+		if rawImg == "" && actorObj != nil {
+			rawImg = avbaseStr(actorObj, "image_url", "thumb", "avatar_url", "image")
+		}
+		absImg := p.Abs(rawImg)
+		if !isPlaceholderActorAvatar(absImg) {
+			dst[name] = absImg
+		}
+	}
 }
 
 func avbaseNames(v any) []string {
@@ -295,12 +328,16 @@ func (p *Avbase) movieFromWork(id, home string, w map[string]any) *metadata.Movi
 		Actors:      avbaseNames(w["casts"]), Genres: avbaseNames(w["genres"]),
 		Director: avbaseName(w["director"]), Maker: avbaseName(w["maker"]), Label: avbaseName(w["label"]), Series: avbaseName(w["series"]),
 	}
+	actorAvatars := make(map[string]string)
+	p.collectCastAvatars(w["casts"], actorAvatars)
+
 	var samples, genres []string
 	for _, e := range avbaseArr(w["products"]) {
 		pr := avbaseMap(e)
 		if pr == nil {
 			continue
 		}
+		p.collectCastAvatars(pr["casts"], actorAvatars)
 		if title == "" {
 			title = avbaseStr(pr, "title")
 		}
@@ -355,6 +392,9 @@ func (p *Avbase) movieFromWork(id, home string, w map[string]any) *metadata.Movi
 	m.Tags = append([]string(nil), m.Genres...)
 	if m.Actors == nil {
 		m.Actors = []string{}
+	}
+	if len(actorAvatars) > 0 {
+		m.ActorAvatars = actorAvatars
 	}
 	if m.ThumbURL == "" {
 		m.ThumbURL = m.CoverURL

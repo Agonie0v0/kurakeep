@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { ArtCoverSources } from '../../components/HistoryDetailDrawer';
+import { OpticVeil } from '../../components/OpticVeil';
 import { useToast } from '../../components/Toast';
 import {
   Badge,
@@ -37,6 +38,7 @@ import {
 } from '../../components/ui';
 import {
   api,
+  buildActorAvatarUrl,
   buildCnCoverUrl,
   buildEmbyImageUrl,
   buildMediaArtworkUrl,
@@ -55,6 +57,7 @@ import { paletteForKey } from '../../lib/prism-bus';
 import { safeExternalHref } from '../../lib/url';
 import type {
   FieldTrace,
+  MediaActorLink,
   MediaDetail,
   MediaItem,
   MediaItemMetaUpdate,
@@ -266,6 +269,63 @@ function FieldLabelWithLockAndTrace({
   );
 }
 
+function DetailActorChipAvatar({
+  name,
+  link,
+  bust,
+}: {
+  name: string;
+  link?: MediaActorLink;
+  bust?: number;
+}) {
+  const hasCandidate = Boolean(
+    link && link.actor_id > 0 && (link.avatar_cache || link.avatar_url),
+  );
+  const [step, setStep] = useState<'local' | 'remote' | 'none'>(
+    hasCandidate ? 'local' : 'none',
+  );
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setStep(hasCandidate ? 'local' : 'none');
+    setLoaded(false);
+  }, [hasCandidate, link?.actor_id, link?.avatar_cache, link?.avatar_url, bust]);
+
+  const src =
+    step === 'none' || !link || link.actor_id <= 0
+      ? null
+      : step === 'local'
+        ? buildActorAvatarUrl(link.actor_id, bust)
+        : link.avatar_url || null;
+
+  return (
+    <span className={`emby-cast-avatar art-${artIndexFor(name)}`} aria-hidden="true">
+      {src ? (
+        <OpticVeil mini className="prism-avatar-veil">
+          <img
+            src={src}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            className="emby-cast-avatar-img"
+            onLoad={() => setLoaded(true)}
+            onError={() => {
+              setLoaded(false);
+              if (step === 'local' && link?.avatar_url) {
+                setStep('remote');
+              } else {
+                setStep('none');
+              }
+            }}
+          />
+        </OpticVeil>
+      ) : null}
+      {!loaded ? <span>{name.slice(0, 1)}</span> : null}
+    </span>
+  );
+}
+
 export interface MediaDetailDrawerProps {
   itemId: number | null;
   onClose: () => void;
@@ -285,6 +345,17 @@ export function MediaDetailDrawer({
 }: MediaDetailDrawerProps) {
   const toast = useToast();
   const { getMeta } = useCategories();
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const onCancelSwitchRef = useRef(onCancelSwitch);
+  onCancelSwitchRef.current = onCancelSwitch;
+  const onItemUpdatedRef = useRef(onItemUpdated);
+  onItemUpdatedRef.current = onItemUpdated;
+  const onItemDeletedRef = useRef(onItemDeleted);
+  onItemDeletedRef.current = onItemDeleted;
+  const onSelectActorRef = useRef(onSelectActor);
+  onSelectActorRef.current = onSelectActor;
 
   const [displayedItemId, setDisplayedItemId] = useState<number | null>(itemId);
   const [activeTab, setActiveTab] = useState<DetailTab>('meta');
@@ -529,7 +600,7 @@ export function MediaDetailDrawer({
         setDetail(res);
         syncFormFromDetail(res, prevItem);
         if (opts?.notifyUpdated) {
-          onItemUpdated?.(res.item);
+          onItemUpdatedRef.current?.(res.item);
         }
       } catch (err) {
         if (signal?.aborted) return;
@@ -538,7 +609,7 @@ export function MediaDetailDrawer({
         if (!signal?.aborted) setLoading(false);
       }
     },
-    [onItemUpdated, syncFormFromDetail],
+    [syncFormFromDetail],
   );
 
   const metaDirty = useMemo(() => {
@@ -703,23 +774,20 @@ export function MediaDetailDrawer({
     }
     bypassUnsavedRef.current = true;
     setDisplayedItemId(null);
-    onClose();
-  }, [onClose]);
+    onCloseRef.current();
+  }, []);
 
-  const requestSelectActor = useCallback(
-    (name: string) => {
-      if (!onSelectActor) return;
-      if (hasUnsavedChangesRef.current) {
-        setUnsavedConfirm({ kind: 'actor', actor: name });
-        return;
-      }
-      bypassUnsavedRef.current = true;
-      setDisplayedItemId(null);
-      onSelectActor(name);
-      onClose();
-    },
-    [onClose, onSelectActor],
-  );
+  const requestSelectActor = useCallback((name: string) => {
+    if (!onSelectActorRef.current) return;
+    if (hasUnsavedChangesRef.current) {
+      setUnsavedConfirm({ kind: 'actor', actor: name });
+      return;
+    }
+    bypassUnsavedRef.current = true;
+    setDisplayedItemId(null);
+    onSelectActorRef.current(name);
+    onCloseRef.current();
+  }, []);
 
   useEffect(() => {
     if (!displayedItemId) return;
@@ -744,6 +812,17 @@ export function MediaDetailDrawer({
     }
   }, [detail]);
 
+  const actorLinkMap = useMemo(() => {
+    const map = new Map<string, MediaActorLink>();
+    for (const link of detail?.actors ?? []) {
+      const key = (link.name || '').trim().toLowerCase();
+      if (key && !map.has(key)) {
+        map.set(key, link);
+      }
+    }
+    return map;
+  }, [detail?.actors]);
+
   if (!displayedItemId) return null;
 
   const item = detail?.item ?? null;
@@ -767,7 +846,7 @@ export function MediaDetailDrawer({
       setNfoLoadedItemId(null);
       setNfoError('');
     }
-    onItemUpdated?.(next.item);
+    onItemUpdatedRef.current?.(next.item);
   };
 
   const toggleFieldLock = (key: string) => {
@@ -828,7 +907,7 @@ export function MediaDetailDrawer({
     const action = unsavedConfirm;
     setUnsavedConfirm(null);
     if (action?.kind === 'switch' && displayedItemId !== null) {
-      onCancelSwitch?.(displayedItemId);
+      onCancelSwitchRef.current?.(displayedItemId);
     }
   };
 
@@ -847,20 +926,20 @@ export function MediaDetailDrawer({
       setDisplayedItemId(action.nextItemId);
       if (action.nextItemId === null) {
         bypassUnsavedRef.current = true;
-        onClose();
+        onCloseRef.current();
       }
       return;
     }
     if (action.kind === 'actor') {
       bypassUnsavedRef.current = true;
       setDisplayedItemId(null);
-      onSelectActor?.(action.actor);
-      onClose();
+      onSelectActorRef.current?.(action.actor);
+      onCloseRef.current();
       return;
     }
     bypassUnsavedRef.current = true;
     setDisplayedItemId(null);
-    onClose();
+    onCloseRef.current();
   };
 
   const handleSaveMeta = async (e?: FormEvent) => {
@@ -920,7 +999,7 @@ export function MediaDetailDrawer({
         setNfoLoadedItemId(null);
         setNfoError('');
       }
-      onItemUpdated?.(updated.item);
+      onItemUpdatedRef.current?.(updated.item);
     } catch (err) {
       setUserRating(prev);
       toast.error('更新评分失败', err instanceof Error ? err.message : undefined);
@@ -948,7 +1027,7 @@ export function MediaDetailDrawer({
         setNfoLoadedItemId(null);
         setNfoError('');
       }
-      onItemUpdated?.(updated.item);
+      onItemUpdatedRef.current?.(updated.item);
     } catch (err) {
       setUserTags(prevTags);
       toast.error('添加标签失败', err instanceof Error ? err.message : undefined);
@@ -968,7 +1047,7 @@ export function MediaDetailDrawer({
         setNfoLoadedItemId(null);
         setNfoError('');
       }
-      onItemUpdated?.(updated.item);
+      onItemUpdatedRef.current?.(updated.item);
     } catch (err) {
       setUserTags(prevTags);
       toast.error('删除标签失败', err instanceof Error ? err.message : undefined);
@@ -1295,22 +1374,24 @@ export function MediaDetailDrawer({
                       <div className="emby-section-block">
                         <span className="t-label">点击演员筛选媒体库</span>
                         <div className="emby-cast-list">
-                          {item.actors.map((name) => (
-                            <button
-                              key={name}
-                              type="button"
-                              className="emby-cast-btn"
-                              onClick={() => requestSelectActor(name)}
-                            >
-                              <span
-                                className={`emby-cast-avatar art-${artIndexFor(name)}`}
-                                aria-hidden="true"
+                          {item.actors.map((name) => {
+                            const link = actorLinkMap.get(name.trim().toLowerCase());
+                            return (
+                              <button
+                                key={name}
+                                type="button"
+                                className="emby-cast-btn"
+                                onClick={() => requestSelectActor(name)}
                               >
-                                {name.slice(0, 1)}
-                              </span>
-                              <span>{name}</span>
-                            </button>
-                          ))}
+                                <DetailActorChipAvatar
+                                  name={name}
+                                  link={link}
+                                  bust={artBust}
+                                />
+                                <span>{name}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
                     ) : null}
@@ -1724,8 +1805,8 @@ export function MediaDetailDrawer({
                     onItemDeleted={(deletedId) => {
                       bypassUnsavedRef.current = true;
                       setDisplayedItemId(null);
-                      onItemDeleted?.(deletedId);
-                      onClose();
+                      onItemDeletedRef.current?.(deletedId);
+                      onCloseRef.current();
                     }}
                     onConfirmDeleteOpenChange={setDeleteConfirmOpen}
                   />

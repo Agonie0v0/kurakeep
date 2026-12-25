@@ -88,6 +88,8 @@ type Options struct {
 	Prober Prober
 	// SubtitleRegistry builds the online subtitle registry (default: from cfg.Subtitle).
 	SubtitleRegistry func(cfg config.AppConfig) *subtitle.Registry
+	// ActorAvatarHook ensures scraped actors have cached avatars and returns normalized-name -> avatar_url mappings.
+	ActorAvatarHook func(ctx context.Context, names []string, hints map[string]string) map[string]string
 	// FFmpegPath is used by the playback command builder (default "ffmpeg").
 	FFmpegPath string
 	// WatchTickInterval overrides how often StartScheduler polls library_roots (default 10s).
@@ -102,8 +104,10 @@ type Service struct {
 	cover          *cover.Service
 	storageFactory func(config.AppConfig) (storage.Client, error)
 	opts           Options
-	customImages   bool
-	customTrailers bool
+	customImages    bool
+	customTrailers  bool
+	actorHookMu     sync.RWMutex
+	actorAvatarHook func(ctx context.Context, names []string, hints map[string]string) map[string]string
 
 	scanMu   sync.Mutex
 	scanning map[int64]context.CancelFunc // nil reserves a root for deletion or reorganization
@@ -161,6 +165,7 @@ func New(d *db.DB, coverSvc *cover.Service, storageFactory func(config.AppConfig
 		opts:             opts,
 		customImages:     customImages,
 		customTrailers:   customTrailers,
+		actorAvatarHook:  opts.ActorAvatarHook,
 		scanning:         map[int64]context.CancelFunc{},
 		schedLastAttempt: map[int64]int64{},
 		schedRootLocks:   map[int64]*sync.Mutex{},
@@ -189,6 +194,35 @@ func (s *Service) effectiveArtworkDownloader(cfg config.AppConfig) *artwork.Down
 		return nil
 	}
 	return artwork.SharedDownloaderForProxy(cfg.Scraper.ProxyURL)
+}
+
+// SetActorAvatarHook registers an optional callback that ensures scraped actors have cached avatars
+// and returns normalized-name -> avatar_url mappings for NFO rendering.
+func (s *Service) SetActorAvatarHook(fn func(ctx context.Context, names []string, hints map[string]string) map[string]string) {
+	if s == nil {
+		return
+	}
+	s.actorHookMu.Lock()
+	s.actorAvatarHook = fn
+	s.actorHookMu.Unlock()
+}
+
+func (s *Service) ensureActorAvatars(ctx context.Context, names []string, hints map[string]string) map[string]string {
+	if s == nil || len(names) == 0 {
+		return nil
+	}
+	s.actorHookMu.RLock()
+	fn := s.actorAvatarHook
+	s.actorHookMu.RUnlock()
+	if fn == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	return fn(hctx, names, hints)
 }
 
 func (s *Service) now() time.Time { return s.opts.Now() }

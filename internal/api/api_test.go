@@ -302,6 +302,7 @@ func setupTestEnvWithOptions(t *testing.T, opts ...ServerOption) *testEnv {
 	if err != nil {
 		t.Fatalf("NewServer error = %v", err)
 	}
+	t.Cleanup(srv.Close)
 	ts := httptest.NewServer(srv)
 	t.Cleanup(ts.Close)
 

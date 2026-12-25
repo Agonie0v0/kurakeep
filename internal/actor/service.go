@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
@@ -56,6 +58,26 @@ type Service struct {
 	syncStatus EmbySyncStatus
 	syncCancel context.CancelFunc
 	syncDoneCh chan struct{}
+
+	avatarMu     sync.Mutex
+	avatarStatus ActorAvatarScrapeStatus
+	avatarCancel context.CancelFunc
+	avatarDoneCh chan struct{}
+
+	gfriendsMu       sync.Mutex
+	gfriendsCache    *gfriendsIndex
+	gfriendsFetched  time.Time
+	gfriendsSource   string
+	gfriendsFailedAt time.Time
+	gfriendsFailKey  string
+	gfriendsLoading  chan struct{}
+
+	avatarClientMu   sync.RWMutex
+	avatarHTTPClient *http.Client
+	avatarEndpoints  AvatarScraperEndpoints
+
+	bgAvatarWG  sync.WaitGroup
+	bgAvatarSem chan struct{}
 }
 
 // New constructs a Service with explicit dependencies.
@@ -76,6 +98,8 @@ func New(
 		storageFactory: storage.NewClientFromConfig,
 		dataDir:        dir,
 		syncStatus:     EmbySyncStatus{Errors: []string{}},
+		avatarStatus:   ActorAvatarScrapeStatus{Errors: []string{}, Providers: []string{}},
+		bgAvatarSem:    make(chan struct{}, 2),
 	}
 }
 

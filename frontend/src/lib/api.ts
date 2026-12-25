@@ -1,6 +1,10 @@
 import type { AppearanceProfile, SharedAppearance } from './theme-presets';
 import type {
   APIKeyInfo,
+  ActorAvatarProvider,
+  ActorAvatarScrapeOptions,
+  ActorAvatarScrapeResult,
+  ActorAvatarScrapeStatus,
   ActorConflict,
   ActorDetail,
   ActorInput,
@@ -1400,6 +1404,26 @@ export const api = {
     request<{ ok: boolean; status: EmbySyncStatus }>('/api/actors/emby-sync/cancel', {
       method: 'POST',
     }),
+  scrapeActorAvatar: (
+    id: number,
+    opts?: { providers?: ActorAvatarProvider[]; force?: boolean },
+  ) =>
+    request<ActorAvatarScrapeResult>(`/api/actors/${id}/scrape-avatar`, {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  startActorAvatarScrape: (opts?: ActorAvatarScrapeOptions) =>
+    request<ActorAvatarScrapeStatus>('/api/actors/avatar-scrape', {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  getActorAvatarScrapeStatus: () =>
+    request<ActorAvatarScrapeStatus>('/api/actors/avatar-scrape/status'),
+  cancelActorAvatarScrape: () =>
+    request<{ ok: boolean; status: ActorAvatarScrapeStatus }>(
+      '/api/actors/avatar-scrape/cancel',
+      { method: 'POST' },
+    ),
 
   // Replacement management
   listReplacementRecords: (params?: {

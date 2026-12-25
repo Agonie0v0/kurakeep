@@ -252,14 +252,33 @@ func (p *Javbus) GetMovie(ctx context.Context, id string) (*metadata.Movie, erro
 	}
 	m.Tags = append([]string(nil), m.Genres...)
 	var actors []string
+	actorAvatars := make(map[string]string)
 	for _, a := range FindAll(doc, Class("star-name")) {
 		if t := FirstNonEmpty(Attr(Find(a, Tag("a")), "title"), Text(a)); t != "" {
 			actors = append(actors, t)
 		}
 	}
+	for _, box := range FindAll(doc, Class("avatar-box")) {
+		img := Find(box, Tag("img"))
+		name := FirstNonEmpty(Text(Find(box, Tag("span"))), Attr(img, "title"), Attr(img, "alt"), Text(box))
+		if name == "" {
+			continue
+		}
+		actors = append(actors, name)
+		rawSrc := FirstNonEmpty(Attr(img, "src"), Attr(img, "data-src"))
+		absSrc := p.Abs(rawSrc)
+		if !isPlaceholderActorAvatar(absSrc) {
+			if _, exists := actorAvatars[name]; !exists {
+				actorAvatars[name] = absSrc
+			}
+		}
+	}
 	m.Actors = metadata.UniqueStrings(actors)
 	if m.Actors == nil {
 		m.Actors = []string{}
+	}
+	if len(actorAvatars) > 0 {
+		m.ActorAvatars = actorAvatars
 	}
 	if m.Number == "" {
 		m.Number = id
@@ -297,4 +316,31 @@ func javbusThumb(cover string) string {
 		return m[1] + "/pics/thumb/" + m[2] + ".jpg"
 	}
 	return ""
+}
+
+func isPlaceholderActorAvatar(rawURL string) bool {
+	u := strings.ToLower(strings.TrimSpace(rawURL))
+	if u == "" {
+		return true
+	}
+	if strings.Contains(u, "nowprinting") ||
+		strings.Contains(u, "noimage") ||
+		strings.Contains(u, "no_image") ||
+		strings.Contains(u, "no-image") ||
+		strings.Contains(u, "noavatar") ||
+		strings.Contains(u, "no_avatar") ||
+		strings.Contains(u, "no-avatar") {
+		return true
+	}
+	base := u
+	if parsed, err := url.Parse(u); err == nil && parsed.Path != "" {
+		if idx := strings.LastIndex(parsed.Path, "/"); idx >= 0 {
+			base = strings.ToLower(parsed.Path[idx+1:])
+		}
+	}
+	return strings.HasPrefix(base, "default.") ||
+		strings.HasPrefix(base, "default_") ||
+		strings.HasPrefix(base, "default-") ||
+		strings.Contains(base, "_default") ||
+		strings.Contains(base, "-default")
 }

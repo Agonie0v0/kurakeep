@@ -652,6 +652,52 @@ export function OverviewPage(props: OverviewPageProps) {
     }
   }, []);
 
+  const handleCloseMediaDrawer = useCallback(() => {
+    setInspectMediaId(null);
+  }, []);
+
+  const handleMediaItemUpdated = useCallback((updated: MediaItem) => {
+    setRandomMediaItems((prev) =>
+      prev ? prev.map((it) => (it.id === updated.id ? updated : it)) : prev,
+    );
+  }, []);
+
+  const handleMediaItemDeleted = useCallback(
+    (deletedId: number) => {
+      setInspectMediaId(null);
+      setRandomMediaItems((prev) =>
+        prev ? prev.filter((it) => it.id !== deletedId) : prev,
+      );
+      void onRefresh();
+    },
+    [onRefresh],
+  );
+
+  const handleMediaSelectActor = useCallback(() => {
+    setInspectMediaId(null);
+    onNavigate('actors');
+  }, [onNavigate]);
+
+  const handleCloseHistoryDrawer = useCallback(() => {
+    setInspectHistoryItem(null);
+  }, []);
+
+  const handleHistoryItemUpdated = useCallback(
+    (updated: HistoryItem) => {
+      setInspectHistoryItem(updated);
+      setRandomHistoryItems((prev) =>
+        prev ? prev.map((it) => (it.id === updated.id ? updated : it)) : prev,
+      );
+      void onRefresh();
+    },
+    [onRefresh],
+  );
+
+  const handleHistorySelectActor = useCallback(() => {
+    setInspectHistoryItem(null);
+    onNavigate('actors');
+  }, [onNavigate]);
+
   const totalIngested = panel?.totals.total_ingested ?? 0;
   const totalVideos = panel ? (panel.total_videos ?? totalIngested) : 0;
   const rollingTotal = useRollingNumber(totalVideos);
@@ -1462,41 +1508,19 @@ export function OverviewPage(props: OverviewPageProps) {
             <Suspense fallback={null}>
               <MediaDetailDrawer
                 itemId={inspectMediaId}
-                onClose={() => setInspectMediaId(null)}
-                onItemUpdated={(updated) => {
-                  setRandomMediaItems((prev) =>
-                    prev ? prev.map((it) => (it.id === updated.id ? updated : it)) : prev,
-                  );
-                }}
-                onItemDeleted={(deletedId) => {
-                  setInspectMediaId(null);
-                  setRandomMediaItems((prev) =>
-                    prev ? prev.filter((it) => it.id !== deletedId) : prev,
-                  );
-                  void onRefresh();
-                }}
-                onSelectActor={() => {
-                  setInspectMediaId(null);
-                  onNavigate('actors');
-                }}
+                onClose={handleCloseMediaDrawer}
+                onItemUpdated={handleMediaItemUpdated}
+                onItemDeleted={handleMediaItemDeleted}
+                onSelectActor={handleMediaSelectActor}
               />
             </Suspense>
           ) : null}
           {inspectHistoryItem ? (
             <HistoryDetailDrawer
               item={inspectHistoryItem}
-              onClose={() => setInspectHistoryItem(null)}
-              onItemUpdated={(updated) => {
-                setInspectHistoryItem(updated);
-                setRandomHistoryItems((prev) =>
-                  prev ? prev.map((it) => (it.id === updated.id ? updated : it)) : prev,
-                );
-                void onRefresh();
-              }}
-              onSelectActor={() => {
-                setInspectHistoryItem(null);
-                onNavigate('actors');
-              }}
+              onClose={handleCloseHistoryDrawer}
+              onItemUpdated={handleHistoryItemUpdated}
+              onSelectActor={handleHistorySelectActor}
             />
           ) : null}
         </div>

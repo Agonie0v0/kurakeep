@@ -19,7 +19,7 @@ func writeActorError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "演员记录不存在")
 	case errors.Is(err, actor.ErrInvalidActorID), errors.Is(err, actor.ErrActorNameEmpty), errors.Is(err, actor.ErrEmbyNotConfigured):
 		writeError(w, http.StatusBadRequest, err.Error())
-	case errors.Is(err, actor.ErrBackfillRunning):
+	case errors.Is(err, actor.ErrBackfillRunning), errors.Is(err, actor.ErrAvatarScrapeRunning):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -193,14 +193,33 @@ func (s *Server) handleGetActorAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if avatarURL := strings.TrimSpace(detail.AvatarURL); avatarURL != "" {
-		data, ferr := fetchRemoteImage(r.Context(), avatarURL)
+		var (
+			data []byte
+			ferr error
+		)
+		useProxy := false
+		if s.db != nil {
+			if cfg, cerr := s.db.LoadConfig(r.Context()); cerr == nil && strings.TrimSpace(cfg.Scraper.ProxyURL) != "" {
+				useProxy = true
+			}
+		}
+		if useProxy {
+			data, ferr = s.actors.DownloadRemoteAvatar(r.Context(), avatarURL)
+		} else {
+			data, ferr = fetchRemoteImage(r.Context(), avatarURL)
+		}
 		if ferr == nil && len(data) > 0 {
+			if _, ok := tpdb.SafeRasterImageMIME(http.DetectContentType(data)); !ok {
+				writeError(w, http.StatusUnsupportedMediaType, "不支持的头像图片格式")
+				return
+			}
+			_ = s.actors.CacheActorAvatar(r.Context(), detail.ID, avatarURL, data)
 			if !writeSafeImageResponse(w, data, "private, max-age=3600") {
 				writeError(w, http.StatusUnsupportedMediaType, "不支持的头像图片格式")
 			}
 			return
 		}
-		if errors.Is(ferr, tpdb.ErrUnsupportedImageType) {
+		if errors.Is(ferr, tpdb.ErrUnsupportedImageType) || errors.Is(ferr, actor.ErrUnsupportedAvatarType) {
 			writeError(w, http.StatusUnsupportedMediaType, "不支持的头像图片格式")
 			return
 		}
@@ -290,4 +309,56 @@ func (s *Server) handleCancelActorEmbySync(w http.ResponseWriter, _ *http.Reques
 		"ok":     true,
 		"status": s.actors.GetEmbySyncStatus(),
 	})
+}
+
+func (s *Server) handleStartActorAvatarScrape(w http.ResponseWriter, r *http.Request) {
+	var opts actor.ActorAvatarScrapeOptions
+	if err := readOptionalJSON(r, &opts); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	st, err := s.actors.StartAvatarScrape(r.Context(), opts)
+	if err != nil {
+		writeActorError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) handleGetActorAvatarScrapeStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.actors.GetAvatarScrapeStatus())
+}
+
+func (s *Server) handleCancelActorAvatarScrape(w http.ResponseWriter, _ *http.Request) {
+	s.actors.CancelAvatarScrape()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"status": s.actors.GetAvatarScrapeStatus(),
+	})
+}
+
+func (s *Server) handleScrapeSingleActorAvatar(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathInt64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		Providers []string `json:"providers,omitempty"`
+		Force     *bool    `json:"force,omitempty"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	force := true
+	if req.Force != nil {
+		force = *req.Force
+	}
+	res, err := s.actors.ScrapeActorAvatar(r.Context(), id, req.Providers, force)
+	if err != nil {
+		writeActorError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

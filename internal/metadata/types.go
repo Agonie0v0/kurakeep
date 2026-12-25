@@ -75,9 +75,10 @@ type Movie struct {
 	Summary     string   `json:"summary"`
 	Provider    string   `json:"provider"`
 	Homepage    string   `json:"homepage"`
-	Director    string   `json:"director"`
-	Actors      []string `json:"actors"`
-	ThumbURL    string   `json:"thumb_url"`
+	Director     string            `json:"director"`
+	Actors       []string          `json:"actors"`
+	ActorAvatars map[string]string `json:"actor_avatars,omitempty"`
+	ThumbURL     string            `json:"thumb_url"`
 	BigThumbURL string   `json:"big_thumb_url"`
 	CoverURL    string   `json:"cover_url"`
 	BigCoverURL string   `json:"big_cover_url"`

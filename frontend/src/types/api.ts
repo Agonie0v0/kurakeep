@@ -2262,6 +2262,8 @@ export interface MediaActorLink {
   name: string;
   role_name: string;
   sort_order: number;
+  avatar_url?: string;
+  avatar_cache?: string;
 }
 
 export interface MediaDetail {
@@ -2826,6 +2828,38 @@ export interface EmbySyncStatus {
   started_at: number;
   finished_at: number;
   current: string;
+}
+
+export type ActorAvatarProvider = 'gfriends' | 'avbase' | 'javbus';
+
+export interface ActorAvatarScrapeOptions {
+  only_missing?: boolean;
+  limit?: number;
+  providers?: ActorAvatarProvider[];
+  actor_ids?: number[];
+}
+
+export interface ActorAvatarScrapeStatus {
+  running: boolean;
+  total: number;
+  done: number;
+  scraped: number;
+  not_found: number;
+  failed: number;
+  errors: string[];
+  started_at: number;
+  finished_at: number;
+  current: string;
+  providers?: string[];
+}
+
+export interface ActorAvatarScrapeResult {
+  ok: boolean;
+  matched: boolean;
+  provider?: string;
+  avatar_url?: string;
+  message?: string;
+  actor?: ActorDetail;
 }
 
 export interface ReplacementRecord {

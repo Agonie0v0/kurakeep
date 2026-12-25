@@ -276,6 +276,7 @@ func (m *mergeState) run(ctx context.Context) {
 	m.mergeFloat("score")
 	m.mergeInt("votes")
 	m.mergeActors()
+	m.mergeActorAvatars()
 	m.mergeTags()
 	m.mergeFanart()
 	if m.out.Actors == nil {
@@ -603,6 +604,55 @@ func (m *mergeState) mergeActors() {
 		reason += "; actor aliases applied"
 	}
 	m.trace(metadata.FieldTrace{Field: "actors", Provider: chosen.Provider, SourceURL: chosen.Movie.Homepage, OriginalValue: strings.Join(chosen.Movie.Actors, ", "), Reason: reason, Candidates: cands})
+}
+
+func (m *mergeState) mergeActorAvatars() {
+	out := make(map[string]string)
+	seen := make(map[string]bool)
+	add := func(rawName, rawURL string) {
+		u := strings.TrimSpace(rawURL)
+		if u == "" {
+			return
+		}
+		name := applyAlias(m.cfg.ActorAliasMap, rawName)
+		if name == "" {
+			return
+		}
+		key := strings.ToLower(name)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out[name] = u
+	}
+
+	if m.locked["actors"] && m.in.Existing != nil && len(m.in.Existing.ActorAvatars) > 0 {
+		keys := make([]string, 0, len(m.in.Existing.ActorAvatars))
+		for k := range m.in.Existing.ActorAvatars {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			add(k, m.in.Existing.ActorAvatars[k])
+		}
+	}
+
+	for _, s := range m.ordered("actors") {
+		if len(s.Movie.ActorAvatars) == 0 {
+			continue
+		}
+		keys := make([]string, 0, len(s.Movie.ActorAvatars))
+		for k := range s.Movie.ActorAvatars {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			add(k, s.Movie.ActorAvatars[k])
+		}
+	}
+	if len(out) > 0 {
+		m.out.ActorAvatars = out
+	}
 }
 
 func (m *mergeState) mergeTags() {

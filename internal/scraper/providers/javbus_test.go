@@ -198,3 +198,50 @@ func TestJavbusMatchURL(t *testing.T) {
 		}
 	}
 }
+
+func TestJavbusGetMovieActorAvatarsAndPlaceholderFilter(t *testing.T) {
+	const avatarHTML = `<html><body><div class="container">
+<h3>SSIS-888 測試標題</h3>
+<div class="row movie"><div class="col-md-9 screencap"><a class="bigImage" href="/pics/cover/8abc_b.jpg"><img src="/pics/cover/8abc_b.jpg"></a></div>
+<div class="col-md-3 info">
+<p><span class="header">識別碼:</span> <span>SSIS-888</span></p>
+</div></div>
+<div id="avatar-waterfall">
+  <a class="avatar-box" href="/star/1"><div class="photo-frame"><img src="/pics/actress/yua.jpg" title="三上悠亜"></div><span>三上悠亜</span></a>
+  <a class="avatar-box" href="/star/2"><div class="photo-frame"><img src="/pics/actress/nowprinting.gif" title="無頭像演員"></div><span>無頭像演員</span></a>
+  <a class="avatar-box" href="/star/3"><div class="photo-frame"><img src="https://cdn.example.com/noimage.png" title="占位演員"></div><span>占位演員</span></a>
+  <a class="avatar-box" href="/star/4"><div class="photo-frame"><img src="https://cdn.example.com/default_avatar.jpg" title="默認演員"></div><span>默認演員</span></a>
+  <a class="avatar-box" href="/star/5"><div class="photo-frame"><img src="https://cdn.example.com/saika.jpg" title="河北彩花"></div><span>河北彩花</span></a>
+</div>
+</div></body></html>`
+
+	s := fanzaNewServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/SSIS-888" {
+			_, _ = w.Write([]byte(avatarHTML))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	p := NewJavbus(Options{BaseURL: s.URL})
+	m, err := p.GetMovie(context.Background(), "SSIS-888")
+	if err != nil {
+		t.Fatalf("GetMovie: %v", err)
+	}
+	if len(m.Actors) != 5 {
+		t.Fatalf("expected 5 actors, got %v", m.Actors)
+	}
+	if len(m.ActorAvatars) != 2 {
+		t.Fatalf("expected 2 non-placeholder avatars, got %+v", m.ActorAvatars)
+	}
+	if got := m.ActorAvatars["三上悠亜"]; got != s.URL+"/pics/actress/yua.jpg" {
+		t.Fatalf("三上悠亜 avatar = %q, want %q", got, s.URL+"/pics/actress/yua.jpg")
+	}
+	if got := m.ActorAvatars["河北彩花"]; got != "https://cdn.example.com/saika.jpg" {
+		t.Fatalf("河北彩花 avatar = %q", got)
+	}
+	for _, blocked := range []string{"無頭像演員", "占位演員", "默認演員"} {
+		if _, ok := m.ActorAvatars[blocked]; ok {
+			t.Fatalf("placeholder avatar for %q should be filtered: %+v", blocked, m.ActorAvatars)
+		}
+	}
+}

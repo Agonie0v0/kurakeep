@@ -597,9 +597,14 @@ func movieToNFODoc(
 		doc.Director = strings.TrimSpace(movie.Director)
 		doc.Genres = slices.Clone(movie.Genres)
 		doc.Tags = slices.Clone(movie.Tags)
+		movieAvatars := normalizeActorAvatarMap(movie.ActorAvatars)
 		for i, name := range movie.Actors {
 			if t := strings.TrimSpace(name); t != "" {
-				doc.Actors = append(doc.Actors, nfo.Actor{Name: t, Order: i})
+				doc.Actors = append(doc.Actors, nfo.Actor{
+					Name:  t,
+					Thumb: movieAvatars[db.NormalizeActorName(t)],
+					Order: i,
+				})
 			}
 		}
 		for prov, pid := range movie.SourceIDs {
@@ -640,6 +645,59 @@ func movieToNFODoc(
 		doc.Trailer = trailerFile
 	}
 	return doc
+}
+
+func normalizeActorAvatarMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		u := strings.TrimSpace(v)
+		if u == "" {
+			continue
+		}
+		if nk := db.NormalizeActorName(k); nk != "" {
+			if _, exists := out[nk]; !exists {
+				out[nk] = u
+			}
+		}
+	}
+	return out
+}
+
+func applyActorThumbsToNFODoc(doc *nfo.Document, resolved map[string]string, fallback map[string]string) {
+	if doc == nil || len(doc.Actors) == 0 {
+		return
+	}
+	resNorm := normalizeActorAvatarMap(resolved)
+	fbNorm := normalizeActorAvatarMap(fallback)
+	for i := range doc.Actors {
+		nk := db.NormalizeActorName(doc.Actors[i].Name)
+		if nk == "" {
+			continue
+		}
+		if u := resNorm[nk]; u != "" {
+			doc.Actors[i].Thumb = u
+		} else if strings.TrimSpace(doc.Actors[i].Thumb) == "" {
+			if u := fbNorm[nk]; u != "" {
+				doc.Actors[i].Thumb = u
+			}
+		}
+	}
+}
+
+func (e *Engine) ensureActorAvatars(ctx context.Context, names []string, hints map[string]string) map[string]string {
+	hook := e.getActorAvatarHook()
+	if hook == nil || len(names) == 0 {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	hctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	return hook(hctx, names, hints)
 }
 
 func effectiveArtifactRoots(cfg config.AppConfig) (localStrmRoot, metadataRoot, mode, overwrite string) {
@@ -1373,10 +1431,21 @@ func (e *Engine) executeScrapeAssetDelivery(
 	}
 
 	// 5. Full NFO (movie.nfo or <video_stem>.nfo, preserving locked fields & unknown tags)
+	actorAvatarsEnsured := false
 	hasNFOSource := st.Movie != nil || st.Number != "" || (isNonJAVScrape && (primaryVideoName != "" || st.OriginalName != ""))
 	if fatalErr == nil && nfoEnabled && hasNFOSource && !st.CompletedSteps["nfo"] {
+		var actorAvatarMap map[string]string
+		if st.Movie != nil && len(st.Movie.Actors) > 0 {
+			actorAvatarMap = e.ensureActorAvatars(ctx, st.Movie.Actors, st.Movie.ActorAvatars)
+			actorAvatarsEnsured = true
+		}
 		dateAdded := e.nowFn().Format("2006-01-02")
 		doc := movieToNFODoc(st.Movie, st.Number, dateAdded, st.HasPoster, st.HasThumb, st.HasFanart, st.ExtraFanarts, st.TrailerFile)
+		if st.Movie != nil {
+			applyActorThumbsToNFODoc(doc, actorAvatarMap, st.Movie.ActorAvatars)
+		} else if len(actorAvatarMap) > 0 {
+			applyActorThumbsToNFODoc(doc, actorAvatarMap, nil)
+		}
 		if st.Movie == nil && st.Number == "" {
 			fallbackTitle := firstNonEmpty(hist.JavTitle, videoStem(primaryVideoName), st.OriginalName)
 			if fallbackTitle != "" {
@@ -1437,7 +1506,7 @@ func (e *Engine) executeScrapeAssetDelivery(
 	if posterIdx >= 0 && hist.CoverFile != "" {
 		syncedArts[posterIdx].CacheFile = hist.CoverFile
 	}
-	e.syncIngestedMediaCatalog(ctx, cfg, client, hist, deliveryRelDir, st.Movie, string(nfoBytes), hasSub, localStrmRoot, metadataRoot, syncedArts)
+	e.syncIngestedMediaCatalogInternal(ctx, cfg, client, hist, deliveryRelDir, st.Movie, string(nfoBytes), hasSub, localStrmRoot, metadataRoot, syncedArts, actorAvatarsEnsured)
 
 	if job != nil && e.db != nil && job.ID > 0 {
 		st.HistoryID = hist.ID
@@ -1581,6 +1650,23 @@ func (e *Engine) syncIngestedMediaCatalog(
 	metadataRoot string,
 	arts []ingestedArtifactRecord,
 ) {
+	e.syncIngestedMediaCatalogInternal(ctx, cfg, client, hist, relDir, movie, nfoXML, hasSub, localStrmRoot, metadataRoot, arts, false)
+}
+
+func (e *Engine) syncIngestedMediaCatalogInternal(
+	ctx context.Context,
+	cfg config.AppConfig,
+	client storage.Client,
+	hist *db.HistoryItem,
+	relDir string,
+	movie *metadata.Movie,
+	nfoXML string,
+	hasSub bool,
+	localStrmRoot string,
+	metadataRoot string,
+	arts []ingestedArtifactRecord,
+	avatarsAlreadyEnsured bool,
+) {
 	if e == nil || e.db == nil || hist == nil || hist.DryRun || hist.ID <= 0 {
 		return
 	}
@@ -1691,6 +1777,13 @@ func (e *Engine) syncIngestedMediaCatalog(
 		}
 		if len(links) > 0 {
 			_ = e.db.SetMediaActors(ctx, mi.ID, links)
+			if !avatarsAlreadyEnsured {
+				var hints map[string]string
+				if movie != nil {
+					hints = movie.ActorAvatars
+				}
+				_ = e.ensureActorAvatars(ctx, mi.Actors, hints)
+			}
 		}
 	}
 

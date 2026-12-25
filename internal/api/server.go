@@ -232,6 +232,11 @@ func NewServer(database *db.DB, eng *engine.Engine, opts ...ServerOption) (*Serv
 	}); ok {
 		setter.SetStorageFactory(eng.NewStorageClient)
 	}
+	avatarHook := func(ctx context.Context, names []string, hints map[string]string) map[string]string {
+		return s.actors.EnsureActorsAvatarsAsync(s.shutdownCtx, ctx, names, hints)
+	}
+	eng.SetActorAvatarHook(avatarHook)
+	s.library.SetActorAvatarHook(avatarHook)
 
 	am, err := NewAuthManagerWithUsername(database, s.initialUsername, s.initialPassword)
 	if err != nil {
@@ -259,6 +264,9 @@ func (s *Server) Close() {
 	}
 	if s.shutdownCancel != nil {
 		s.shutdownCancel()
+	}
+	if s.actors != nil {
+		s.actors.WaitBackgroundAvatars()
 	}
 	s.invalidatePlaybackClient()
 }
@@ -857,12 +865,16 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/actors/emby-sync", s.handleStartActorEmbySync)
 			priv.Get("/actors/emby-sync/status", s.handleGetActorEmbySyncStatus)
 			priv.Post("/actors/emby-sync/cancel", s.handleCancelActorEmbySync)
+			priv.Post("/actors/avatar-scrape", s.handleStartActorAvatarScrape)
+			priv.Get("/actors/avatar-scrape/status", s.handleGetActorAvatarScrapeStatus)
+			priv.Post("/actors/avatar-scrape/cancel", s.handleCancelActorAvatarScrape)
 			priv.Get("/actors", s.handleListActors)
 			priv.Post("/actors", s.handleUpsertActor)
 			priv.Get("/actors/{id}", s.handleGetActor)
 			priv.Patch("/actors/{id}", s.handlePatchActor)
 			priv.Delete("/actors/{id}", s.handleDeleteActor)
 			priv.Get("/actors/{id}/avatar", s.handleGetActorAvatar)
+			priv.Post("/actors/{id}/scrape-avatar", s.handleScrapeSingleActorAvatar)
 
 			// Intelligent Replacement
 			priv.Get("/replacement/records", s.handleListReplacementRecords)

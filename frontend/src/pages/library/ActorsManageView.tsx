@@ -4,6 +4,7 @@ import {
   Check,
   Film,
   GitMerge,
+  Image as ImageIcon,
   Pencil,
   Plus,
   RefreshCw,
@@ -31,12 +32,84 @@ import {
 } from '../../components/ui';
 import { api, buildActorAvatarUrl } from '../../lib/api';
 import type {
+  ActorAvatarProvider,
+  ActorAvatarScrapeStatus,
   ActorConflict,
   ActorDetail,
   ActorView,
   EmbySyncStatus,
   MergePreview,
 } from '../../types/api';
+
+const AVATAR_SCRAPE_PROVIDERS: ReadonlyArray<{
+  id: ActorAvatarProvider;
+  label: string;
+}> = [
+  { id: 'gfriends', label: 'Gfriends（推荐）' },
+  { id: 'avbase', label: 'AVBASE' },
+  { id: 'javbus', label: 'JAVBUS' },
+];
+
+function EditorAvatarPreview({
+  actorId,
+  name,
+  avatarUrl,
+  savedAvatarUrl,
+  avatarCache,
+  bust,
+}: {
+  actorId: number;
+  name: string;
+  avatarUrl: string;
+  savedAvatarUrl: string;
+  avatarCache: string;
+  bust: number;
+}) {
+  const trimmedUrl = avatarUrl.trim();
+  const useDirectPreview = Boolean(trimmedUrl && trimmedUrl !== savedAvatarUrl.trim());
+  const [step, setStep] = useState<'local' | 'remote' | 'none'>(
+    useDirectPreview ? 'remote' : 'local',
+  );
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    setStep(useDirectPreview ? 'remote' : 'local');
+    setLoaded(false);
+  }, [actorId, trimmedUrl, savedAvatarUrl, avatarCache, bust, useDirectPreview]);
+
+  const src =
+    step === 'none'
+      ? null
+      : step === 'local'
+        ? buildActorAvatarUrl(actorId, bust)
+        : trimmedUrl || null;
+
+  const displayName = name.trim() || '?';
+
+  return (
+    <div className={`media-actor-avatar-sm art-${artIndexFor(displayName)}`}>
+      {src ? (
+        <OpticVeil mini className="prism-avatar-veil">
+          <img
+            src={src}
+            alt={displayName}
+            referrerPolicy="no-referrer"
+            onLoad={() => setLoaded(true)}
+            onError={() => {
+              setLoaded(false);
+              if (step === 'local' && trimmedUrl) {
+                setStep('remote');
+              } else {
+                setStep('none');
+              }
+            }}
+          />
+        </OpticVeil>
+      ) : null}
+      {!loaded ? <span aria-hidden="true">{displayName.slice(0, 1)}</span> : null}
+    </div>
+  );
+}
 
 function ActorAvatar({
   actor,
@@ -117,8 +190,19 @@ export function ActorsManageView({
   const [syncStatusFilter, setSyncStatusFilter] = useState('');
   const [avatarBust, setAvatarBust] = useState(0);
 
-  // 同步 & Emby 自动回填状态
+  // 同步 & 在线刮削头像 & Emby 自动回填状态
   const [syncingLib, setSyncingLib] = useState(false);
+  const [avatarScrapeDrawerOpen, setAvatarScrapeDrawerOpen] = useState(false);
+  const [avatarScrapeStatus, setAvatarScrapeStatus] = useState<ActorAvatarScrapeStatus | null>(
+    null,
+  );
+  const [avatarScrapeProviders, setAvatarScrapeProviders] = useState<ActorAvatarProvider[]>([
+    'gfriends',
+    'avbase',
+    'javbus',
+  ]);
+  const [avatarScrapeOnlyMissing, setAvatarScrapeOnlyMissing] = useState(true);
+  const [startingAvatarScrape, setStartingAvatarScrape] = useState(false);
   const [embyDrawerOpen, setEmbyDrawerOpen] = useState(false);
   const [embyStatus, setEmbyStatus] = useState<EmbySyncStatus | null>(null);
   const [embyOnlyMissing, setEmbyOnlyMissing] = useState(true);
@@ -144,6 +228,9 @@ export function ActorsManageView({
   const [formAliases, setFormAliases] = useState('');
   const [formTmdbId, setFormTmdbId] = useState('');
   const [formAvatarUrl, setFormAvatarUrl] = useState('');
+  const [editingSavedAvatarUrl, setEditingSavedAvatarUrl] = useState('');
+  const [editingAvatarCache, setEditingAvatarCache] = useState('');
+  const [scrapingSingleAvatar, setScrapingSingleAvatar] = useState(false);
   const [formBio, setFormBio] = useState('');
   const [formPhotos, setFormPhotos] = useState('');
   const [savingActor, setSavingActor] = useState(false);
@@ -226,13 +313,51 @@ export function ActorsManageView({
     const timer = window.setInterval(() => {
       void pollEmbyStatus().then((next) => {
         if (next && !next.running) {
-          setAvatarBust(Date.now());
+          setAvatarBust((b) => b + 1);
           void loadActors();
         }
       });
     }, 1200);
     return () => window.clearInterval(timer);
   }, [embyStatus?.running, pollEmbyStatus, loadActors]);
+
+  const pollAvatarScrapeStatus = useCallback(async () => {
+    try {
+      const st = await api.getActorAvatarScrapeStatus();
+      setAvatarScrapeStatus(st);
+      return st;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void pollAvatarScrapeStatus();
+  }, [pollAvatarScrapeStatus]);
+
+  useEffect(() => {
+    if (!avatarScrapeStatus?.running) return;
+    const timer = window.setInterval(() => {
+      void pollAvatarScrapeStatus().then((next) => {
+        if (next && !next.running) {
+          if (next.failed > 0) {
+            toast.warning(
+              `演员头像刮削结束：成功 ${next.scraped} / ${next.total}`,
+              `未匹配 ${next.not_found} · 失败 ${next.failed}`,
+            );
+          } else {
+            toast.success(
+              `演员头像刮削完成：成功 ${next.scraped} / ${next.total}`,
+              `未匹配 ${next.not_found}`,
+            );
+          }
+          setAvatarBust((b) => b + 1);
+          void loadActors();
+        }
+      });
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [avatarScrapeStatus?.running, pollAvatarScrapeStatus, loadActors, toast]);
 
   const handleSyncFromLibrary = async () => {
     setSyncingLib(true);
@@ -323,6 +448,101 @@ export function ActorsManageView({
     }
   };
 
+  const toggleAvatarScrapeProvider = (provider: ActorAvatarProvider) => {
+    setAvatarScrapeProviders((prev) => {
+      const nextSet = new Set(prev);
+      if (nextSet.has(provider)) {
+        nextSet.delete(provider);
+      } else {
+        nextSet.add(provider);
+      }
+      return AVATAR_SCRAPE_PROVIDERS.map((p) => p.id).filter((id) => nextSet.has(id));
+    });
+  };
+
+  const handleStartAvatarScrape = async () => {
+    if (avatarScrapeProviders.length === 0) {
+      toast.warning('请至少选择 1 个头像刮削源');
+      return;
+    }
+    setStartingAvatarScrape(true);
+    try {
+      const st = await api.startActorAvatarScrape({
+        only_missing: avatarScrapeOnlyMissing,
+        providers: avatarScrapeProviders,
+      });
+      setAvatarScrapeStatus(st);
+      if (st.running) {
+        toast.success('已启动演员头像在线刮削任务');
+      } else if (st.total === 0) {
+        toast.info('当前没有需要刮削头像的演员');
+      } else {
+        toast.success(
+          `演员头像刮削完成：成功 ${st.scraped} / ${st.total}`,
+          `未匹配 ${st.not_found}`,
+        );
+        setAvatarBust((b) => b + 1);
+        void loadActors();
+      }
+    } catch (err) {
+      toast.error('启动演员头像刮削失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setStartingAvatarScrape(false);
+    }
+  };
+
+  const handleCancelAvatarScrape = async () => {
+    try {
+      const res = await api.cancelActorAvatarScrape();
+      setAvatarScrapeStatus(res.status);
+      toast.info('已请求中止演员头像刮削任务');
+    } catch (err) {
+      toast.error('中止任务失败', err instanceof Error ? err.message : undefined);
+    }
+  };
+
+  const handleScrapeSingleAvatar = async () => {
+    if (!editingId || scrapingSingleAvatar) return;
+    const targetId = editingId;
+    const seq = editDetailSeqRef.current;
+    setScrapingSingleAvatar(true);
+    try {
+      const res = await api.scrapeActorAvatar(targetId, { force: true });
+      if (seq !== editDetailSeqRef.current) return;
+      if (res.matched) {
+        const nextUrl = res.avatar_url ?? res.actor?.avatar_url ?? '';
+        if (nextUrl) {
+          setFormAvatarUrl(nextUrl);
+          setEditingSavedAvatarUrl(nextUrl);
+        }
+        if (res.actor) {
+          setEditingDetail(res.actor);
+          setEditingAvatarCache(res.actor.avatar_cache || '');
+        } else {
+          setEditingAvatarCache((prev) => prev || 'cached');
+        }
+        setAvatarBust((b) => b + 1);
+        toast.success(
+          '已刮削并缓存演员头像',
+          res.provider ? `来源：${res.provider}` : undefined,
+        );
+        void loadActors();
+      } else {
+        toast.info(
+          '未匹配到演员头像',
+          res.message || '可尝试补充日文原名/别名后重试',
+        );
+      }
+    } catch (err) {
+      if (seq !== editDetailSeqRef.current) return;
+      toast.error('在线刮削演员头像失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      if (seq === editDetailSeqRef.current) {
+        setScrapingSingleAvatar(false);
+      }
+    }
+  };
+
   const handleStartEmbySync = async () => {
     setStartingEmby(true);
     try {
@@ -351,6 +571,7 @@ export function ActorsManageView({
 
   const closeEditorModal = () => {
     editDetailSeqRef.current += 1;
+    setScrapingSingleAvatar(false);
     setEditorOpen(false);
   };
 
@@ -362,6 +583,9 @@ export function ActorsManageView({
     setFormAliases('');
     setFormTmdbId('');
     setFormAvatarUrl('');
+    setEditingSavedAvatarUrl('');
+    setEditingAvatarCache('');
+    setScrapingSingleAvatar(false);
     setFormBio('');
     setFormPhotos('');
     setEditorOpen(true);
@@ -375,6 +599,9 @@ export function ActorsManageView({
     setFormAliases((actor.aliases ?? []).join(', '));
     setFormTmdbId(actor.tmdb_id || '');
     setFormAvatarUrl(actor.avatar_url || '');
+    setEditingSavedAvatarUrl(actor.avatar_url || '');
+    setEditingAvatarCache(actor.avatar_cache || '');
+    setScrapingSingleAvatar(false);
     setFormBio(actor.bio || '');
     setFormPhotos((actor.photos ?? []).join('\n'));
     setEditorOpen(true);
@@ -382,6 +609,8 @@ export function ActorsManageView({
       const detail = await api.getActor(actor.id);
       if (seq !== editDetailSeqRef.current) return;
       setEditingDetail(detail);
+      setEditingSavedAvatarUrl(detail.avatar_url || '');
+      setEditingAvatarCache(detail.avatar_cache || '');
     } catch {
       // keep optimistic summary values
     }
@@ -469,6 +698,10 @@ export function ActorsManageView({
     embyStatus && embyStatus.total > 0
       ? Math.round((embyStatus.done / embyStatus.total) * 100)
       : 0;
+  const avatarScrapePct =
+    avatarScrapeStatus && avatarScrapeStatus.total > 0
+      ? Math.round((avatarScrapeStatus.done / avatarScrapeStatus.total) * 100)
+      : 0;
 
   return (
     <div data-testid="media-actors-view">
@@ -497,6 +730,21 @@ export function ActorsManageView({
           <Button size="sm" onClick={openCreateModal} data-testid="media-actors-add-btn">
             <Plus size={13} aria-hidden="true" />
             新增演员
+          </Button>
+          <Button
+            size="sm"
+            variant={
+              avatarScrapeDrawerOpen || avatarScrapeStatus?.running ? 'secondary' : 'ghost'
+            }
+            aria-expanded={avatarScrapeDrawerOpen || Boolean(avatarScrapeStatus?.running)}
+            onClick={() => setAvatarScrapeDrawerOpen((v) => !v)}
+            data-testid="media-actors-avatar-scrape-toggle"
+          >
+            <ImageIcon size={13} aria-hidden="true" />
+            在线刮削头像
+            {avatarScrapeStatus?.running ? (
+              <Badge variant="brand">运行中</Badge>
+            ) : null}
           </Button>
           <Button
             size="sm"
@@ -553,6 +801,124 @@ export function ActorsManageView({
           <option value="failed">同步失败</option>
         </select>
       </div>
+
+      {/* 日区演员头像在线刮削折叠抽屉（默认收起，运行中自动展开） */}
+      {avatarScrapeDrawerOpen || avatarScrapeStatus?.running ? (
+        <div className="library-filters" data-testid="media-actors-avatar-scrape-drawer">
+          <div className="u-grid u-gap-2">
+            <div className="u-flex u-between u-items-center u-wrap u-gap-2">
+              <strong className="t-item">在线刮削演员头像</strong>
+              <InlineRow gap="2">
+                {avatarScrapeStatus?.running ? (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    onClick={() => void handleCancelAvatarScrape()}
+                    data-testid="media-actors-avatar-scrape-cancel"
+                  >
+                    <X size={13} aria-hidden="true" />
+                    中止任务
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={startingAvatarScrape}
+                    disabled={avatarScrapeProviders.length === 0 || startingAvatarScrape}
+                    onClick={() => void handleStartAvatarScrape()}
+                    data-testid="media-actors-avatar-scrape-start"
+                  >
+                    <ImageIcon size={13} aria-hidden="true" />
+                    开始刮削头像
+                  </Button>
+                )}
+                {!avatarScrapeStatus?.running ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setAvatarScrapeDrawerOpen(false)}
+                  >
+                    收起
+                  </Button>
+                ) : null}
+              </InlineRow>
+            </div>
+
+            <div className="t-meta">
+              按 Gfriends（高清日区女优图库）→ AVBASE → JAVBUS 顺序在线匹配并缓存到本地，刮削完成后可在「Emby 头像回填」中开启反向推送同步至 Emby；影片入库与重刮时也会自动补齐缺失演员头像。
+            </div>
+
+            <InlineRow gap="3" wrap>
+              <InlineRow gap="2" wrap>
+                <span className="t-label">刮削源：</span>
+                {AVATAR_SCRAPE_PROVIDERS.map((p) => (
+                  <label key={p.id} className="media-check-label">
+                    <input
+                      type="checkbox"
+                      checked={avatarScrapeProviders.includes(p.id)}
+                      disabled={Boolean(avatarScrapeStatus?.running)}
+                      onChange={() => toggleAvatarScrapeProvider(p.id)}
+                    />
+                    {p.label}
+                  </label>
+                ))}
+              </InlineRow>
+
+              <label className="media-check-label">
+                <input
+                  type="checkbox"
+                  checked={avatarScrapeOnlyMissing}
+                  disabled={Boolean(avatarScrapeStatus?.running)}
+                  onChange={(e) => setAvatarScrapeOnlyMissing(e.target.checked)}
+                />
+                仅补齐缺失头像（不覆盖已有）
+              </label>
+            </InlineRow>
+
+            {avatarScrapeProviders.length === 0 ? (
+              <div className="t-meta">请至少勾选 1 个刮削源后再开始刮削。</div>
+            ) : null}
+          </div>
+
+          {avatarScrapeStatus && (avatarScrapeStatus.running || avatarScrapeStatus.total > 0) ? (
+            <div className="u-grid u-gap-2 u-mt-3" data-testid="media-actors-avatar-scrape-status">
+              <ProgressBar
+                value={avatarScrapePct}
+                tone={avatarScrapeStatus.failed > 0 ? 'warn' : 'ok'}
+                minVisible={avatarScrapeStatus.running}
+              />
+              <InlineRow gap="2" wrap className="t-meta tnum">
+                <Badge variant={avatarScrapeStatus.running ? 'brand' : 'neutral'}>
+                  {avatarScrapeStatus.running ? '刮削运行中' : '上次任务已结束'}
+                </Badge>
+                <span>
+                  进度 {avatarScrapeStatus.done} / {avatarScrapeStatus.total}
+                </span>
+                <span>成功刮削 {avatarScrapeStatus.scraped}</span>
+                <span>未匹配 {avatarScrapeStatus.not_found}</span>
+                <span>失败 {avatarScrapeStatus.failed}</span>
+                {avatarScrapeStatus.current ? (
+                  <span>当前：{avatarScrapeStatus.current}</span>
+                ) : null}
+              </InlineRow>
+              {avatarScrapeStatus.errors && avatarScrapeStatus.errors.length > 0 ? (
+                <details className="t-meta">
+                  <summary style={{ cursor: 'pointer' }}>
+                    查看最近错误 ({avatarScrapeStatus.errors.length})
+                  </summary>
+                  <div className="u-grid u-gap-1 u-mt-1 mono">
+                    {avatarScrapeStatus.errors.slice(0, 10).map((errLine, idx) => (
+                      <div key={idx} className="u-break-all">
+                        • {errLine}
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Emby 演员自动回填队列折叠抽屉（默认收起，运行中自动展开） */}
       {embyDrawerOpen || embyStatus?.running ? (
@@ -865,6 +1231,45 @@ export function ActorsManageView({
         }
       >
         <form className="u-grid u-gap-3" onSubmit={(e) => void handleSaveActor(e)}>
+          {editingId !== null ? (
+            <div className="media-surface-box">
+              <div className="u-flex u-between u-items-center u-wrap u-gap-3">
+                <div className="media-actor-card-top">
+                  <EditorAvatarPreview
+                    actorId={editingId}
+                    name={formName}
+                    avatarUrl={formAvatarUrl}
+                    savedAvatarUrl={editingSavedAvatarUrl}
+                    avatarCache={editingAvatarCache}
+                    bust={avatarBust}
+                  />
+                  <div className="u-min-w-0">
+                    <div className="t-item trunc">{formName || '当前演员'}</div>
+                    <div className="t-meta">
+                      {editingAvatarCache
+                        ? '已缓存本地高清头像'
+                        : formAvatarUrl.trim()
+                          ? '已配置远程头像链接'
+                          : '暂未匹配头像，可点击右侧在线刮削'}
+                    </div>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  loading={scrapingSingleAvatar}
+                  disabled={savingActor || scrapingSingleAvatar}
+                  onClick={() => void handleScrapeSingleAvatar()}
+                  data-testid="media-actor-scrape-avatar-btn"
+                >
+                  <ImageIcon size={13} aria-hidden="true" />
+                  在线刮削头像
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
           <div className="media-field-grid">
             <div className="media-field-row">
               <label className="t-label" htmlFor="actor-name">

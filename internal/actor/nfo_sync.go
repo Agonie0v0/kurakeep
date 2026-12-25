@@ -151,6 +151,20 @@ func (s *Service) syncMoviesNFOAfterActorChange(ctx context.Context, movieIDs []
 		}
 		hadExistingNFO := strings.TrimSpace(item.NFOXML) != "" || len(existingRaw) > 0 || hasPresentOrPendingNFOAsset(assets)
 
+		var thumbByNorm map[string]string
+		if mediaActors, aerr := s.db.ListMediaActors(ctx, item.ID); aerr == nil && len(mediaActors) > 0 {
+			thumbByNorm = make(map[string]string, len(mediaActors))
+			for _, ln := range mediaActors {
+				if u := strings.TrimSpace(ln.AvatarURL); u != "" {
+					if nk := db.NormalizeActorName(ln.Name); nk != "" {
+						if _, exists := thumbByNorm[nk]; !exists {
+							thumbByNorm[nk] = u
+						}
+					}
+				}
+			}
+		}
+
 		var doc *nfo.Document
 		if len(existingRaw) > 0 {
 			if parsed, perr := nfo.Parse(existingRaw); perr == nil {
@@ -158,9 +172,9 @@ func (s *Service) syncMoviesNFOAfterActorChange(ctx context.Context, movieIDs []
 			}
 		}
 		if doc != nil {
-			doc.Actors = mergeActorListIntoNFO(doc.Actors, item.Actors)
+			doc.Actors = mergeActorListIntoNFO(doc.Actors, item.Actors, thumbByNorm)
 		} else {
-			doc = mediaItemToNFODoc(item, assets)
+			doc = mediaItemToNFODoc(item, assets, thumbByNorm)
 		}
 		if strings.TrimSpace(doc.Title) == "" && strings.TrimSpace(doc.OriginalTitle) == "" {
 			continue
@@ -258,7 +272,23 @@ func isActorNFOSyncStopErr(err error) bool {
 	return errors.As(err, &stopErr) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-func mergeActorListIntoNFO(existing []nfo.Actor, canonicalNames []string) []nfo.Actor {
+func lookupActorThumbForNFO(name string, thumbMaps []map[string]string) string {
+	nk := db.NormalizeActorName(name)
+	if nk == "" {
+		return ""
+	}
+	for _, m := range thumbMaps {
+		if m == nil {
+			continue
+		}
+		if u := strings.TrimSpace(m[nk]); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
+func mergeActorListIntoNFO(existing []nfo.Actor, canonicalNames []string, thumbMaps ...map[string]string) []nfo.Actor {
 	byNorm := make(map[string]nfo.Actor, len(existing))
 	for _, a := range existing {
 		norm := db.NormalizeActorName(a.Name)
@@ -280,12 +310,15 @@ func mergeActorListIntoNFO(existing []nfo.Actor, canonicalNames []string) []nfo.
 			entry.Role = prev.Role
 			entry.Thumb = prev.Thumb
 		}
+		if strings.TrimSpace(entry.Thumb) == "" {
+			entry.Thumb = lookupActorThumbForNFO(name, thumbMaps)
+		}
 		out = append(out, entry)
 	}
 	return out
 }
 
-func mediaItemToNFODoc(it *db.MediaItem, assets []db.MediaAsset) *nfo.Document {
+func mediaItemToNFODoc(it *db.MediaItem, assets []db.MediaAsset, thumbMaps ...map[string]string) *nfo.Document {
 	if it == nil {
 		return &nfo.Document{}
 	}
@@ -316,7 +349,11 @@ func mediaItemToNFODoc(it *db.MediaItem, assets []db.MediaAsset) *nfo.Document {
 		if name == "" {
 			continue
 		}
-		doc.Actors = append(doc.Actors, nfo.Actor{Name: name, Order: i + 1})
+		doc.Actors = append(doc.Actors, nfo.Actor{
+			Name:  name,
+			Thumb: lookupActorThumbForNFO(name, thumbMaps),
+			Order: i + 1,
+		})
 	}
 	if it.UserRating > 0 {
 		doc.Rating = float64(it.UserRating)

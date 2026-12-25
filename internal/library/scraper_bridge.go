@@ -161,12 +161,17 @@ func movieToNFODoc(m *metadata.Movie, hasPoster, hasThumb, hasFanart, hasTrailer
 	if len(m.ReleaseDate) >= 4 {
 		doc.Year = m.ReleaseDate[:4]
 	}
+	movieAvatars := normalizeActorAvatarMap(m.ActorAvatars)
 	for i, name := range m.Actors {
 		name = strings.TrimSpace(name)
 		if name == "" {
 			continue
 		}
-		doc.Actors = append(doc.Actors, nfo.Actor{Name: name, Order: i + 1})
+		doc.Actors = append(doc.Actors, nfo.Actor{
+			Name:  name,
+			Thumb: movieAvatars[db.NormalizeActorName(name)],
+			Order: i + 1,
+		})
 	}
 	if hasPoster {
 		doc.Poster = "poster.jpg"
@@ -186,6 +191,63 @@ func movieToNFODoc(m *metadata.Movie, hasPoster, hasThumb, hasFanart, hasTrailer
 		doc.UniqueIDs = []nfo.UniqueID{{Type: strings.ToLower(m.Provider), Value: m.ID, Default: true}}
 	}
 	return doc
+}
+
+func normalizeActorAvatarMap(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		u := strings.TrimSpace(v)
+		if u == "" {
+			continue
+		}
+		if nk := db.NormalizeActorName(k); nk != "" {
+			if _, exists := out[nk]; !exists {
+				out[nk] = u
+			}
+		}
+	}
+	return out
+}
+
+func actorThumbsFromLinks(links []db.MediaActorLink) map[string]string {
+	if len(links) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(links))
+	for _, ln := range links {
+		u := strings.TrimSpace(ln.AvatarURL)
+		if u == "" {
+			continue
+		}
+		if nk := db.NormalizeActorName(ln.Name); nk != "" {
+			if _, exists := out[nk]; !exists {
+				out[nk] = u
+			}
+		}
+	}
+	return out
+}
+
+func applyActorThumbsToNFODoc(doc *nfo.Document, thumbs map[string]string, overwrite bool) {
+	if doc == nil || len(doc.Actors) == 0 || len(thumbs) == 0 {
+		return
+	}
+	norm := normalizeActorAvatarMap(thumbs)
+	for i := range doc.Actors {
+		if !overwrite && strings.TrimSpace(doc.Actors[i].Thumb) != "" {
+			continue
+		}
+		nk := db.NormalizeActorName(doc.Actors[i].Name)
+		if nk == "" {
+			continue
+		}
+		if u := norm[nk]; u != "" {
+			doc.Actors[i].Thumb = u
+		}
+	}
 }
 
 // applyNFODocToItem updates item fields from a parsed NFO document. When respectLocks is true,

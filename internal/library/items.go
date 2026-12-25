@@ -350,6 +350,27 @@ func (s *Service) writeUpdatedNFOFromItem(ctx context.Context, ic *itemContext, 
 	existingDoc := s.loadExistingNFODoc(ctx, ic)
 	doc := itemToNFODoc(ic.item)
 	if existingDoc != nil {
+		// Preserve manual actor thumbs/roles from existing NFO before falling back to DB avatar URLs.
+		if len(existingDoc.Actors) > 0 && len(doc.Actors) > 0 {
+			prevByNorm := make(map[string]nfo.Actor, len(existingDoc.Actors))
+			for _, pa := range existingDoc.Actors {
+				if nk := db.NormalizeActorName(pa.Name); nk != "" {
+					if _, exists := prevByNorm[nk]; !exists {
+						prevByNorm[nk] = pa
+					}
+				}
+			}
+			for i := range doc.Actors {
+				if pa, ok := prevByNorm[db.NormalizeActorName(doc.Actors[i].Name)]; ok {
+					if strings.TrimSpace(doc.Actors[i].Role) == "" {
+						doc.Actors[i].Role = pa.Role
+					}
+					if strings.TrimSpace(doc.Actors[i].Thumb) == "" {
+						doc.Actors[i].Thumb = pa.Thumb
+					}
+				}
+			}
+		}
 		doc.ExtraNodes = existingDoc.ExtraNodes
 		doc.Ratings = existingDoc.Ratings
 		doc.UniqueIDs = existingDoc.UniqueIDs
@@ -387,6 +408,9 @@ func (s *Service) writeUpdatedNFOFromItem(ctx context.Context, ic *itemContext, 
 	}
 	if upd.LockData != nil {
 		doc.LockData = *upd.LockData
+	}
+	if links, lerr := s.db.ListMediaActors(ctx, ic.item.ID); lerr == nil && len(links) > 0 {
+		applyActorThumbsToNFODoc(doc, actorThumbsFromLinks(links), false)
 	}
 	if doc.Title == "" && doc.OriginalTitle == "" {
 		return nil, nil
@@ -931,6 +955,9 @@ func (s *Service) GetNFO(ctx context.Context, itemID int64) (*NFODocumentView, e
 		}
 	}
 	doc := itemToNFODoc(ic.item)
+	if links, lerr := s.db.ListMediaActors(ctx, ic.item.ID); lerr == nil && len(links) > 0 {
+		applyActorThumbsToNFODoc(doc, actorThumbsFromLinks(links), false)
+	}
 	rendered, err := nfo.Render(doc)
 	if err != nil {
 		return nil, err
@@ -1041,6 +1068,10 @@ func (s *Service) RescrapeItem(ctx context.Context, itemID int64, opts RescrapeO
 	if !nfo.IsLocked(ic.item.LockedFields, "actors") && len(ic.item.Actors) > 0 {
 		s.syncActorsFromItem(ctx, ic.item.ID, ic.item.Actors)
 	}
+	var actorAvatarMap map[string]string
+	if len(ic.item.Actors) > 0 {
+		actorAvatarMap = s.ensureActorAvatars(ctx, ic.item.Actors, mv.ActorAvatars)
+	}
 
 	art := effectiveArtworkConfig(ic.cfg, ic.item.CategoryID)
 	policy := strings.TrimSpace(opts.OverwritePolicy)
@@ -1078,6 +1109,8 @@ func (s *Service) RescrapeItem(ctx context.Context, itemID int64, opts RescrapeO
 	if wantNFO {
 		nfoFileName := s.nfoFileNameForItem(ctx, ic)
 		incomingDoc := movieToNFODoc(mv, hasPoster, hasThumb, hasFanart, hasTrailer)
+		applyActorThumbsToNFODoc(incomingDoc, actorAvatarMap, true)
+		applyActorThumbsToNFODoc(incomingDoc, mv.ActorAvatars, false)
 		existingDoc := s.loadExistingNFODoc(ctx, ic)
 		merged := nfo.MergeLocked(existingDoc, incomingDoc, ic.item.LockedFields)
 		if xmlBytes, merr := nfo.Render(merged); merr == nil {

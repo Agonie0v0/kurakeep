@@ -194,9 +194,12 @@ jobs:
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -Eeuo pipefail
+          # 仓库硬性约定（见 AGENTS.md）：Release 更新日志必须始终使用简体中文，
+          # 通过 scripts/generate-release-notes.ps1 生成，禁止改用 --generate-notes。
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "$RELEASE_TAG release already exists."
           else
             pwsh -NoLogo -NoProfile -File ./scripts/generate-release-notes.ps1 -Tag "$RELEASE_TAG" -Repo "$GITHUB_REPOSITORY" > release_notes.md
+            grep -Fq "## 本次更新内容" release_notes.md
             gh release create "$RELEASE_TAG" --verify-tag --title "KuraKeep $RELEASE_TAG" --notes-file release_notes.md --latest
           fi
