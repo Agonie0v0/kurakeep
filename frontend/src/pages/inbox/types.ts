@@ -30,6 +30,7 @@ export interface DraftEdit {
 }
 
 export interface RescrapeOverride {
+  type?: string;
   provider?: string;
   movie_id?: string;
   number?: string;

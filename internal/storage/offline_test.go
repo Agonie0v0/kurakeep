@@ -2007,3 +2007,67 @@ func TestCD2ScopedTokenFallbackFromNotFoundUnderRoot(t *testing.T) {
 		})
 	}
 }
+
+func TestCD2GlobalRootWithCloudFlagsNotMistakenForScopedRoot(t *testing.T) {
+	ctx := context.Background()
+	srv := &mockCD2FullServer{
+		cloudAPIs: []cd2CloudAPI{
+			{Name: "115open", UserName: "u115", Path: "/115open"},
+		},
+		// Real global CloudDrive2 BaseFsApi root "/" can set IsCloudRoot / IsCloudDirectory /
+		// CanOfflineDownload / SupportOfflineDownloadManagement without a CloudAPI mount.
+		findFiles: map[string]cd2File{
+			"/": {
+				Name:                             "",
+				FullPathName:                     "/",
+				IsDirectory:                      true,
+				IsRoot:                           true,
+				IsCloudRoot:                      true,
+				IsCloudDirectory:                 true,
+				CanOfflineDownload:               true,
+				SupportOfflineDownloadManagement: true,
+			},
+		},
+		listErrors: map[string]error{
+			"/": status.Error(codes.Unimplemented, "get_offline_files is not supported for BaseFsApi"),
+		},
+		listAllErrByPath: map[string]error{
+			"/": status.Error(codes.Unimplemented, "get_offline_files is not supported for BaseFsApi"),
+		},
+		listAllPages: map[string][]cd2OfflineFileListAllResult{
+			"115open|u115": {
+				{
+					PageNo:    1,
+					PageCount: 1,
+					Status:    &cd2OfflineStatus{Quota: 40, Total: 50},
+					OfflineFiles: []cd2OfflineFile{
+						{Name: "ok.mp4", InfoHash: "h-ok", Status: 2, PercentDone: 100, ParentID: "/115open/kurakeep/download/日区"},
+					},
+				},
+			},
+		},
+	}
+
+	addr := startMockCD2FullServer(t, srv)
+	client, err := NewCd2Client(addr, "global-tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client error = %v", err)
+	}
+	defer client.Close()
+
+	res, err := client.ListOfflineTasksInPaths(ctx, []string{"/115open/kurakeep/download/日区"})
+	if err != nil {
+		t.Fatalf("ListOfflineTasksInPaths error = %v", err)
+	}
+	if len(res.Tasks) != 1 || res.Tasks[0].InfoHash != "h-ok" || res.Tasks[0].SavePath != "/115open/kurakeep/download/日区" {
+		t.Fatalf("unexpected tasks: %+v", res.Tasks)
+	}
+
+	snap, err := client.ListOfflineSnapshot(ctx, "/115open/kurakeep/Article", nil)
+	if err != nil {
+		t.Fatalf("ListOfflineSnapshot error = %v", err)
+	}
+	if len(snap.Tasks) != 1 || snap.Tasks[0].InfoHash != "h-ok" {
+		t.Fatalf("unexpected snapshot tasks: %+v", snap.Tasks)
+	}
+}

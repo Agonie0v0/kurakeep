@@ -619,7 +619,7 @@ func TestDynamicCategoriesPresetsTPDBAndBidirectionalSync(t *testing.T) {
 	}
 
 	presets := CategoryPresets()
-	if len(presets) != 3 || presets[0].ID != "western" || presets[1].ID != "kr" || presets[2].ID != "anime" {
+	if len(presets) != 4 || presets[0].ID != "western" || presets[1].ID != "kr" || presets[2].ID != "anime" || presets[3].ID != "jav_amateur" {
 		t.Fatalf("unexpected CategoryPresets: %+v", presets)
 	}
 	if presets[0].Scraper != ScraperTPDB || presets[0].DirTemplate != "{studio}/{date} {title}" || presets[0].FileTemplate != "{studio} - {date} - {title}" {
@@ -631,10 +631,15 @@ func TestDynamicCategoriesPresetsTPDBAndBidirectionalSync(t *testing.T) {
 	if presets[2].Color != "emerald" || !slices.Contains(presets[2].MatchRules.Keywords, "OVA") {
 		t.Fatalf("unexpected anime preset: %+v", presets[2])
 	}
+	if presets[3].Name != "日区素人" || presets[3].Pipeline != PipelineClean || presets[3].Color != "teal" || presets[3].TranslateTitle == nil || !*presets[3].TranslateTitle {
+		t.Fatalf("unexpected jav_amateur preset: %+v", presets[3])
+	}
 
 	// 2. Clone & RedactedCopy & ToPublic TPDB masking
 	cov := true
+	trTitle := true
 	def.Categories[0].CoverEnabled = &cov
+	def.Categories[0].TranslateTitle = &trTitle
 	def.Categories[0].MatchRules.Keywords = []string{"kw1"}
 	def.TPDB.Enabled = true
 	def.TPDB.APIKey = "tpdb-secret-9999"
@@ -644,8 +649,9 @@ func TestDynamicCategoriesPresetsTPDBAndBidirectionalSync(t *testing.T) {
 		t.Fatalf("RedactedCopy failed to clear TPDB.APIKey: %q", redacted.TPDB.APIKey)
 	}
 	*redacted.Categories[0].CoverEnabled = false
+	*redacted.Categories[0].TranslateTitle = false
 	redacted.Categories[0].MatchRules.Keywords[0] = "mutated"
-	if !*def.Categories[0].CoverEnabled || def.Categories[0].MatchRules.Keywords[0] != "kw1" {
+	if !*def.Categories[0].CoverEnabled || !*def.Categories[0].TranslateTitle || def.Categories[0].MatchRules.Keywords[0] != "kw1" {
 		t.Fatalf("Clone/RedactedCopy shared category pointers/slices with original")
 	}
 

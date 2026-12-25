@@ -849,7 +849,8 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 		if dryRun {
 			cursor = &e.previewCursor
 		}
-		workItems, reserved, err = e.collectInboxBatchWithOptions(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, cursor, dismissedMap, !cfg.Replacement.Enabled)
+		skipPending := rec.Trigger == "scheduler" && !dryRun
+		workItems, reserved, err = e.collectInboxBatchWithOptions(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, cursor, dismissedMap, !cfg.Replacement.Enabled, skipPending)
 		if err != nil {
 			return e.abortRun(ctx, rec, pacer, advisor, dryRun, err)
 		}
@@ -2860,10 +2861,10 @@ func (e *Engine) collectInboxWorkItemsWithReserved(ctx context.Context, client s
 }
 
 func (e *Engine) collectInboxBatch(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int, cursor *articleScanCursor, dismissed map[string]int64) ([]inboxWorkItem, map[string]struct{}, error) {
-	return e.collectInboxBatchWithOptions(ctx, client, cfg, maxItems, cursor, dismissed, true)
+	return e.collectInboxBatchWithOptions(ctx, client, cfg, maxItems, cursor, dismissed, true, false)
 }
 
-func (e *Engine) collectInboxBatchWithOptions(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int, cursor *articleScanCursor, dismissed map[string]int64, includeAmbiguous bool) ([]inboxWorkItem, map[string]struct{}, error) {
+func (e *Engine) collectInboxBatchWithOptions(ctx context.Context, client storage.Client, cfg config.AppConfig, maxItems int, cursor *articleScanCursor, dismissed map[string]int64, includeAmbiguous bool, skipPendingUnchanged bool) ([]inboxWorkItem, map[string]struct{}, error) {
 	routes := configuredInboxRoutes(cfg, "all")
 	backend := effectiveBackendName(cfg, client)
 	isCD2 := isPathBasedBackend(client.BackendName())
@@ -2874,16 +2875,19 @@ func (e *Engine) collectInboxBatchWithOptions(ctx context.Context, client storag
 		return nil, reserved, err
 	}
 	routes = append(routes, articleRoutes...)
-	var pending map[string]struct{}
-	if len(articleRoutes) > 0 && e.db != nil {
+	var pending map[string]int64
+	if (len(articleRoutes) > 0 || skipPendingUnchanged) && e.db != nil {
 		reviews, err := e.db.ListReviewItems(ctx, "pending")
 		if err != nil {
 			return nil, reserved, err
 		}
-		pending = make(map[string]struct{}, len(reviews))
+		pending = make(map[string]int64, len(reviews))
 		for _, rev := range reviews {
 			if strings.HasPrefix(rev.SourceKey, backend+":") {
-				pending[normalizeSourceID(backend, rev.SourceID)] = struct{}{}
+				normID := normalizeSourceID(backend, rev.SourceID)
+				if prev, ok := pending[normID]; !ok || rev.UpdatedAt > prev {
+					pending[normID] = rev.UpdatedAt
+				}
 			}
 		}
 	}
@@ -2953,6 +2957,12 @@ func (e *Engine) collectInboxBatchWithOptions(ctx context.Context, client storag
 				}
 				if _, held := pending[normEntryID]; held || isDismissedMatchAt(dismissed, backend+":mixed:"+normEntryID, backend, normEntryID, entry.Mtime) {
 					continue
+				}
+			} else if skipPendingUnchanged {
+				if pendingUpdatedAt, held := pending[normEntryID]; held {
+					if !(isPathBasedBackend(backend) && entry.Mtime > 0 && pendingUpdatedAt > 0 && entry.Mtime > pendingUpdatedAt) {
+						continue
+					}
 				}
 			}
 			if _, dup := seenEntries[normEntryID]; dup {
@@ -3053,7 +3063,7 @@ func (e *Engine) ScanToWorkbench(ctx context.Context) (int, []db.ReviewItem, err
 		aliases := e.loadTitleAliases(ctx)
 
 		dismissedMap := e.loadDismissedUpdatedAtMap(ctx)
-		workItems, reserved, err := e.collectInboxBatchWithOptions(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, &e.workbenchCursor, dismissedMap, true)
+		workItems, reserved, err := e.collectInboxBatchWithOptions(ctx, client, cfg, cfg.Engine.MaxItemsPerRun, &e.workbenchCursor, dismissedMap, true, false)
 		if err != nil {
 			return err
 		}
@@ -3430,7 +3440,8 @@ func (e *Engine) RescrapeReviewItemDetailed(
 		if prior.TaskKind == snapshotTaskReplacement || prior.TaskKind == snapshotTaskAmbiguousReplacement {
 			return nil, fmt.Errorf("%w，请先核对库中洗版目标，再重新提交洗版任务", ErrNoValidSnapshot)
 		}
-		if prior.ExplicitCategoryID != "" && prior.ExplicitCategoryID != targetType {
+		isScopedLock := prior.ExplicitTargetDir != "" || prior.ExplicitMode != ""
+		if isScopedLock && prior.ExplicitCategoryID != "" && prior.ExplicitCategoryID != targetType {
 			return nil, fmt.Errorf("当前任务已指定分类 %s，请按新分类重新提交任务", prior.ExplicitCategoryID)
 		}
 		if prior.StorageInstanceID != "" {
@@ -3480,6 +3491,7 @@ func (e *Engine) RescrapeReviewItemDetailed(
 		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
 			OverrideType:   targetType,
 			OverrideTitle:  manualTitle,
+			LiveScrape:     true,
 			AllowAI:        true,
 			Aliases:        aliases,
 			SourceParentID: sourceParentID,
@@ -3722,7 +3734,11 @@ func (e *Engine) RescrapeReviewItemDetailed(
 		Client:      client,
 		FileParents: prior.FileParents,
 	}
-	snapIn.applyScope(&ScopedOrganizeRequest{Mode: prior.ExplicitMode, TargetDir: prior.ExplicitTargetDir, CategoryID: prior.ExplicitCategoryID})
+	explicitCatID := ""
+	if prior.ExplicitTargetDir != "" || prior.ExplicitMode != "" {
+		explicitCatID = prior.ExplicitCategoryID
+	}
+	snapIn.applyScope(&ScopedOrganizeRequest{Mode: prior.ExplicitMode, TargetDir: prior.ExplicitTargetDir, CategoryID: explicitCatID})
 	snapIn.applyOverrides(plan)
 	upd.PreviewTargetDir = plan.TargetDir
 	if !isDestructiveOrganizeMode(plan.OrganizeMode) {
@@ -4253,6 +4269,9 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 	cnTargetFileByIdx := make(map[int]string, len(entries))
 	cnTargetSubDirByIdx := make(map[int]string, len(entries))
 	cnRootCleanTitleByIdx := make(map[int]string, len(entries))
+	cnOrigTitleByIdx := make(map[int]string, len(entries))
+	cnTransTitleByIdx := make(map[int]string, len(entries))
+	cnTransWarnByIdx := make(map[int]string, len(entries))
 
 	splitTopAndRelDir := func(dirPart string) (topDir, relSubDir string) {
 		norm := strings.Trim(strings.ReplaceAll(strings.TrimSpace(dirPart), `\`, "/"), "/")
@@ -4291,7 +4310,21 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 		if topDir != "" {
 			cleanDirGroups[topDir] = append(cleanDirGroups[topDir], i)
 		} else {
-			cleanTitle := sanitizeCNTitle(cleanCNTitleWithAliases(ent.baseName, maxLen, cfg.Words, aliases, false, nil), maxLen)
+			cleanTitle := ""
+			titleTranslated := false
+			if liveScrape && shouldTranslateCleanCategory(cfg, cat) {
+				if trTitle, origClean, didTr, trErr := translateCleanTitle(ctx, cfg, cat, ent.baseName, maxLen, aliases); trErr == nil && didTr && trTitle != "" {
+					cleanTitle = trTitle
+					titleTranslated = true
+					cnOrigTitleByIdx[i] = origClean
+					cnTransTitleByIdx[i] = trTitle
+				} else if trErr != nil {
+					cnTransWarnByIdx[i] = "标题翻译失败，已保留清洗原标题: " + trErr.Error()
+				}
+			}
+			if cleanTitle == "" {
+				cleanTitle = sanitizeCNTitle(cleanCNTitleWithAliases(ent.baseName, maxLen, cfg.Words, aliases, false, nil), maxLen)
+			}
 			if cleanTitle == "" {
 				cleanTitle = "未命名视频"
 			}
@@ -4302,7 +4335,7 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 				cleanTitle,
 				normalizeCompactFold(cleanTitle),
 				"",
-				false,
+				titleTranslated,
 				0,
 				maxLen,
 				cfg,
@@ -4320,7 +4353,29 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 	for topDir, idxs := range cleanDirGroups {
 		firstName := entries[idxs[0]].baseName
 		titleSrc := cleaner.ChooseTitleSource(topDir, firstName)
-		folderTitle := sanitizeCNTitle(cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, aliases, false, nil), maxLen)
+		firstClf := classifications[idxs[0]]
+		groupCat, ok := cfg.CategoryByID(firstClf.CategoryID)
+		if !ok {
+			groupCat = synthesizeFallbackCategory(firstClf.CategoryID, cfg)
+		}
+		folderTitle := ""
+		titleTranslated := false
+		groupOrigClean := ""
+		groupTransTitle := ""
+		groupTransWarn := ""
+		if liveScrape && shouldTranslateCleanCategory(cfg, groupCat) {
+			if trTitle, origClean, didTr, trErr := translateCleanTitle(ctx, cfg, groupCat, titleSrc, maxLen, aliases); trErr == nil && didTr && trTitle != "" {
+				folderTitle = trTitle
+				titleTranslated = true
+				groupOrigClean = origClean
+				groupTransTitle = trTitle
+			} else if trErr != nil {
+				groupTransWarn = "标题翻译失败，已保留清洗原标题: " + trErr.Error()
+			}
+		}
+		if folderTitle == "" {
+			folderTitle = sanitizeCNTitle(cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, aliases, false, nil), maxLen)
+		}
 		if folderTitle == "" {
 			folderTitle = "未命名视频"
 		}
@@ -4338,18 +4393,28 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 			}
 		}
 		vidTargets, _ := planCleanDirectoryTree(treeInputs, nil, cleanTreePlanOptions{
-			rootRawName:    topDir,
-			rootIsDir:      true,
-			rootCleanTitle: folderTitle,
-			allowSubDirs:   true,
-			maxLen:         maxLen,
-			cfg:            cfg,
-			aliases:        aliases,
+			rootRawName:     topDir,
+			rootIsDir:       true,
+			rootCleanTitle:  folderTitle,
+			preferRootTitle: titleTranslated,
+			allowSubDirs:    true,
+			maxLen:          maxLen,
+			cfg:             cfg,
+			aliases:         aliases,
 		})
 		for _, vt := range vidTargets {
 			cnRootCleanTitleByIdx[vt.idx] = folderTitle
 			cnTargetSubDirByIdx[vt.idx] = vt.subDir
 			cnTargetFileByIdx[vt.idx] = vt.targetName
+			if groupOrigClean != "" {
+				cnOrigTitleByIdx[vt.idx] = groupOrigClean
+			}
+			if groupTransTitle != "" {
+				cnTransTitleByIdx[vt.idx] = groupTransTitle
+			}
+			if groupTransWarn != "" {
+				cnTransWarnByIdx[vt.idx] = groupTransWarn
+			}
 		}
 	}
 
@@ -4400,6 +4465,15 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 				}
 			}
 			resItem.CleanTitle = cleanTitle
+			if orig := cnOrigTitleByIdx[entIdx]; orig != "" {
+				resItem.OriginalTitle = orig
+			}
+			if trans := cnTransTitleByIdx[entIdx]; trans != "" {
+				resItem.TranslatedTitle = trans
+			}
+			if warn := cnTransWarnByIdx[entIdx]; warn != "" {
+				resItem.Warnings = append(resItem.Warnings, warn)
+			}
 			resItem.TargetDir = targetDir
 			resItem.TargetFile = targetFile
 			resItem.TargetPath = joinDisplayPath(targetDir, targetFile)
@@ -4588,6 +4662,16 @@ func (e *Engine) TestSandbox(ctx context.Context, inputs []string, routeMode str
 						}
 					}
 				}
+			}
+
+			if isUnidentifiedNumberScrape(cat, parsed.Number, movie) {
+				if resItem.ScrapeError == "" {
+					resItem.ScrapeError = "未识别出日区番号"
+				}
+				if resItem.Message == "" {
+					resItem.Message = "未识别出日区番号，请补充番号或切换至清洗分类（如日区素人）"
+				}
+				break
 			}
 
 			meta := buildJavMeta(parsed.Number, suffix, movie)

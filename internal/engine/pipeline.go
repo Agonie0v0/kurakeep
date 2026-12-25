@@ -888,6 +888,73 @@ func appendSubtitlesAndCollectJunk(
 	}
 }
 
+func shouldTranslateCleanCategory(cfg config.AppConfig, cat config.CategoryConfig) bool {
+	if !cfg.Translator.Enabled {
+		return false
+	}
+	if cat.TranslateTitle != nil {
+		return *cat.TranslateTitle
+	}
+	return cfg.Translator.TranslateTitle
+}
+
+func isUnidentifiedNumberScrape(cat config.CategoryConfig, number string, movie *metadata.Movie) bool {
+	if !strings.EqualFold(strings.TrimSpace(cat.Pipeline), config.PipelineScrape) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperTPDB) ||
+		strings.EqualFold(strings.TrimSpace(cat.Scraper), config.ScraperStashDB) {
+		return false
+	}
+	return strings.TrimSpace(number) == "" && movie == nil
+}
+
+// translateCleanTitle strips ad/noise tokens while preserving the original script, then translates
+// foreign titles via the configured Translator. Already-Chinese titles are skipped with zero API calls.
+func translateCleanTitle(
+	ctx context.Context,
+	cfg config.AppConfig,
+	cat config.CategoryConfig,
+	titleSrc string,
+	maxLen int,
+	aliases []cleaner.TitleAlias,
+) (translated string, originalClean string, didTranslate bool, err error) {
+	if !shouldTranslateCleanCategory(cfg, cat) || strings.TrimSpace(titleSrc) == "" {
+		return "", "", false, nil
+	}
+	rawWords := cfg.Words
+	rawWords.NormalizeSimplified = false
+	cleanLimit := max(maxLen*2, 160)
+	originalClean = sanitizeCNTitle(cleanCNTitleWithAliases(titleSrc, cleanLimit, rawWords, aliases, false, nil), cleanLimit)
+	if originalClean == "" {
+		return "", "", false, nil
+	}
+	trCfg := cfg
+	if cat.TranslateTitle != nil && *cat.TranslateTitle {
+		trCfg.Translator.TranslateTitle = true
+	}
+	tr := buildTranslatorFromConfig(trCfg)
+	if tr == nil || !tr.Enabled() {
+		return "", originalClean, false, nil
+	}
+	out, trErr := tr.TranslateTitle(ctx, originalClean, nil)
+	if trErr != nil {
+		if ctx.Err() != nil {
+			return "", originalClean, false, &storage.StopRunError{Message: "任务已取消", Err: ctx.Err()}
+		}
+		return "", originalClean, false, trErr
+	}
+	out = strings.TrimSpace(out)
+	if out == "" || out == originalClean {
+		return "", originalClean, false, nil
+	}
+	sanitized := sanitizeCNTitle(out, maxLen)
+	if sanitized == "" {
+		return "", originalClean, false, nil
+	}
+	return sanitized, originalClean, true, nil
+}
+
 func effectiveScraperProviders(cat config.CategoryConfig, opts planOptions) []string {
 	if len(opts.Providers) > 0 {
 		return opts.Providers
@@ -1036,6 +1103,25 @@ func buildScraperPlan(
 		plan.ScrapeErr = "未识别出日区番号"
 	} else if !cfg.Scraper.Enabled {
 		plan.ScrapeErr = "刮削引擎已禁用"
+	}
+
+	if isUnidentifiedNumberScrape(cat, number, plan.Movie) {
+		plan.NeedsReview = true
+		if strings.TrimSpace(plan.ScrapeErr) == "" {
+			plan.ScrapeErr = "未识别出日区番号"
+		}
+		if strings.TrimSpace(plan.Reason) == "" {
+			plan.Reason = "未识别出日区番号，请补充番号或切换至清洗分类（如日区素人）"
+		}
+		plan.RelDir = ""
+		plan.TargetDir = ""
+		for _, kv := range keptVideos {
+			plan.FileSize += kv.entry.Size
+		}
+		if len(keptVideos) > 0 {
+			plan.Quality = cleaner.ParseQualityFromNames(keptVideos[0].entry.Name, entry.Name)
+		}
+		return plan, nil
 	}
 
 	maxLen := cfg.Jav.MaxTitleLen
@@ -3085,6 +3171,7 @@ func buildCleanPlan(
 	repVideoName := qualifyingVideos[mainIdx].Name
 
 	folderTitle := manualOverride
+	titleTranslated := false
 	if folderTitle == "" {
 		titleSrc := repVideoName
 		if entry.IsDir && !cleaner.IsGenericDirName(entry.Name) {
@@ -3098,19 +3185,33 @@ func buildCleanPlan(
 				titleSrc = entry.Name
 			}
 		}
-		folderTitle = cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
-		explicitMeaningfulDir := entry.IsDir &&
-			!cleaner.IsGenericDirName(entry.Name) &&
-			!isWeakCNSubdirName(entry.Name, cfg.Words, cfg.Words.NormalizeSimplified) &&
-			strings.TrimSpace(folderTitle) != ""
-		if allowAI && !explicitMeaningfulDir && advisor != nil && advisor.Enabled() {
-			trimmedBody := strings.ReplaceAll(strings.TrimSpace(folderTitle), " ", "")
-			if len([]rune(trimmedBody)) < 4 {
-				origNames := collectUniqueNames(entry.Name, repVideoName)
-				if refined, err := advisor.RefineTitle(ctx, origNames, folderTitle); err == nil {
-					if sanitized := sanitizeCNTitle(refined, maxLen); sanitized != "" {
-						folderTitle = sanitized
-						plan.AiUsed = true
+		if opts.LiveScrape && shouldTranslateCleanCategory(cfg, cat) {
+			translated, _, didTr, trErr := translateCleanTitle(ctx, cfg, cat, titleSrc, maxLen, opts.Aliases)
+			if trErr != nil {
+				if isStopRunError(trErr) {
+					return nil, trErr
+				}
+				plan.Warnings = append(plan.Warnings, "标题翻译失败，已保留清洗原标题: "+trErr.Error())
+			} else if didTr && translated != "" {
+				folderTitle = translated
+				titleTranslated = true
+			}
+		}
+		if folderTitle == "" {
+			folderTitle = cleanCNTitleWithAliases(titleSrc, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit)
+			explicitMeaningfulDir := entry.IsDir &&
+				!cleaner.IsGenericDirName(entry.Name) &&
+				!isWeakCNSubdirName(entry.Name, cfg.Words, cfg.Words.NormalizeSimplified) &&
+				strings.TrimSpace(folderTitle) != ""
+			if allowAI && !explicitMeaningfulDir && advisor != nil && advisor.Enabled() {
+				trimmedBody := strings.ReplaceAll(strings.TrimSpace(folderTitle), " ", "")
+				if len([]rune(trimmedBody)) < 4 {
+					origNames := collectUniqueNames(entry.Name, repVideoName)
+					if refined, err := advisor.RefineTitle(ctx, origNames, folderTitle); err == nil {
+						if sanitized := sanitizeCNTitle(refined, maxLen); sanitized != "" {
+							folderTitle = sanitized
+							plan.AiUsed = true
+						}
 					}
 				}
 			}
@@ -3160,7 +3261,7 @@ func buildCleanPlan(
 		rootRawName:     entry.Name,
 		rootIsDir:       entry.IsDir,
 		rootCleanTitle:  folderTitle,
-		preferRootTitle: manualOverride != "" || plan.AiUsed,
+		preferRootTitle: manualOverride != "" || plan.AiUsed || titleTranslated,
 		allowSubDirs:    allowSubDirs,
 		maxLen:          maxLen,
 		cfg:             cfg,

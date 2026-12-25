@@ -194,6 +194,27 @@ export const CATEGORY_PRESETS: CategoryConfig[] = [
       regex: '',
     },
   },
+  {
+    id: 'jav_amateur',
+    name: '日区素人',
+    enabled: true,
+    pipeline: 'clean',
+    scraper: '',
+    inbox_dir: '',
+    library_dir: '',
+    dir_template: '',
+    file_template: '',
+    color: 'teal',
+    cover_enabled: true,
+    nfo_enabled: true,
+    translate_title: true,
+    organize_mode: 'move',
+    match_rules: {
+      builtin: '',
+      keywords: [],
+      regex: '',
+    },
+  },
 ];
 
 export function cloneCategory(cat: CategoryConfig): CategoryConfig {

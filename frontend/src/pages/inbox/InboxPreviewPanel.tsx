@@ -101,6 +101,7 @@ function computePreviewTargetPath(
   draft: DraftEdit,
   savedNumber: string,
   savedSuffix: SuffixValue,
+  hasMovie: boolean,
   primaryFile: string,
   categories: readonly CategoryConfig[],
 ): { targetPath: string; dirty: boolean } {
@@ -113,13 +114,17 @@ function computePreviewTargetPath(
   const draftNum = draft.number.trim();
   const dirty = hasPendingReviewEdits(review, draft, categories);
 
+  if (isNumberScrape && !draftNum && !savedNumber && !hasMovie) {
+    return { targetPath: '', dirty };
+  }
+
   if (!baseDir) {
     if (isUnclassified) {
       const folder = draft.title.trim() || review.source_name.replace(/\.[^.]+$/, '');
       return { targetPath: `/待分类/${folder}/${baseFile}`, dirty };
     }
     if (isNumberScrape) {
-      const codeWithSuf = `${draftNum || '未识别'}${draftSuffix}`;
+      const codeWithSuf = `${draftNum || savedNumber || '未识别'}${draftSuffix}`;
       return { targetPath: `/${catMeta.name}/${codeWithSuf}/${codeWithSuf}.mp4`, dirty };
     }
     const folder = draft.title.trim() || review.source_name.replace(/\.[^.]+$/, '');
@@ -151,6 +156,7 @@ export interface InboxPreviewPanelProps {
   availableProviders?: readonly ProviderOptionItem[];
   onDraftChange: (patch: Partial<DraftEdit>, fallback: DraftEdit) => void;
   onRescrape: (override?: RescrapeOverride) => void;
+  onNavigateSettings?: () => void;
   onDryRun: () => void;
   onLiveOrganize: (event?: MouseEvent<HTMLButtonElement>) => void;
   onDismiss: () => void;
@@ -168,6 +174,7 @@ export function InboxPreviewPanel({
   availableProviders,
   onDraftChange,
   onRescrape,
+  onNavigateSettings,
   onDryRun,
   onLiveOrganize,
   onDismiss,
@@ -249,6 +256,21 @@ export function InboxPreviewPanel({
   const providerList =
     availableProviders && availableProviders.length > 0 ? availableProviders : FALLBACK_PROVIDERS;
 
+  const savedType = (review.manual_type || review.detected_type || '').trim().toLowerCase();
+  const savedCatMeta = getMeta(savedType);
+  const savedIsNumberScrape =
+    Boolean(savedType) &&
+    savedCatMeta.pipeline === 'scrape' &&
+    isNumberScrapeCategory(savedCatMeta);
+  const savedUnidentifiedScrape =
+    savedIsNumberScrape && !norm.effectiveNumber && !movie;
+  const draftUnidentifiedScrape =
+    isNumberScrape && !draft.number.trim() && !norm.effectiveNumber && !movie;
+  const preferredAmateurCat =
+    categories.find((c) => c.enabled && c.pipeline === 'clean' && c.id === 'jav_amateur') ??
+    categories.find((c) => c.enabled && c.pipeline === 'clean' && c.translate_title === true) ??
+    categories.find((c) => c.enabled && c.pipeline === 'clean' && c.id !== 'cn');
+
   const oldPath = review.source_dir
     ? `${review.source_dir.replace(/\/+$/, '')}/${review.source_name}`
     : review.source_name;
@@ -257,9 +279,11 @@ export function InboxPreviewPanel({
     draft,
     norm.effectiveNumber,
     savedSuffix,
+    Boolean(movie),
     targetFiles[0] || review.source_name,
     categories,
   );
+  const blockOrganizeWithoutNumber = !dirty && savedUnidentifiedScrape;
 
   const displayCode = isNumberScrape
     ? `${draft.number.trim() || norm.effectiveNumber || '待识别'}${activeSuffix}`
@@ -422,7 +446,48 @@ export function InboxPreviewPanel({
       </div>
 
       {/* 冲突与告警提示 */}
-      {review.reason ? (
+      {isPending && draftUnidentifiedScrape ? (
+        <Callout
+          tone="warn"
+          title="未识别出日区番号"
+          actions={
+            preferredAmateurCat ? (
+              <Button
+                size="xs"
+                variant="primary"
+                loading={busyAction === 'rescrape'}
+                disabled={isBusy}
+                data-testid="review-convert-amateur-btn"
+                onClick={() =>
+                  onRescrape({
+                    type: preferredAmateurCat.id,
+                    title: '',
+                    number: '',
+                  })
+                }
+              >
+                转为「{preferredAmateurCat.name}」清洗并翻译
+              </Button>
+            ) : onNavigateSettings ? (
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={isBusy}
+                data-testid="review-add-amateur-btn"
+                onClick={onNavigateSettings}
+              >
+                前往添加「日区素人」分类
+              </Button>
+            ) : undefined
+          }
+        >
+          <span>
+            {preferredAmateurCat
+              ? `无番号的日区素人 / 同人资源可直接转为「${preferredAmateurCat.name}」：自动去广告、翻译中文片名并抽帧生成封面与 NFO；若该片实际有番号，也可在下方手填番号或粘贴详情页链接重刮。`
+              : '若为无番号的日区素人 / 同人资源，建议在「设置 → 目录与分类」一键添加「日区素人」预设分类（自动清洗 + 外语标题翻译 + 抽帧封面），或在下方切换为其他清洗分类。'}
+          </span>
+        </Callout>
+      ) : review.reason ? (
         extras.hasConflict ? (
           <Callout tone="danger" title="候选冲突 / 需人工确认">
             <span>{review.reason}</span>
@@ -643,9 +708,11 @@ export function InboxPreviewPanel({
                 placeholder={
                   isTpdb
                     ? '输入 TPDB 场景标题或关键词…'
-                    : isCleanOrArchive
-                      ? `输入${catMeta.name}整理标题…`
-                      : '先选择目标类型，或输入标题关键词…'
+                    : catMeta.pipeline === 'clean'
+                      ? `输入${catMeta.name}整理标题（留空应用可自动清洗与翻译）…`
+                      : isCleanOrArchive
+                        ? `输入${catMeta.name}整理标题…`
+                        : '先选择目标类型，或输入标题关键词…'
                 }
                 aria-label={isTpdb ? 'TPDB 搜索标题' : '手动标题'}
                 onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
@@ -686,8 +753,12 @@ export function InboxPreviewPanel({
         </div>
         <div className="stitch-diff-row">
           <span className="stitch-diff-tag is-new">目标路径</span>
-          <span className="stitch-diff-path" title={targetPath}>
-            <SegmentedPath path={targetPath} />
+          <span className="stitch-diff-path" title={targetPath || '待补充番号，或切换至清洗分类生成目标路径'}>
+            {targetPath ? (
+              <SegmentedPath path={targetPath} />
+            ) : (
+              <span className="u-muted">待补充番号，或切换至清洗分类生成目标路径</span>
+            )}
           </span>
         </div>
 
@@ -1090,7 +1161,12 @@ export function InboxPreviewPanel({
             <Button
               size="sm"
               loading={busyAction === 'dry'}
-              disabled={isBusy || engineRunning}
+              disabled={isBusy || engineRunning || blockOrganizeWithoutNumber}
+              title={
+                blockOrganizeWithoutNumber
+                  ? '未识别出日区番号，请先补充番号/详情页链接，或切换至清洗分类'
+                  : undefined
+              }
               onClick={onDryRun}
             >
               试运行
@@ -1108,9 +1184,15 @@ export function InboxPreviewPanel({
               size="sm"
               variant="primary"
               loading={busyAction === 'live'}
-              disabled={isBusy || engineRunning}
+              disabled={isBusy || engineRunning || blockOrganizeWithoutNumber}
               data-testid="review-confirm-btn"
-              title={dirty ? '检测到未应用的修改，点击将先更新预览' : undefined}
+              title={
+                blockOrganizeWithoutNumber
+                  ? '未识别出日区番号，请先补充番号/详情页链接，或切换至清洗分类'
+                  : dirty
+                    ? '检测到未应用的修改，点击将先更新预览'
+                    : undefined
+              }
               onClick={(e) => onLiveOrganize(e)}
             >
               {dirty ? '应用修改并预览' : '开始整理'}

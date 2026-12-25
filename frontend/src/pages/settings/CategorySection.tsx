@@ -63,6 +63,7 @@ interface CategoryFormState {
   regex: string;
   coverMode: BoolOverride;
   nfoMode: BoolOverride;
+  translateTitle: BoolOverride;
   watermarkOverride: BoolOverride;
   extraFanartEnabled: BoolOverride;
   trailerEnabled: BoolOverride;
@@ -113,6 +114,7 @@ function formFromCategory(
     regex: cat.match_rules?.regex || '',
     coverMode: toBoolOverride(cat.cover_enabled),
     nfoMode: toBoolOverride(cat.nfo_enabled),
+    translateTitle: toBoolOverride(cat.translate_title),
     watermarkOverride: toBoolOverride(cat.watermark_override),
     extraFanartEnabled: toBoolOverride(cat.extra_fanart_enabled),
     trailerEnabled: toBoolOverride(cat.trailer_enabled),
@@ -144,6 +146,7 @@ function blankCustomForm(): CategoryFormState {
     regex: '',
     coverMode: 'default',
     nfoMode: 'default',
+    translateTitle: 'default',
     watermarkOverride: 'default',
     extraFanartEnabled: 'default',
     trailerEnabled: 'default',
@@ -248,6 +251,7 @@ export function CategorySection({
 
     const coverEnabled = fromBoolOverride(form.coverMode);
     const nfoEnabled = fromBoolOverride(form.nfoMode);
+    const translateTitle = fromBoolOverride(form.translateTitle);
     const watermarkOverride = fromBoolOverride(form.watermarkOverride);
     const extraFanartEnabled = fromBoolOverride(form.extraFanartEnabled);
     const trailerEnabled = fromBoolOverride(form.trailerEnabled);
@@ -268,6 +272,7 @@ export function CategorySection({
       ...(scraperProviders.length > 0 ? { scraper_providers: scraperProviders } : {}),
       ...(coverEnabled !== undefined ? { cover_enabled: coverEnabled } : {}),
       ...(nfoEnabled !== undefined ? { nfo_enabled: nfoEnabled } : {}),
+      ...(translateTitle !== undefined ? { translate_title: translateTitle } : {}),
       ...(watermarkOverride !== undefined ? { watermark_override: watermarkOverride } : {}),
       ...(extraFanartEnabled !== undefined ? { extra_fanart_enabled: extraFanartEnabled } : {}),
       ...(trailerEnabled !== undefined ? { trailer_enabled: trailerEnabled } : {}),
@@ -810,6 +815,29 @@ export function CategorySection({
                     <option value="default">使用默认设置</option>
                     <option value="true">生成 NFO</option>
                     <option value="false">禁用 NFO</option>
+                  </SelectInput>
+                </Field>
+
+                <Field
+                  label="外语标题翻译"
+                  htmlFor="cat-ed-translate-title"
+                  hint="用于清洗模式的日/韩/英文片名自动翻译，中文标题自动跳过"
+                >
+                  <SelectInput
+                    id="cat-ed-translate-title"
+                    disabled={form.pipeline !== 'clean'}
+                    value={form.translateTitle}
+                    onChange={(e) =>
+                      setForm((prev) =>
+                        prev
+                          ? { ...prev, translateTitle: e.target.value as BoolOverride }
+                          : prev,
+                      )
+                    }
+                  >
+                    <option value="default">跟随全局翻译设置</option>
+                    <option value="true">启用外语标题翻译</option>
+                    <option value="false">关闭标题翻译</option>
                   </SelectInput>
                 </Field>
 

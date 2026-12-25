@@ -48,6 +48,7 @@ export interface CategoryConfig {
   color: CategoryColor;
   cover_enabled?: boolean;
   nfo_enabled?: boolean;
+  translate_title?: boolean;
   organize_mode?: OrganizeMode | string;
   scraper_providers?: string[];
   watermark_override?: boolean;

@@ -1452,9 +1452,6 @@ func (e *Engine) persistTargetReviewSnapshot(ctx context.Context, cfg config.App
 		Client:      client,
 		FileParents: plan.FileParents,
 	}
-	if mt := strings.ToLower(strings.TrimSpace(rev.ManualType)); mt != "" {
-		in.ExplicitCategoryID = mt
-	}
 	rev.PlanID = e.persistReviewSnapshot(ctx, 0, rev.SourceKey, in)
 	if rev.PlanID == 0 {
 		return ErrNoValidSnapshot

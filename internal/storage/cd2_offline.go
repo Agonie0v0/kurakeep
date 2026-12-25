@@ -65,7 +65,7 @@ func (c *Cd2Client) ListOfflineTasksInPathsWithForce(ctx context.Context, candid
 		Backend: c.BackendName(),
 	}
 
-	targets, probeErr := c.collectOfflineTargets(ctx, candidatePaths)
+	targets, isScopedRoot, probeErr := c.collectOfflineTargetsWithScope(ctx, candidatePaths)
 	if probeErr != nil {
 		return OfflineListResult{}, probeErr
 	}
@@ -168,6 +168,58 @@ func (c *Cd2Client) ListOfflineTasksInPathsWithForce(ctx context.Context, candid
 			} else if ok {
 				quotaByAccount[acctKey] = q
 				quotaOrder = append(quotaOrder, acctKey)
+			}
+		}
+	}
+
+	if !anyOK && isScopedRoot && lastErr != nil && isCD2BaseFsRootErr(lastErr) {
+		regTargets, regErr := c.collectRegularOfflineTargets(ctx, candidatePaths)
+		if regErr != nil {
+			return OfflineListResult{}, regErr
+		}
+		if len(regTargets) > 0 {
+			targets = regTargets
+			failedDetails = nil
+			lastErr = nil
+			for _, target := range regTargets {
+				if err := checkContextCanceled(ctx); err != nil {
+					return OfflineListResult{}, err
+				}
+				acctKey := cd2QuotaAccountKey(target)
+				if _, dup := queriedAccounts[acctKey]; dup {
+					continue
+				}
+				if target.Path != "" {
+					rootKey := cd2RootMountKey(target.Path)
+					if _, dup := queriedAccounts[rootKey]; dup {
+						continue
+					}
+					queriedAccounts[rootKey] = struct{}{}
+				}
+				queriedAccounts[acctKey] = struct{}{}
+				pathOK, files, st, pathErr := c.probeOfflineTarget(ctx, target, forceRefresh)
+				if pathErr != nil && isCD2GlobalFatalErr(pathErr) {
+					return OfflineListResult{}, wrapCD2OfflineErr("ListOfflineFiles", pathErr)
+				}
+				if !pathOK {
+					lastErr = pathErr
+					label := target.Path
+					if label == "" {
+						label = firstNonEmptyCD2TargetLabel(target)
+					}
+					failedDetails = append(failedDetails, fmt.Sprintf("%s: %s", label, compactCD2ErrText(pathErr)))
+					continue
+				}
+				anyOK = true
+				recordTasks(files, target)
+				if _, recorded := quotaByAccount[acctKey]; !recorded {
+					if q, ok, err := c.resolveTargetQuota(ctx, target, st, quotaQueried); err != nil {
+						return OfflineListResult{}, err
+					} else if ok {
+						quotaByAccount[acctKey] = q
+						quotaOrder = append(quotaOrder, acctKey)
+					}
+				}
 			}
 		}
 	}
@@ -746,6 +798,17 @@ type cd2CloudTarget struct {
 	ScopedRoot     string
 }
 
+func isCD2BaseFsRootErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isGRPCUnimplemented(err) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "basefsapi") || strings.Contains(lower, "not supported")
+}
+
 func (c *Cd2Client) detectScopedRootTarget(ctx context.Context) (cd2CloudTarget, bool, error) {
 	findCtx, cancel := withTimeoutCap(ctx, cd2OfflineRPCTimeout)
 	info, err := c.FindFileInfo(findCtx, "/")
@@ -756,7 +819,7 @@ func (c *Cd2Client) detectScopedRootTarget(ctx context.Context) (cd2CloudTarget,
 		}
 		return cd2CloudTarget{}, false, nil
 	}
-	if info == nil || !(info.IsCloudRoot || info.IsCloudDirectory || info.CloudName != "" || info.CanOfflineDownload || info.SupportOfflineDownloadManagement) {
+	if info == nil {
 		return cd2CloudTarget{}, false, nil
 	}
 
@@ -774,6 +837,14 @@ func (c *Cd2Client) detectScopedRootTarget(ctx context.Context) (cd2CloudTarget,
 		if fp := cleanCD2Path(info.FullPath); fp != "/" {
 			target.ScopedRoot = fp
 		}
+	}
+
+	// Global CD2 BaseFsApi root "/" may report IsCloudRoot/IsCloudDirectory=true without
+	// binding "/" to any cloud backend (CloudName=="" and ScopedRoot==""). Require explicit
+	// cloud binding before treating "/" as a scoped root; scoped tokens that omit these
+	// fields still fall back via extractCD2NotFoundUnderRoot / allNotFound.
+	if target.CloudName == "" && target.ScopedRoot == "" {
+		return cd2CloudTarget{}, false, nil
 	}
 
 	if target.CloudName == "" {
@@ -879,11 +950,21 @@ func firstNonEmptyCD2TargetLabel(t cd2CloudTarget) string {
 }
 
 func (c *Cd2Client) collectOfflineTargets(ctx context.Context, candidatePaths []string) ([]cd2CloudTarget, error) {
+	targets, _, err := c.collectOfflineTargetsWithScope(ctx, candidatePaths)
+	return targets, err
+}
+
+func (c *Cd2Client) collectOfflineTargetsWithScope(ctx context.Context, candidatePaths []string) ([]cd2CloudTarget, bool, error) {
 	if scopedTarget, scoped, err := c.detectScopedRootTarget(ctx); err != nil {
-		return nil, err
+		return nil, false, err
 	} else if scoped {
-		return []cd2CloudTarget{scopedTarget}, nil
+		return []cd2CloudTarget{scopedTarget}, true, nil
 	}
+	targets, err := c.collectRegularOfflineTargets(ctx, candidatePaths)
+	return targets, false, err
+}
+
+func (c *Cd2Client) collectRegularOfflineTargets(ctx context.Context, candidatePaths []string) ([]cd2CloudTarget, error) {
 
 	cleanCandidates := make([]string, 0, len(candidatePaths))
 	for _, raw := range candidatePaths {
@@ -1103,10 +1184,13 @@ func (c *Cd2Client) ListOfflineSnapshot(ctx context.Context, requiredPath string
 		return OfflineListResult{}, err
 	} else if scoped {
 		res, err := readTarget(scopedTarget)
-		if err != nil {
+		if err == nil {
+			return res, nil
+		}
+		if isCD2GlobalFatalErr(err) || !isCD2BaseFsRootErr(err) {
 			return OfflineListResult{}, fmt.Errorf("%s: %w", scopedTarget.Path, err)
 		}
-		return res, nil
+		// BaseFsApi/Unimplemented on "/" means this is a global CD2 root; fall through to regular mount lookup.
 	}
 
 	apis, err := c.listCloudAPIs(ctx)

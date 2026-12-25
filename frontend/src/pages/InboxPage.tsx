@@ -432,8 +432,9 @@ export function InboxPage({
     fallbackSuffix: string | undefined,
     override?: RescrapeOverride,
   ) => {
-    const catMeta = getMeta(draft.type);
-    const isUnclassified = !draft.type.trim();
+    const effectiveType = (override?.type ?? draft.type).trim();
+    const catMeta = getMeta(effectiveType);
+    const isUnclassified = !effectiveType;
     const isNumberScrape = !isUnclassified && isNumberScrapeCategory(catMeta);
     const isCleanOrArchive = !isUnclassified && catMeta.pipeline !== 'scrape';
     const suffix = draft.suffix ?? normalizeSuffixChip(fallbackSuffix);
@@ -465,7 +466,7 @@ export function InboxPage({
       payload: {
         number: effectiveNum,
         title: manualTitle ? manualTitle : undefined,
-        type: draft.type,
+        type: effectiveType,
         provider: override?.provider,
         movie_id: override?.movie_id,
         url: scrapeUrl || undefined,
@@ -551,9 +552,11 @@ export function InboxPage({
             ? '已按指定链接重新刮削'
             : override?.movie_id
               ? '已切换刮削候选'
-              : isCleanOrArchive
-                ? `已应用${catMeta.name}标题`
-                : '重新刮削完成',
+              : override?.type && isCleanOrArchive
+                ? `已转为「${catMeta.name}」并更新预览`
+                : isCleanOrArchive
+                  ? `已应用${catMeta.name}标题`
+                  : '重新刮削完成',
           updated.preview_target_dir || updated.source_name,
         );
       }
@@ -1232,6 +1235,7 @@ export function InboxPage({
                 availableProviders={scraperProviders}
                 onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
                 onRescrape={(override) => void handleRescrapeReview(item, override)}
+                onNavigateSettings={onNavigate ? () => onNavigate('settings', 'storage') : undefined}
                 onDryRun={() => void handleApproveReviewWithDraft(item, true)}
                 onLiveOrganize={(event) => {
                   captureApprovePoint(event);
@@ -1450,6 +1454,7 @@ export function InboxPage({
         availableProviders={scraperProviders}
         onDraftChange={(patch, fallback) => setDraft(entry.review!.id, patch, fallback)}
         onRescrape={(override) => void handleRescrapeReview(entry.review!, override, entry.source_key)}
+        onNavigateSettings={onNavigate ? () => onNavigate('settings', 'storage') : undefined}
         onDryRun={() =>
           void handleApproveReviewWithDraft(entry.review!, true, entry.source_key)
         }

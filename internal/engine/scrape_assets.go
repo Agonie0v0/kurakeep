@@ -1894,6 +1894,9 @@ func (e *Engine) validateOrganizePlanSnapshot(
 	if !catExists && catID != "" {
 		catCfg = synthesizeFallbackCategory(catID, cfg)
 	}
+	if isUnidentifiedNumberScrape(catCfg, snap.Number, snap.Movie) {
+		return nil, errors.New("未识别出日区番号且无刮削结果，请先补充番号/详情页链接，或切换至清洗分类（如日区素人）后再整理")
+	}
 	effMode := strings.ToLower(strings.TrimSpace(firstNonEmpty(snap.ExplicitMode, catCfg.OrganizeMode)))
 	if effMode == "" {
 		effMode = config.OrganizeModeMove

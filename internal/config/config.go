@@ -68,6 +68,7 @@ type CategoryConfig struct {
 	Color              string            `json:"color"`
 	CoverEnabled       *bool             `json:"cover_enabled,omitempty"`
 	NfoEnabled         *bool             `json:"nfo_enabled,omitempty"`
+	TranslateTitle     *bool             `json:"translate_title,omitempty"`
 	OrganizeMode       string            `json:"organize_mode,omitempty"`
 	ScraperProviders   []string          `json:"scraper_providers,omitempty"`
 	WatermarkOverride  *bool             `json:"watermark_override,omitempty"`
@@ -622,6 +623,22 @@ func CategoryPresets() []CategoryConfig {
 			MatchRules: CategoryMatchRule{
 				Builtin:  MatchBuiltinAnime,
 				Keywords: []string{"里番", "动漫", "Hentai", "OVA"},
+			},
+		},
+		{
+			ID:             "jav_amateur",
+			Name:           "日区素人",
+			Enabled:        true,
+			Pipeline:       PipelineClean,
+			Scraper:        ScraperNone,
+			Color:          "teal",
+			CoverEnabled:   boolPtr(true),
+			NfoEnabled:     boolPtr(true),
+			TranslateTitle: boolPtr(true),
+			OrganizeMode:   OrganizeModeMove,
+			MatchRules: CategoryMatchRule{
+				Builtin:  MatchBuiltinNone,
+				Keywords: []string{},
 			},
 		},
 	}
@@ -1795,6 +1812,10 @@ func cleanPathMappings(in []PathMapping) []PathMapping {
 	return out
 }
 
+func boolPtr(v bool) *bool {
+	return &v
+}
+
 func cloneBoolPtr(p *bool) *bool {
 	if p == nil {
 		return nil
@@ -1812,6 +1833,7 @@ func cloneCategorySlice(in []CategoryConfig) []CategoryConfig {
 		out[i] = cat
 		out[i].CoverEnabled = cloneBoolPtr(cat.CoverEnabled)
 		out[i].NfoEnabled = cloneBoolPtr(cat.NfoEnabled)
+		out[i].TranslateTitle = cloneBoolPtr(cat.TranslateTitle)
 		out[i].WatermarkOverride = cloneBoolPtr(cat.WatermarkOverride)
 		out[i].ExtraFanartEnabled = cloneBoolPtr(cat.ExtraFanartEnabled)
 		out[i].TrailerEnabled = cloneBoolPtr(cat.TrailerEnabled)
@@ -1862,6 +1884,8 @@ func normalizeCategoryColor(raw, id string) string {
 		return "violet"
 	case "anime":
 		return "emerald"
+	case "jav_amateur":
+		return "teal"
 	default:
 		return "slate"
 	}
@@ -1976,6 +2000,7 @@ func normalizeCategories(raw []CategoryConfig, javInbox, javLib, cnInbox, cnLib 
 			Color:              color,
 			CoverEnabled:       cloneBoolPtr(cat.CoverEnabled),
 			NfoEnabled:         cloneBoolPtr(cat.NfoEnabled),
+			TranslateTitle:     cloneBoolPtr(cat.TranslateTitle),
 			OrganizeMode:       normalizeOrganizeMode(cat.OrganizeMode),
 			ScraperProviders:   cleanUpperStringSlice(cat.ScraperProviders),
 			WatermarkOverride:  cloneBoolPtr(cat.WatermarkOverride),
