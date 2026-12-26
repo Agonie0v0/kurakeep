@@ -787,7 +787,8 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	s.invalidateOfflineCache()
 	s.invalidateDiagnosticsCache()
-	s.invalidatePlaybackClient()
+	s.invalidateStrmConfigCache()
+	s.invalidatePlaybackClientIfChanged(prevCfg, cfg)
 	if patch.Scraper != nil || patch.Translator != nil || patch.TPDB != nil {
 		s.invalidateScraperImageCache()
 	}
@@ -865,6 +866,7 @@ func (s *Server) handleUpdateWords(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.invalidateStrmConfigCache()
 	s.engine.NotifyConfigChanged()
 	writeJSON(w, http.StatusOK, ensureNonNilWords(cfg.Words))
 }
@@ -883,6 +885,7 @@ func (s *Server) handleResetWords(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.invalidateStrmConfigCache()
 	s.engine.NotifyConfigChanged()
 	writeJSON(w, http.StatusOK, ensureNonNilWords(cfg.Words))
 }
@@ -1481,6 +1484,7 @@ func (s *Server) handleImportConfig(w http.ResponseWriter, r *http.Request) {
 		s.invalidateOfflineCache()
 		s.invalidateDiagnosticsCache()
 		s.invalidateScraperImageCache()
+		s.invalidateStrmConfigCache()
 		s.invalidatePlaybackClient()
 		s.engine.NotifyConfigChanged()
 		return nil

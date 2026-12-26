@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
@@ -37,6 +38,15 @@ const (
 	cd2ConflictPolicyRename = 1
 	cd2DefaultRPCTimeout    = 30 * time.Second
 	cd2WriteChunkSize       = 512 * 1024
+
+	cd2KeepaliveTime    = 60 * time.Second
+	cd2KeepaliveTimeout = 15 * time.Second
+
+	cd2UnixTimestampMinSec  uint64 = 1_000_000_000
+	cd2UnixTimestampMaxSec  uint64 = 10_000_000_000
+	cd2UnixTimestampMinMS   uint64 = 1_000_000_000_000
+	cd2UnixTimestampMaxMS   uint64 = 10_000_000_000_000
+	cd2MaxRelativeExpirySec uint64 = 24 * 60 * 60
 )
 
 // Cd2Client implements Client against CloudDrive2's gRPC API without generated pb code.
@@ -97,10 +107,16 @@ func NewCd2Client(address, token string) (*Cd2Client, error) {
 		target,
 		grpc.WithTransportCredentials(creds),
 		grpc.WithDefaultCallOptions(grpc.ForceCodec(wireCodec{})),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{
+			Time:                cd2KeepaliveTime,
+			Timeout:             cd2KeepaliveTimeout,
+			PermitWithoutStream: true,
+		}),
 	)
 	if err != nil {
 		return nil, wrapStopRun("连接 CloudDrive2 失败", err)
 	}
+	conn.Connect()
 	return &Cd2Client{
 		conn:           conn,
 		target:         target,
@@ -659,6 +675,7 @@ func (c *Cd2Client) getDownloadSourcePair(ctx context.Context, fileID string, op
 	if err := c.conn.Invoke(callCtx, cd2MethodGetDownloadUrlPath, &req, &resp); err != nil {
 		return nil, nil, wrapCloudOpError("CD2 获取下载直链失败: "+filePath, err)
 	}
+	expiresAt := parseCD2ExpiresIn(resp.ExpiresIn, time.Now())
 
 	baseHeaders := make(map[string]string, len(resp.AdditionalHeaders)+2)
 	for k, v := range resp.AdditionalHeaders {
@@ -714,8 +731,9 @@ func (c *Cd2Client) getDownloadSourcePair(ctx context.Context, fileID string, op
 			}
 		}
 		return &DownloadSource{
-			URL:     resolvedURL,
-			Headers: headers,
+			URL:       resolvedURL,
+			Headers:   headers,
+			ExpiresAt: expiresAt,
 		}
 	}
 
@@ -724,8 +742,9 @@ func (c *Cd2Client) getDownloadSourcePair(ctx context.Context, fileID string, op
 	switch {
 	case directURL != "":
 		primary = &DownloadSource{
-			URL:     directURL,
-			Headers: cloneHeaders(),
+			URL:       directURL,
+			Headers:   cloneHeaders(),
+			ExpiresAt: expiresAt,
 		}
 		if proxyPath != "" {
 			fallback = buildProxySource(proxyPath)
@@ -736,6 +755,25 @@ func (c *Cd2Client) getDownloadSourcePair(ctx context.Context, fileID string, op
 	default:
 		return nil, nil, fmt.Errorf("CD2 未返回可用下载直链: %s", filePath)
 	}
+}
+
+func parseCD2ExpiresIn(raw uint64, now time.Time) int64 {
+	if raw == 0 {
+		return 0
+	}
+	if raw < cd2UnixTimestampMinSec {
+		if raw > cd2MaxRelativeExpirySec {
+			raw = cd2MaxRelativeExpirySec
+		}
+		return now.Add(time.Duration(raw) * time.Second).Unix()
+	}
+	if raw < cd2UnixTimestampMaxSec {
+		return int64(raw)
+	}
+	if raw >= cd2UnixTimestampMinMS && raw < cd2UnixTimestampMaxMS {
+		return int64(raw / 1000)
+	}
+	return 0
 }
 
 // DownloadBytes fetches file bytes up to maxBytes from local mount or CD2 download URL.
@@ -1225,8 +1263,9 @@ func (c *Cd2Client) ResolveDirectURL(ctx context.Context, req DirectURLRequest) 
 			return nil, fmt.Errorf("CD2 未返回可用下载直链: %s", targetPath)
 		}
 		return &DirectURLResult{
-			URL:     strings.TrimSpace(src.URL),
-			Headers: src.Headers,
+			URL:       strings.TrimSpace(src.URL),
+			Headers:   src.Headers,
+			ExpiresAt: src.ExpiresAt,
 		}, nil
 	})
 }

@@ -80,6 +80,7 @@ type DownloadSource struct {
 	LocalPath string
 	Headers   map[string]string
 	Duration  float64
+	ExpiresAt int64
 	Cached    bool
 }
 

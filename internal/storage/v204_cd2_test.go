@@ -2,11 +2,14 @@ package storage
 
 import (
 	"context"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -277,5 +280,163 @@ func TestEnsureDir_SkipsListDirOnNewlyCreatedIntermediate(t *testing.T) {
 				t.Fatalf("expected ListDir only on [/], got %v", tc.listed)
 			}
 		})
+	}
+}
+
+func TestCD2ResolveDirectURLExpiresIn(t *testing.T) {
+	ctx := t.Context()
+	baseNow := time.Now().Truncate(time.Second)
+	unixExpiry := uint64(baseNow.Add(5400 * time.Second).Unix())
+
+	var rpcCalls atomic.Int32
+	srv := &mockCD2Server{
+		expectedAuth: "cd2-tok",
+		downloadInfo: map[string]downloadUrlPathInfo{
+			"/library/rel.mp4": {
+				DirectURL:       "https://cdn.example.com/direct/rel.mp4",
+				DownloadURLPath: "/static/rel.mp4",
+				ExpiresIn:       7200,
+			},
+			"/library/unix.mp4": {
+				DirectURL:       "https://cdn.example.com/direct/unix.mp4",
+				DownloadURLPath: "/static/unix.mp4",
+				ExpiresIn:       unixExpiry,
+			},
+			"/library/zero.mp4": {
+				DirectURL: "https://cdn.example.com/direct/zero.mp4",
+				ExpiresIn: 0,
+			},
+			"/library/capped.mp4": {
+				DirectURL: "https://cdn.example.com/direct/capped.mp4",
+				ExpiresIn: 999_999_999,
+			},
+			"/library/invalid.mp4": {
+				DirectURL: "https://cdn.example.com/direct/invalid.mp4",
+				ExpiresIn: math.MaxUint64,
+			},
+		},
+	}
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	grpcServer := grpc.NewServer(grpc.ForceServerCodec(wireCodec{}))
+	desc := grpc.ServiceDesc{
+		ServiceName: "clouddrive.CloudDriveFileSrv",
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{
+			{
+				MethodName: "GetDownloadUrlPath",
+				Handler: func(_ any, ctx context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+					rpcCalls.Add(1)
+					return srv.getDownloadUrlPathHandler(ctx, dec)
+				},
+			},
+		},
+		Metadata: "clouddrive.proto",
+	}
+	grpcServer.RegisterService(&desc, srv)
+	go func() { _ = grpcServer.Serve(lis) }()
+	t.Cleanup(func() {
+		grpcServer.Stop()
+		_ = lis.Close()
+	})
+
+	client, err := NewCd2Client(lis.Addr().String(), "cd2-tok")
+	if err != nil {
+		t.Fatalf("NewCd2Client: %v", err)
+	}
+	defer client.Close()
+
+	// Verify both primary and fallback DownloadSource carry ExpiresAt.
+	beforePair := time.Now().Unix()
+	primary, fallback, err := client.getDownloadSourcePair(ctx, "/library/rel.mp4", DownloadOptions{})
+	afterPair := time.Now().Unix()
+	if err != nil {
+		t.Fatalf("getDownloadSourcePair err = %v", err)
+	}
+	if primary == nil || fallback == nil {
+		t.Fatalf("expected both primary and fallback sources, got primary=%+v fallback=%+v", primary, fallback)
+	}
+	if primary.ExpiresAt < beforePair+7200 || primary.ExpiresAt > afterPair+7200 {
+		t.Fatalf("primary.ExpiresAt = %d, want in [%d, %d]", primary.ExpiresAt, beforePair+7200, afterPair+7200)
+	}
+	if fallback.ExpiresAt != primary.ExpiresAt {
+		t.Fatalf("fallback.ExpiresAt = %d, want %d", fallback.ExpiresAt, primary.ExpiresAt)
+	}
+
+	// 1. Relative ExpiresIn (7200s): after subtracting 5m margin, cached TTL remains > 1h (~6900s).
+	beforeRel := time.Now()
+	relRes, err := client.ResolveDirectURL(ctx, DirectURLRequest{FilePath: "/library/rel.mp4"})
+	afterRel := time.Now()
+	if err != nil {
+		t.Fatalf("ResolveDirectURL(rel) err = %v", err)
+	}
+	if relRes.Cached {
+		t.Fatalf("expected first relative call to miss cache")
+	}
+	wantRelMin := beforeRel.Add(7200*time.Second - directURLExpiryMargin - 2*time.Second).Unix()
+	wantRelMax := afterRel.Add(7200*time.Second - directURLExpiryMargin + 2*time.Second).Unix()
+	if relRes.ExpiresAt < wantRelMin || relRes.ExpiresAt > wantRelMax {
+		t.Fatalf("relative ExpiresAt = %d, want in [%d, %d]", relRes.ExpiresAt, wantRelMin, wantRelMax)
+	}
+	if time.Until(time.Unix(relRes.ExpiresAt, 0)) <= time.Hour {
+		t.Fatalf("relative cached TTL = %v, want > 1h", time.Until(time.Unix(relRes.ExpiresAt, 0)))
+	}
+	// Cached hit preserves ExpiresAt without issuing another RPC.
+	callsBeforeHit := rpcCalls.Load()
+	relHit, err := client.ResolveDirectURL(ctx, DirectURLRequest{FilePath: "/library/rel.mp4"})
+	if err != nil || !relHit.Cached || relHit.ExpiresAt != relRes.ExpiresAt || rpcCalls.Load() != callsBeforeHit {
+		t.Fatalf("expected cache hit preserving ExpiresAt, got res=%+v err=%v calls=%d/%d", relHit, err, rpcCalls.Load(), callsBeforeHit)
+	}
+
+	// 2. Unix timestamp ExpiresIn (now + 5400s): subtracts 5m safety margin accurately.
+	unixRes, err := client.ResolveDirectURL(ctx, DirectURLRequest{FilePath: "/library/unix.mp4"})
+	if err != nil {
+		t.Fatalf("ResolveDirectURL(unix) err = %v", err)
+	}
+	wantUnixExp := int64(unixExpiry) - int64(directURLExpiryMargin/time.Second)
+	if unixRes.ExpiresAt != wantUnixExp {
+		t.Fatalf("unix ExpiresAt = %d, want %d", unixRes.ExpiresAt, wantUnixExp)
+	}
+
+	// 3. ExpiresIn == 0 falls back to default 30-minute TTL.
+	beforeZero := time.Now()
+	zeroRes, err := client.ResolveDirectURL(ctx, DirectURLRequest{FilePath: "/library/zero.mp4"})
+	afterZero := time.Now()
+	if err != nil {
+		t.Fatalf("ResolveDirectURL(zero) err = %v", err)
+	}
+	wantZeroMin := beforeZero.Add(defaultDirectURLTTL - 2*time.Second).Unix()
+	wantZeroMax := afterZero.Add(defaultDirectURLTTL + 2*time.Second).Unix()
+	if zeroRes.ExpiresAt < wantZeroMin || zeroRes.ExpiresAt > wantZeroMax {
+		t.Fatalf("zero ExpiresIn ExpiresAt = %d, want in [%d, %d]", zeroRes.ExpiresAt, wantZeroMin, wantZeroMax)
+	}
+
+	// 4. Abnormally large relative ExpiresIn (< 1e9) is capped at 24h before margin deduction.
+	beforeCap := time.Now()
+	capRes, err := client.ResolveDirectURL(ctx, DirectURLRequest{FilePath: "/library/capped.mp4"})
+	afterCap := time.Now()
+	if err != nil {
+		t.Fatalf("ResolveDirectURL(capped) err = %v", err)
+	}
+	wantCapMin := beforeCap.Add(24*time.Hour - directURLExpiryMargin - 2*time.Second).Unix()
+	wantCapMax := afterCap.Add(24*time.Hour - directURLExpiryMargin + 2*time.Second).Unix()
+	if capRes.ExpiresAt < wantCapMin || capRes.ExpiresAt > wantCapMax {
+		t.Fatalf("capped ExpiresAt = %d, want in [%d, %d]", capRes.ExpiresAt, wantCapMin, wantCapMax)
+	}
+
+	// 5. Out-of-range uint64 ExpiresIn safely falls back to default 30-minute TTL instead of overflowing.
+	beforeInv := time.Now()
+	invRes, err := client.ResolveDirectURL(ctx, DirectURLRequest{FilePath: "/library/invalid.mp4"})
+	afterInv := time.Now()
+	if err != nil {
+		t.Fatalf("ResolveDirectURL(invalid) err = %v", err)
+	}
+	wantInvMin := beforeInv.Add(defaultDirectURLTTL - 2*time.Second).Unix()
+	wantInvMax := afterInv.Add(defaultDirectURLTTL + 2*time.Second).Unix()
+	if invRes.ExpiresAt < wantInvMin || invRes.ExpiresAt > wantInvMax {
+		t.Fatalf("invalid uint64 ExpiresAt = %d, want in [%d, %d]", invRes.ExpiresAt, wantInvMin, wantInvMax)
 	}
 }

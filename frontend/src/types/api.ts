@@ -3208,6 +3208,31 @@ export interface StrmLastSyncSummary {
   error?: string;
 }
 
+export interface StrmPlayTrace {
+  ts: number;
+  method: string;
+  backend: string;
+  filename: string;
+  mode: string;
+  fallback_reason?: string;
+  cached: boolean;
+  resolve_ms: number;
+  ttfb_ms?: number;
+  total_ms: number;
+  status: number;
+  target_host?: string;
+  ua?: string;
+  error?: string;
+}
+
+export interface StrmPlayMetricsSummary {
+  total_requests: number;
+  cache_hits: number;
+  proxy_fallbacks: number;
+  avg_resolve_ms: number;
+  avg_ttfb_ms: number;
+}
+
 export interface StrmStatusResponse {
   enabled: boolean;
   output_root: string;
@@ -3220,6 +3245,8 @@ export interface StrmStatusResponse {
   sign_secret_set: boolean;
   cache_stats: StrmCacheStats;
   last_sync: StrmLastSyncSummary | null;
+  recent_plays?: StrmPlayTrace[];
+  play_metrics?: StrmPlayMetricsSummary;
 }
 
 export interface StrmPreviewRequest {

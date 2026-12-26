@@ -175,8 +175,18 @@ type Server struct {
 
 	playbackMu      sync.Mutex
 	playbackKey     string
+	playbackBackend string
 	playbackClient  storage.Client
 	playbackFactory func(config.AppConfig) (storage.Client, error)
+
+	strmCfgMu       sync.RWMutex
+	strmCfgSnapshot *config.AppConfig
+	strmCfgLoadedAt time.Time
+	strmCfgEpoch    uint64
+
+	strmTraceMu    sync.RWMutex
+	strmPlayTraces []strmPlayTrace
+	strmPlayStats  strmPlayMetricsSummary
 
 	p115QR p115QRManager
 }
@@ -270,6 +280,7 @@ func (s *Server) Close() {
 		s.actors.WaitBackgroundAvatars()
 	}
 	s.invalidatePlaybackClient()
+	s.invalidateStrmConfigCache()
 }
 
 func (s *Server) dbDataDir() string {
@@ -309,10 +320,13 @@ func newSafeStreamProxyClient() *http.Client {
 	}
 	tr.Proxy = nil
 	tr.DialContext = dialNoCloudMetadataContext
+	tr.DisableCompression = true
 	tr.ResponseHeaderTimeout = 30 * time.Second
-	tr.MaxIdleConns = 64
-	tr.MaxIdleConnsPerHost = 16
+	tr.MaxIdleConns = 128
+	tr.MaxIdleConnsPerHost = 32
 	tr.IdleConnTimeout = 90 * time.Second
+	tr.WriteBufferSize = 128 * 1024
+	tr.ReadBufferSize = 128 * 1024
 	return &http.Client{
 		Timeout:       0,
 		Transport:     tr,

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Agonie0v0/kurakeep/internal/config"
@@ -29,6 +30,154 @@ type strmCacheStatsPayload struct {
 	Hits   int64 `json:"hits"`
 	Misses int64 `json:"misses"`
 	Size   int   `json:"size"`
+}
+
+const (
+	strmCfgSnapshotTTL = 2 * time.Second
+	maxStrmPlayTraces  = 30
+	strmProxyBufSize   = 128 * 1024
+)
+
+var strmProxyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, strmProxyBufSize)
+		return &b
+	},
+}
+
+type strmPlayTrace struct {
+	Ts             int64  `json:"ts"`
+	Method         string `json:"method"`
+	Backend        string `json:"backend"`
+	Filename       string `json:"filename"`
+	Mode           string `json:"mode"`
+	FallbackReason string `json:"fallback_reason,omitempty"`
+	Cached         bool   `json:"cached"`
+	ResolveMs      int64  `json:"resolve_ms"`
+	TTFBMs         int64  `json:"ttfb_ms,omitempty"`
+	TotalMs        int64  `json:"total_ms"`
+	Status         int    `json:"status"`
+	TargetHost     string `json:"target_host,omitempty"`
+	UA             string `json:"ua,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+type strmPlayMetricsSummary struct {
+	TotalRequests  int64 `json:"total_requests"`
+	CacheHits      int64 `json:"cache_hits"`
+	ProxyFallbacks int64 `json:"proxy_fallbacks"`
+	AvgResolveMs   int64 `json:"avg_resolve_ms"`
+	AvgTTFBMs      int64 `json:"avg_ttfb_ms"`
+}
+
+func (s *Server) invalidateStrmConfigCache() {
+	if s == nil {
+		return
+	}
+	s.strmCfgMu.Lock()
+	s.strmCfgEpoch++
+	s.strmCfgSnapshot = nil
+	s.strmCfgLoadedAt = time.Time{}
+	s.strmCfgMu.Unlock()
+}
+
+func (s *Server) loadStrmPlayConfig(ctx context.Context) (config.AppConfig, error) {
+	now := time.Now()
+	s.strmCfgMu.RLock()
+	if s.strmCfgSnapshot != nil && now.Sub(s.strmCfgLoadedAt) < strmCfgSnapshotTTL {
+		cfg := s.strmCfgSnapshot.Clone()
+		s.strmCfgMu.RUnlock()
+		return cfg, nil
+	}
+	epoch := s.strmCfgEpoch
+	s.strmCfgMu.RUnlock()
+
+	cfg, err := s.db.LoadConfig(ctx)
+	if err != nil {
+		return config.AppConfig{}, err
+	}
+	snap := cfg.Clone()
+	s.strmCfgMu.Lock()
+	if s.strmCfgEpoch == epoch {
+		s.strmCfgSnapshot = &snap
+		s.strmCfgLoadedAt = time.Now()
+	}
+	s.strmCfgMu.Unlock()
+	return cfg, nil
+}
+
+func (s *Server) recordStrmPlayTrace(t strmPlayTrace) {
+	if s == nil {
+		return
+	}
+	if t.Ts == 0 {
+		t.Ts = time.Now().Unix()
+	}
+	if t.ResolveMs < 0 {
+		t.ResolveMs = 0
+	}
+	if t.TTFBMs < 0 {
+		t.TTFBMs = 0
+	}
+	if t.TotalMs < 0 {
+		t.TotalMs = 0
+	}
+
+	s.strmTraceMu.Lock()
+	defer s.strmTraceMu.Unlock()
+
+	s.strmPlayStats.TotalRequests++
+	if t.Cached {
+		s.strmPlayStats.CacheHits++
+	}
+	if t.FallbackReason != "" {
+		s.strmPlayStats.ProxyFallbacks++
+	}
+
+	if len(s.strmPlayTraces) < maxStrmPlayTraces {
+		s.strmPlayTraces = append(s.strmPlayTraces, strmPlayTrace{})
+	}
+	copy(s.strmPlayTraces[1:], s.strmPlayTraces[:len(s.strmPlayTraces)-1])
+	s.strmPlayTraces[0] = t
+
+	var (
+		resolveSum   int64
+		resolveCount int64
+		ttfbSum      int64
+		ttfbCount    int64
+	)
+	for _, item := range s.strmPlayTraces {
+		if item.Mode == config.StrmPlaybackRedirect || item.Mode == config.StrmPlaybackProxy || item.ResolveMs > 0 {
+			resolveSum += item.ResolveMs
+			resolveCount++
+		}
+		if item.Mode == config.StrmPlaybackProxy && (item.TTFBMs > 0 || (item.Status >= 200 && item.Status < 400)) {
+			ttfbSum += item.TTFBMs
+			ttfbCount++
+		}
+	}
+	if resolveCount > 0 {
+		s.strmPlayStats.AvgResolveMs = resolveSum / resolveCount
+	} else {
+		s.strmPlayStats.AvgResolveMs = 0
+	}
+	if ttfbCount > 0 {
+		s.strmPlayStats.AvgTTFBMs = ttfbSum / ttfbCount
+	} else {
+		s.strmPlayStats.AvgTTFBMs = 0
+	}
+}
+
+func (s *Server) snapshotStrmPlayTraces() ([]strmPlayTrace, strmPlayMetricsSummary) {
+	if s == nil {
+		return []strmPlayTrace{}, strmPlayMetricsSummary{}
+	}
+	s.strmTraceMu.RLock()
+	defer s.strmTraceMu.RUnlock()
+
+	traces := make([]strmPlayTrace, len(s.strmPlayTraces))
+	copy(traces, s.strmPlayTraces)
+	return traces, s.strmPlayStats
 }
 
 func playbackClientFingerprint(cfg config.AppConfig, backend string) string {
@@ -68,10 +217,45 @@ func (s *Server) invalidatePlaybackClient() {
 	old := s.playbackClient
 	s.playbackClient = nil
 	s.playbackKey = ""
+	s.playbackBackend = ""
 	s.playbackMu.Unlock()
+
+	s.invalidateStrmConfigCache()
 
 	if closer, ok := old.(io.Closer); ok && closer != nil {
 		_ = closer.Close()
+	}
+}
+
+func (s *Server) invalidatePlaybackClientIfChanged(prevCfg, nextCfg config.AppConfig) {
+	if s == nil {
+		return
+	}
+	if strings.TrimSpace(prevCfg.Strm.SignSecret) != strings.TrimSpace(nextCfg.Strm.SignSecret) {
+		s.invalidatePlaybackClient()
+		return
+	}
+
+	prevBackend := normalizedBackend(prevCfg)
+	nextBackend := normalizedBackend(nextCfg)
+	if prevBackend != nextBackend || playbackClientFingerprint(prevCfg, prevBackend) != playbackClientFingerprint(nextCfg, nextBackend) {
+		s.invalidatePlaybackClient()
+		return
+	}
+
+	s.playbackMu.Lock()
+	hasClient := s.playbackClient != nil
+	activeBackend := s.playbackBackend
+	activeKey := s.playbackKey
+	s.playbackMu.Unlock()
+
+	if !hasClient || activeBackend == "" {
+		return
+	}
+	prevActiveKey := playbackClientFingerprint(prevCfg, activeBackend)
+	nextActiveKey := playbackClientFingerprint(nextCfg, activeBackend)
+	if prevActiveKey != nextActiveKey || activeKey != nextActiveKey {
+		s.invalidatePlaybackClient()
 	}
 }
 
@@ -107,6 +291,7 @@ func (s *Server) getPlaybackClient(cfg config.AppConfig, backend string) (storag
 	old := s.playbackClient
 	s.playbackClient = cli
 	s.playbackKey = key
+	s.playbackBackend = b
 	if old != nil && old != cli {
 		if closer, ok := old.(io.Closer); ok && closer != nil {
 			_ = closer.Close()
@@ -277,7 +462,7 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 		)
 	}
 
-	cfg, err := s.db.LoadConfig(r.Context())
+	cfg, err := s.loadStrmPlayConfig(r.Context())
 	if err != nil {
 		logPlay("ERROR", "status=%d reason=config_load_error err=%s", http.StatusInternalServerError, sanitizeStrmLogError(err))
 		writeError(w, http.StatusInternalServerError, "加载配置失败")
@@ -303,27 +488,44 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 	secrets := []string{cfg.Strm.SignSecret, cfg.Cd2Token, cfg.Cookies115}
 
 	if backend == config.BackendLocal {
+		recordLocal := func(status int, errMsg string) {
+			s.recordStrmPlayTrace(strmPlayTrace{
+				Ts:       time.Now().Unix(),
+				Method:   method,
+				Backend:  logBackend,
+				Filename: logFile,
+				Mode:     config.BackendLocal,
+				TotalMs:  time.Since(started).Milliseconds(),
+				Status:   status,
+				UA:       ua,
+				Error:    errMsg,
+			})
+		}
 		localPathRef, decErr := strm.DecodePlaybackRefCD2(ref)
 		if decErr != nil {
 			logPlay("WARN", "status=%d reason=invalid_ref", http.StatusBadRequest)
+			recordLocal(http.StatusBadRequest, "无效的本地播放引用")
 			writeError(w, http.StatusBadRequest, "无效的本地播放引用")
 			return
 		}
 		cli, cliErr := s.getPlaybackClient(cfg, config.BackendLocal)
 		if cliErr != nil {
 			logPlay("ERROR", "status=%d reason=storage_client_init_error err=%s", http.StatusBadGateway, sanitizeStrmLogError(cliErr, secrets...))
+			recordLocal(http.StatusBadGateway, "存储客户端不可用")
 			writeError(w, http.StatusBadGateway, "存储客户端不可用")
 			return
 		}
 		pathResolver, ok := cli.(storage.OSPathResolver)
 		if !ok || pathResolver == nil {
 			logPlay("ERROR", "status=%d reason=unsupported_path_resolver", http.StatusBadRequest)
+			recordLocal(http.StatusBadRequest, "当前存储后端不支持本地路径解析")
 			writeError(w, http.StatusBadRequest, "当前存储后端不支持本地路径解析")
 			return
 		}
 		osPath, ok := pathResolver.ResolveOSPath(localPathRef)
 		if !ok || strings.TrimSpace(osPath) == "" {
 			logPlay("WARN", "status=%d reason=local_path_out_of_bounds", http.StatusForbidden)
+			recordLocal(http.StatusForbidden, "播放路径越界或无效")
 			writeError(w, http.StatusForbidden, "播放路径越界或无效")
 			return
 		}
@@ -331,22 +533,36 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 		if statErr != nil {
 			if errors.Is(statErr, os.ErrNotExist) {
 				logPlay("WARN", "status=%d reason=local_file_missing", http.StatusNotFound)
+				recordLocal(http.StatusNotFound, "目标本地文件不存在")
 				writeError(w, http.StatusNotFound, "目标本地文件不存在")
 				return
 			}
 			logPlay("ERROR", "status=%d reason=local_stat_error err=%s", http.StatusBadGateway, sanitizeStrmLogError(statErr, secrets...))
+			recordLocal(http.StatusBadGateway, "读取本地媒体文件失败")
 			writeError(w, http.StatusBadGateway, "读取本地媒体文件失败")
 			return
 		}
 		if st.IsDir() {
 			logPlay("WARN", "status=%d reason=local_path_is_dir", http.StatusBadRequest)
+			recordLocal(http.StatusBadRequest, "目标播放路径不是有效文件")
 			writeError(w, http.StatusBadRequest, "目标播放路径不是有效文件")
 			return
 		}
+		recordLocal(http.StatusOK, "")
 		logPlay("INFO", "mode=local status=%d", http.StatusOK)
 		w.Header().Set("Cache-Control", "no-store")
 		http.ServeFile(w, r, osPath)
 		return
+	}
+
+	// Never allow unauthenticated ?mode=proxy to bypass an admin's redirect global policy.
+	// Query param may only downgrade from proxy to redirect.
+	mode := strings.ToLower(strings.TrimSpace(cfg.Strm.PlaybackMode))
+	if mode != config.StrmPlaybackProxy {
+		mode = config.StrmPlaybackRedirect
+	}
+	if qMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode"))); qMode == config.StrmPlaybackRedirect {
+		mode = config.StrmPlaybackRedirect
 	}
 
 	dlReq := storage.DirectURLRequest{
@@ -361,6 +577,17 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 		pickCode, fileID, decErr := strm.DecodePlaybackRef115(ref)
 		if decErr != nil {
 			logPlay("WARN", "status=%d reason=invalid_ref", http.StatusBadRequest)
+			s.recordStrmPlayTrace(strmPlayTrace{
+				Ts:       time.Now().Unix(),
+				Method:   method,
+				Backend:  logBackend,
+				Filename: logFile,
+				Mode:     mode,
+				TotalMs:  time.Since(started).Milliseconds(),
+				Status:   http.StatusBadRequest,
+				UA:       ua,
+				Error:    "无效的 115 播放引用",
+			})
 			writeError(w, http.StatusBadRequest, "无效的 115 播放引用")
 			return
 		}
@@ -370,6 +597,17 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 		cloudPath, decErr := strm.DecodePlaybackRefCD2(ref)
 		if decErr != nil {
 			logPlay("WARN", "status=%d reason=invalid_ref", http.StatusBadRequest)
+			s.recordStrmPlayTrace(strmPlayTrace{
+				Ts:       time.Now().Unix(),
+				Method:   method,
+				Backend:  logBackend,
+				Filename: logFile,
+				Mode:     mode,
+				TotalMs:  time.Since(started).Milliseconds(),
+				Status:   http.StatusBadRequest,
+				UA:       ua,
+				Error:    "无效的 CD2 播放引用",
+			})
 			writeError(w, http.StatusBadRequest, "无效的 CD2 播放引用")
 			return
 		}
@@ -377,6 +615,17 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 		dlReq.FileID = cloudPath
 	default:
 		logPlay("WARN", "status=%d reason=unsupported_backend", http.StatusBadRequest)
+		s.recordStrmPlayTrace(strmPlayTrace{
+			Ts:       time.Now().Unix(),
+			Method:   method,
+			Backend:  logBackend,
+			Filename: logFile,
+			Mode:     mode,
+			TotalMs:  time.Since(started).Milliseconds(),
+			Status:   http.StatusBadRequest,
+			UA:       ua,
+			Error:    "不支持的播放存储后端",
+		})
 		writeError(w, http.StatusBadRequest, "不支持的播放存储后端")
 		return
 	}
@@ -384,17 +633,41 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 	cli, err := s.getPlaybackClient(cfg, backend)
 	if err != nil {
 		logPlay("ERROR", "status=%d reason=storage_client_init_error err=%s", http.StatusBadGateway, sanitizeStrmLogError(err, secrets...))
+		s.recordStrmPlayTrace(strmPlayTrace{
+			Ts:       time.Now().Unix(),
+			Method:   method,
+			Backend:  logBackend,
+			Filename: logFile,
+			Mode:     mode,
+			TotalMs:  time.Since(started).Milliseconds(),
+			Status:   http.StatusBadGateway,
+			UA:       ua,
+			Error:    "存储客户端不可用",
+		})
 		writeError(w, http.StatusBadGateway, "存储客户端不可用")
 		return
 	}
 	resolver, ok := cli.(storage.DirectURLResolver)
 	if !ok || resolver == nil {
 		logPlay("ERROR", "status=%d reason=unsupported_direct_url_resolver", http.StatusBadRequest)
+		s.recordStrmPlayTrace(strmPlayTrace{
+			Ts:       time.Now().Unix(),
+			Method:   method,
+			Backend:  logBackend,
+			Filename: logFile,
+			Mode:     mode,
+			TotalMs:  time.Since(started).Milliseconds(),
+			Status:   http.StatusBadRequest,
+			UA:       ua,
+			Error:    "当前存储后端不支持直链解析",
+		})
 		writeError(w, http.StatusBadRequest, "当前存储后端不支持直链解析")
 		return
 	}
 
+	resolveStart := time.Now()
 	resolved, err := resolver.ResolveDirectURL(r.Context(), dlReq)
+	resolveMs := time.Since(resolveStart).Milliseconds()
 	if err != nil {
 		status := http.StatusBadGateway
 		clientMsg := sanitizePlayError(err)
@@ -403,40 +676,56 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 			clientMsg = "目标云端文件不存在"
 		}
 		logPlay("ERROR", "status=%d reason=resolve_direct_url_error err=%s", status, sanitizeStrmLogError(err, secrets...))
+		s.recordStrmPlayTrace(strmPlayTrace{
+			Ts:        time.Now().Unix(),
+			Method:    method,
+			Backend:   logBackend,
+			Filename:  logFile,
+			Mode:      mode,
+			ResolveMs: resolveMs,
+			TotalMs:   time.Since(started).Milliseconds(),
+			Status:    status,
+			UA:        ua,
+			Error:     clientMsg,
+		})
 		writeError(w, status, clientMsg)
 		return
 	}
 	if resolved == nil || strings.TrimSpace(resolved.URL) == "" {
 		logPlay("ERROR", "status=%d reason=empty_direct_url", http.StatusBadGateway)
+		s.recordStrmPlayTrace(strmPlayTrace{
+			Ts:        time.Now().Unix(),
+			Method:    method,
+			Backend:   logBackend,
+			Filename:  logFile,
+			Mode:      mode,
+			ResolveMs: resolveMs,
+			TotalMs:   time.Since(started).Milliseconds(),
+			Status:    http.StatusBadGateway,
+			UA:        ua,
+			Error:     "上游未返回有效播放直链",
+		})
 		writeError(w, http.StatusBadGateway, "上游未返回有效播放直链")
 		return
-	}
-
-	// Never allow unauthenticated ?mode=proxy to bypass an admin's redirect global policy.
-	// Query param may only downgrade from proxy to redirect.
-	mode := strings.ToLower(strings.TrimSpace(cfg.Strm.PlaybackMode))
-	if mode != config.StrmPlaybackProxy {
-		mode = config.StrmPlaybackRedirect
-	}
-	if qMode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode"))); qMode == config.StrmPlaybackRedirect {
-		mode = config.StrmPlaybackRedirect
 	}
 
 	// Auto-proxy CD2 direct URLs that require server-held Authorization headers or a bound
 	// upstream User-Agent differing from the player's UA (prevents 401/403 on 302).
 	// For 115, never let an unauthenticated empty User-Agent bypass global redirect or ?mode=redirect.
 	playerUA := strings.TrimSpace(r.UserAgent())
+	fallbackReason := ""
 	if backend == config.BackendCD2 {
 		upUA := strings.TrimSpace(resolvedHeaderValue(resolved.Headers, "User-Agent"))
 		upAuth := strings.TrimSpace(resolvedHeaderValue(resolved.Headers, "Authorization"))
 		if (upUA != "" && upUA != playerUA) || upAuth != "" {
-			fallbackReason := "ua_mismatch"
+			reason := "ua_mismatch"
 			if upAuth != "" && upUA != "" && upUA != playerUA {
-				fallbackReason = "auth_header_and_ua_mismatch"
+				reason = "auth_header_and_ua_mismatch"
 			} else if upAuth != "" {
-				fallbackReason = "auth_header_required"
+				reason = "auth_header_required"
 			}
 			if mode != config.StrmPlaybackProxy {
+				fallbackReason = reason
 				logPlay("INFO", "cd2 auto-proxy fallback reason=%s target_host=%s", fallbackReason, extractURLHostname(resolved.URL))
 			}
 			mode = config.StrmPlaybackProxy
@@ -444,7 +733,7 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if mode == config.StrmPlaybackProxy {
-		s.proxyStrmStream(w, r, cli, resolver, dlReq, resolved, logPlay, secrets)
+		s.proxyStrmStream(w, r, cli, resolver, dlReq, resolved, started, resolveMs, fallbackReason, logBackend, logFile, ua, logPlay, secrets)
 		return
 	}
 
@@ -452,7 +741,57 @@ func (s *Server) handleStrmPlay(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Location", resolved.URL)
 	w.WriteHeader(http.StatusFound)
+	s.recordStrmPlayTrace(strmPlayTrace{
+		Ts:         time.Now().Unix(),
+		Method:     method,
+		Backend:    logBackend,
+		Filename:   logFile,
+		Mode:       config.StrmPlaybackRedirect,
+		Cached:     resolved.Cached,
+		ResolveMs:  resolveMs,
+		TotalMs:    time.Since(started).Milliseconds(),
+		Status:     http.StatusFound,
+		TargetHost: targetHost,
+		UA:         ua,
+	})
 	logPlay("INFO", "mode=redirect cached=%t target_host=%s status=%d", resolved.Cached, targetHost, http.StatusFound)
+}
+
+type plainWriter struct {
+	io.Writer
+}
+
+func copyStreamWithFirstChunkFlush(w http.ResponseWriter, src io.Reader) (int64, error) {
+	bufPtr := strmProxyBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	defer strmProxyBufPool.Put(bufPtr)
+
+	var written int64
+	n, readErr := src.Read(buf)
+	if n > 0 {
+		nw, writeErr := w.Write(buf[:n])
+		if nw > 0 {
+			written += int64(nw)
+		}
+		if writeErr != nil {
+			return written, writeErr
+		}
+		if nw != n {
+			return written, io.ErrShortWrite
+		}
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+	if readErr != nil {
+		if errors.Is(readErr, io.EOF) {
+			return written, nil
+		}
+		return written, readErr
+	}
+
+	copied, copyErr := io.CopyBuffer(plainWriter{w}, src, buf)
+	return written + copied, copyErr
 }
 
 func doStrmProxyRequest(r *http.Request, resolved *storage.DirectURLResult) (*http.Response, error) {
@@ -490,16 +829,49 @@ func (s *Server) proxyStrmStream(
 	resolver storage.DirectURLResolver,
 	dlReq storage.DirectURLRequest,
 	resolved *storage.DirectURLResult,
+	started time.Time,
+	resolveMs int64,
+	fallbackReason string,
+	logBackend string,
+	logFile string,
+	ua string,
 	logPlay func(level, format string, args ...any),
 	secrets []string,
 ) {
 	targetHost := extractURLHostname(resolved.URL)
+	recordProxy := func(status int, cached bool, host string, ttfbMs int64, errMsg string) {
+		totalMs := time.Since(started).Milliseconds()
+		if sum := resolveMs + ttfbMs; totalMs < sum {
+			totalMs = sum
+		}
+		s.recordStrmPlayTrace(strmPlayTrace{
+			Ts:             time.Now().Unix(),
+			Method:         r.Method,
+			Backend:        logBackend,
+			Filename:       logFile,
+			Mode:           config.StrmPlaybackProxy,
+			FallbackReason: fallbackReason,
+			Cached:         cached,
+			ResolveMs:      resolveMs,
+			TTFBMs:         ttfbMs,
+			TotalMs:        totalMs,
+			Status:         status,
+			TargetHost:     host,
+			UA:             ua,
+			Error:          errMsg,
+		})
+	}
+
+	upStart := time.Now()
 	upResp, err := doStrmProxyRequest(r, resolved)
+	ttfbMs := time.Since(upStart).Milliseconds()
 	if err != nil {
 		if r.Context().Err() != nil {
+			recordProxy(0, resolved.Cached, targetHost, ttfbMs, "请求已取消")
 			logPlay("WARN", "mode=proxy cached=%t target_host=%s reason=client_canceled err=%s", resolved.Cached, targetHost, sanitizeStrmLogError(err, secrets...))
 			return
 		}
+		recordProxy(http.StatusBadGateway, resolved.Cached, targetHost, ttfbMs, "请求上游媒体流失败")
 		logPlay("ERROR", "mode=proxy cached=%t target_host=%s status=%d reason=upstream_request_error err=%s", resolved.Cached, targetHost, http.StatusBadGateway, sanitizeStrmLogError(err, secrets...))
 		writeError(w, http.StatusBadGateway, "请求上游媒体流失败")
 		return
@@ -511,7 +883,9 @@ func (s *Server) proxyStrmStream(
 			logPlay("WARN", "mode=proxy cached=true target_host=%s status=%d reason=upstream_403_cache_retry", targetHost, upResp.StatusCode)
 			_ = upResp.Body.Close()
 			inv.InvalidateDirectURL(dlReq)
+			reResolveStart := time.Now()
 			fresh, reErr := resolver.ResolveDirectURL(r.Context(), dlReq)
+			resolveMs += time.Since(reResolveStart).Milliseconds()
 			if reErr != nil {
 				status := http.StatusBadGateway
 				clientMsg := sanitizePlayError(reErr)
@@ -519,23 +893,29 @@ func (s *Server) proxyStrmStream(
 					status = http.StatusNotFound
 					clientMsg = "目标云端文件不存在"
 				}
+				recordProxy(status, false, targetHost, ttfbMs, clientMsg)
 				logPlay("ERROR", "mode=proxy cached=false target_host=%s status=%d reason=retry_resolve_error err=%s", targetHost, status, sanitizeStrmLogError(reErr, secrets...))
 				writeError(w, status, clientMsg)
 				return
 			}
 			if fresh == nil || strings.TrimSpace(fresh.URL) == "" {
+				recordProxy(http.StatusBadGateway, false, targetHost, ttfbMs, "上游未返回有效播放直链")
 				logPlay("ERROR", "mode=proxy cached=false target_host=%s status=%d reason=retry_empty_direct_url", targetHost, http.StatusBadGateway)
 				writeError(w, http.StatusBadGateway, "上游未返回有效播放直链")
 				return
 			}
 			resolved = fresh
 			targetHost = extractURLHostname(resolved.URL)
+			retryUpStart := time.Now()
 			retryResp, retryErr := doStrmProxyRequest(r, fresh)
+			ttfbMs += time.Since(retryUpStart).Milliseconds()
 			if retryErr != nil {
 				if r.Context().Err() != nil {
+					recordProxy(0, resolved.Cached, targetHost, ttfbMs, "请求已取消")
 					logPlay("WARN", "mode=proxy cached=%t target_host=%s reason=retry_client_canceled err=%s", resolved.Cached, targetHost, sanitizeStrmLogError(retryErr, secrets...))
 					return
 				}
+				recordProxy(http.StatusBadGateway, resolved.Cached, targetHost, ttfbMs, "请求上游媒体流失败")
 				logPlay("ERROR", "mode=proxy cached=%t target_host=%s status=%d reason=retry_upstream_request_error err=%s", resolved.Cached, targetHost, http.StatusBadGateway, sanitizeStrmLogError(retryErr, secrets...))
 				writeError(w, http.StatusBadGateway, "请求上游媒体流失败")
 				return
@@ -562,6 +942,12 @@ func (s *Server) proxyStrmStream(
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(upResp.StatusCode)
 
+	traceErr := ""
+	if upResp.StatusCode >= 400 {
+		traceErr = fmt.Sprintf("上游返回 HTTP %d", upResp.StatusCode)
+	}
+	recordProxy(upResp.StatusCode, resolved.Cached, targetHost, ttfbMs, traceErr)
+
 	switch {
 	case upResp.StatusCode >= 200 && upResp.StatusCode < 300:
 		logPlay("INFO", "mode=proxy cached=%t target_host=%s status=%d", resolved.Cached, targetHost, upResp.StatusCode)
@@ -572,7 +958,7 @@ func (s *Server) proxyStrmStream(
 	}
 
 	if r.Method != http.MethodHead {
-		_, _ = io.Copy(w, upResp.Body)
+		_, _ = copyStreamWithFirstChunkFlush(w, upResp.Body)
 	}
 }
 
@@ -636,6 +1022,8 @@ func (s *Server) handleStrmStatus(w http.ResponseWriter, r *http.Request) {
 		playbackMode = config.StrmPlaybackRedirect
 	}
 
+	recentPlays, playMetrics := s.snapshotStrmPlayTraces()
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enabled":              cfg.Strm.Enabled,
 		"output_root":          outputRoot,
@@ -648,6 +1036,8 @@ func (s *Server) handleStrmStatus(w http.ResponseWriter, r *http.Request) {
 		"sign_secret_set":      strings.TrimSpace(cfg.Strm.SignSecret) != "",
 		"cache_stats":          s.playbackCacheStats(),
 		"last_sync":            s.engine.GetStrmLastSync(r.Context()),
+		"recent_plays":         recentPlays,
+		"play_metrics":         playMetrics,
 	})
 }
 
@@ -989,6 +1379,7 @@ func (s *Server) handleStrmRotateSecret(w http.ResponseWriter, r *http.Request) 
 		if saveErr := s.db.SaveConfig(r.Context(), cfg); saveErr != nil {
 			return saveErr
 		}
+		s.invalidateStrmConfigCache()
 		s.invalidatePlaybackClient()
 		s.invalidateDiagnosticsCache()
 		s.engine.NotifyConfigChanged()

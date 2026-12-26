@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Eye,
   FolderOpen,
@@ -15,6 +16,7 @@ import { InlineTaskProgress, useBgTask } from '../../components/InlineTaskProgre
 import { useToast } from '../../components/Toast';
 import {
   Badge,
+  type BadgeVariant,
   Button,
   Callout,
   ConfirmDialog,
@@ -28,13 +30,14 @@ import {
   TableWrap,
 } from '../../components/ui';
 import { api } from '../../lib/api';
-import { formatShortTime } from '../../lib/format';
+import { formatShortTime, formatTimestamp } from '../../lib/format';
 import type {
   BgTaskSnapshot,
   NavPage,
   PublicAppConfig,
   StrmContentMode,
   StrmLayoutMode,
+  StrmPlayTrace,
   StrmPlaybackMode,
   StrmStatusResponse,
   StrmSyncProgress,
@@ -74,6 +77,59 @@ function contentModeLabel(mode: StrmContentMode | string): string {
 
 function playbackModeLabel(mode: StrmPlaybackMode | string): string {
   return mode === 'proxy' ? '服务端代理兜底' : '302 直链重定向';
+}
+
+function formatFallbackReason(reason?: string): string {
+  const normalized = (reason ?? '').trim();
+  switch (normalized) {
+    case 'ua_mismatch':
+      return 'CD2 直链绑定了服务端 User-Agent，与播放器不一致，已自动降级为代理中转 (ua_mismatch)';
+    case 'auth_header_and_ua_mismatch':
+      return 'CD2 直链需要服务端鉴权头且 User-Agent 不一致，已自动降级为代理中转 (auth_header_and_ua_mismatch)';
+    case 'auth_header_required':
+      return 'CD2 直链需要服务端鉴权头，已自动降级为代理中转 (auth_header_required)';
+    case '':
+      return 'CD2 直链自动降级为代理中转';
+    default:
+      return `自动降级原因：${normalized}`;
+  }
+}
+
+function isProxyPlayTrace(tr: StrmPlayTrace): boolean {
+  const mode = (tr.mode || '').trim().toLowerCase();
+  return mode === 'proxy' || mode === 'proxy_fallback';
+}
+
+function resolvePlayModeBadge(tr: StrmPlayTrace): {
+  label: string;
+  variant: BadgeVariant;
+  title?: string;
+} {
+  const mode = (tr.mode || '').trim().toLowerCase();
+  const hasFallback = Boolean((tr.fallback_reason ?? '').trim());
+  if (mode === 'proxy_fallback' || (mode === 'proxy' && hasFallback)) {
+    return {
+      label: '代理降级',
+      variant: 'warn',
+      title: formatFallbackReason(tr.fallback_reason),
+    };
+  }
+  if (mode === 'redirect' || mode === '302') {
+    return { label: '302 直连', variant: 'ok' };
+  }
+  if (mode === 'proxy') {
+    return { label: '代理中转', variant: 'info' };
+  }
+  if (mode === 'local') {
+    return { label: '本地直读', variant: 'neutral' };
+  }
+  return { label: tr.mode || '未知', variant: 'neutral' };
+}
+
+function resolveStatusBadgeVariant(statusCode: number): BadgeVariant {
+  if (statusCode >= 200 && statusCode < 400) return 'ok';
+  if (statusCode >= 400) return 'danger';
+  return 'neutral';
 }
 
 function extractStrmSyncResult(snap: BgTaskSnapshot | null): StrmSyncResult | null {
@@ -291,6 +347,71 @@ export function StrmSyncTab({
     liveProgress && liveProgress.total > 0
       ? Math.round((liveProgress.current / liveProgress.total) * 100)
       : 0;
+
+  const recentPlays = [...(statusData.recent_plays ?? [])]
+    .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+    .slice(0, 20);
+  const playMetrics = statusData.play_metrics;
+  const totalPlayRequests = playMetrics?.total_requests ?? recentPlays.length;
+  const metricCacheHits =
+    playMetrics?.cache_hits ?? recentPlays.filter((tr) => tr.cached).length;
+  const proxyFallbacks =
+    playMetrics?.proxy_fallbacks ??
+    recentPlays.filter(
+      (tr) =>
+        (tr.mode || '').toLowerCase() === 'proxy_fallback' ||
+        ((tr.mode || '').toLowerCase() === 'proxy' &&
+          Boolean((tr.fallback_reason ?? '').trim())),
+    ).length;
+  const avgResolveMs =
+    playMetrics?.avg_resolve_ms ??
+    (recentPlays.length > 0
+      ? Math.round(
+          recentPlays.reduce((acc, tr) => acc + (tr.resolve_ms || 0), 0) /
+            recentPlays.length,
+        )
+      : 0);
+
+  const proxyTracesWithTtfb = recentPlays.filter(
+    (tr) => typeof tr.ttfb_ms === 'number' && (tr.ttfb_ms > 0 || isProxyPlayTrace(tr)),
+  );
+  const hasProxyData =
+    proxyFallbacks > 0 ||
+    (playMetrics?.avg_ttfb_ms ?? 0) > 0 ||
+    recentPlays.some(isProxyPlayTrace);
+  const avgTtfbMs =
+    playMetrics && (playMetrics.avg_ttfb_ms > 0 || (hasProxyData && proxyTracesWithTtfb.length > 0))
+      ? Math.round(playMetrics.avg_ttfb_ms)
+      : proxyTracesWithTtfb.length > 0
+        ? Math.round(
+            proxyTracesWithTtfb.reduce((acc, tr) => acc + (tr.ttfb_ms ?? 0), 0) /
+              proxyTracesWithTtfb.length,
+          )
+        : null;
+
+  const cacheTotalQueries =
+    statusData.cache_stats.hits + statusData.cache_stats.misses;
+  const cacheHitRatePct =
+    totalPlayRequests > 0
+      ? Math.round((metricCacheHits / totalPlayRequests) * 100)
+      : cacheTotalQueries > 0
+        ? Math.round((statusData.cache_stats.hits / cacheTotalQueries) * 100)
+        : null;
+
+  const slowDiagnosis =
+    proxyFallbacks > 0
+      ? {
+          title: '检测到 CD2 直链自动降级为代理中转',
+          message:
+            '检测到 CD2 直链因 User-Agent 不一致自动降级为代理中转，首次播放时 Emby 的 ffprobe 探测会经过服务器转发；再次播放同影片会直接命中直链缓存明显提速。',
+        }
+      : totalPlayRequests > 0 && avgResolveMs >= 1500
+        ? {
+            title: '直链解析平均耗时偏高',
+            message:
+              '直链解析平均耗时偏高，通常发生在冷门目录首次向 CD2 / 网盘查询直链时，缓存命中后可降至毫秒级。',
+          }
+        : null;
 
   return (
     <div className="stack" data-testid="gov-strm-page">
@@ -702,6 +823,181 @@ export function StrmSyncTab({
           </Stack>
         </Panel>
       ) : null}
+
+      <Panel
+        title="302 播放延迟诊断"
+        icon={<Activity size={16} aria-hidden="true" />}
+        className="crystal-lens"
+        badge={
+          recentPlays.length > 0 ? (
+            <Badge variant="neutral">近 {recentPlays.length} 条</Badge>
+          ) : undefined
+        }
+        actions={
+          <Button
+            size="sm"
+            loading={loading}
+            onClick={() => void loadStatus()}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            刷新
+          </Button>
+        }
+      >
+        <Stack gap="3">
+          <div className="health-grid">
+            <div className="strm-kpi-card">
+              <span className="t-label">近期播放请求数</span>
+              <div className="strm-kpi-val mono tnum">{totalPlayRequests}</div>
+              <span className="t-meta tnum">
+                {totalPlayRequests > 0
+                  ? `命中 ${metricCacheHits} · 冷查 ${Math.max(0, totalPlayRequests - metricCacheHits)}`
+                  : '暂无近期点播请求'}
+              </span>
+            </div>
+
+            <div className="strm-kpi-card">
+              <span className="t-label">直链缓存命中率</span>
+              <div className="strm-kpi-val mono tnum">
+                {cacheHitRatePct !== null ? `${cacheHitRatePct}%` : '—'}
+              </div>
+              <span className="t-meta tnum">
+                {cacheTotalQueries > 0
+                  ? `累计命中 ${statusData.cache_stats.hits} / 总查询 ${cacheTotalQueries}`
+                  : totalPlayRequests > 0
+                    ? `近期命中 ${metricCacheHits} / ${totalPlayRequests}`
+                    : '尚无直链查询'}
+              </span>
+            </div>
+
+            <div className="strm-kpi-card">
+              <span className="t-label">平均直链解析耗时</span>
+              <div
+                className={`strm-kpi-val mono tnum${
+                  totalPlayRequests > 0 && avgResolveMs >= 1500 ? ' u-warn' : ''
+                }`}
+              >
+                {totalPlayRequests > 0 ? `${Math.round(avgResolveMs)} ms` : '—'}
+              </div>
+              <span className="t-meta">
+                {totalPlayRequests > 0 && avgResolveMs >= 1500
+                  ? '冷查偏慢，缓存后将显著提速'
+                  : '向 CD2 / 网盘解析直链均值'}
+              </span>
+            </div>
+
+            <div className="strm-kpi-card">
+              <span className="t-label">平均代理首字节 / 降级</span>
+              <div className="strm-kpi-val mono tnum">
+                {hasProxyData && avgTtfbMs !== null ? `${avgTtfbMs} ms` : '—'}
+              </div>
+              <span
+                className={`t-meta tnum${proxyFallbacks > 0 ? ' u-warn' : ''}`}
+              >
+                CD2 代理降级 {proxyFallbacks} 次
+              </span>
+            </div>
+          </div>
+
+          {slowDiagnosis ? (
+            <Callout
+              tone="warn"
+              icon={<AlertTriangle size={16} />}
+              title={slowDiagnosis.title}
+            >
+              <span className="t-meta">{slowDiagnosis.message}</span>
+            </Callout>
+          ) : null}
+
+          {recentPlays.length === 0 ? (
+            <EmptyState
+              compact
+              icon={<Activity size={18} />}
+              title="暂无近期 302 播放记录"
+              description="在 Emby 或播放器点播任意 STRM 后即可查看分段耗时"
+            />
+          ) : (
+            <TableWrap>
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>文件名</th>
+                    <th>模式</th>
+                    <th>缓存</th>
+                    <th>解析耗时</th>
+                    <th>首字节</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {recentPlays.map((tr, idx) => {
+                    const modeInfo = resolvePlayModeBadge(tr);
+                    const resolveMs = Math.max(0, Math.round(tr.resolve_ms || 0));
+                    const showTtfb =
+                      typeof tr.ttfb_ms === 'number' &&
+                      (tr.ttfb_ms > 0 || isProxyPlayTrace(tr));
+                    const statusVariant = resolveStatusBadgeVariant(tr.status);
+                    const statusLabel = tr.status > 0 ? String(tr.status) : '—';
+                    return (
+                      <tr key={`${tr.ts}-${tr.filename}-${tr.mode}-${idx}`}>
+                        <td className="mono t-meta tnum u-nowrap">
+                          {formatTimestamp(tr.ts)}
+                        </td>
+                        <td>
+                          <div
+                            className="t-item trunc u-max-w-cell-md"
+                            title={tr.filename || undefined}
+                          >
+                            {tr.filename || '—'}
+                          </div>
+                        </td>
+                        <td className="u-nowrap">
+                          {modeInfo.title ? (
+                            <span title={modeInfo.title}>
+                              <Badge variant={modeInfo.variant}>
+                                {modeInfo.label}
+                              </Badge>
+                            </span>
+                          ) : (
+                            <Badge variant={modeInfo.variant}>
+                              {modeInfo.label}
+                            </Badge>
+                          )}
+                        </td>
+                        <td className="u-nowrap">
+                          <Badge variant={tr.cached ? 'ok' : 'neutral'}>
+                            {tr.cached ? '命中' : '冷查'}
+                          </Badge>
+                        </td>
+                        <td
+                          className={`mono tnum u-nowrap${
+                            resolveMs >= 1500 ? ' u-warn u-fw-semibold' : ''
+                          }`}
+                        >
+                          {resolveMs} ms
+                        </td>
+                        <td className="mono t-meta tnum u-nowrap">
+                          {showTtfb ? `${Math.max(0, Math.round(tr.ttfb_ms ?? 0))} ms` : '—'}
+                        </td>
+                        <td className="u-nowrap">
+                          {tr.error ? (
+                            <span title={tr.error}>
+                              <Badge variant={statusVariant}>{statusLabel}</Badge>
+                            </span>
+                          ) : (
+                            <Badge variant={statusVariant}>{statusLabel}</Badge>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </TableWrap>
+          )}
+        </Stack>
+      </Panel>
 
       <ConfirmDialog
         open={confirmCleanOpen}
