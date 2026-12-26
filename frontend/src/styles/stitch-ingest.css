@@ -717,13 +717,17 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
-  display: grid;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
   gap: 0.5625rem;
   padding: 0.125rem 0.375rem 0.5rem 0.125rem;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
+}
+
+.stitch-review-queue-scroll > * {
+  flex-shrink: 0;
 }
 
 .stitch-review-card {
@@ -864,9 +868,9 @@
 
 .stitch-review-detail-body {
   padding: 1.125rem;
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 0.9375rem;
-  align-content: start;
   min-height: 0;
   overflow-y: auto;
   flex: 1 1 auto;
@@ -874,6 +878,10 @@
   scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
+}
+
+.stitch-review-detail-body > * {
+  flex-shrink: 0;
 }
 
 .stitch-review-detail-foot {
@@ -1043,16 +1051,15 @@
 }
 
 .stitch-file-bucket {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 0.25rem;
-  align-content: start;
   min-width: 0;
   font-size: 0.75rem;
 }
 
 .stitch-file-list {
-  display: grid;
-  gap: 0.125rem;
+  display: block;
   margin: 0;
   max-height: 13.5rem;
   overflow-y: auto;
@@ -1069,10 +1076,15 @@
 .stitch-file-list li {
   font-family: var(--mono);
   font-size: 0.75rem;
+  line-height: 1.5;
   color: var(--ink-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.stitch-file-list li + li {
+  margin-top: 0.125rem;
 }
 
 /* 3 列覆盖表单 + 后缀标记 */
