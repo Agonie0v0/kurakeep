@@ -127,6 +127,10 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
                   }}
                   placeholder="输入用户名"
                   autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  enterKeyHint="next"
                   autoFocus
                   disabled={submitting}
                   aria-invalid={usernameInvalid}
@@ -165,6 +169,7 @@ export function LoginPage({ appearance, onLoginSuccess }: LoginPageProps) {
                   onBlur={() => setCapsLockOn(false)}
                   placeholder="输入登录密码"
                   autoComplete="current-password"
+                  enterKeyHint="go"
                   disabled={submitting}
                   aria-invalid={passwordInvalid}
                   aria-describedby={error ? 'login-error' : undefined}

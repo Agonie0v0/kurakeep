@@ -134,7 +134,10 @@
   width: 100%;
   max-width: min(95vw, 2240px);
   margin: 0 auto;
-  padding: clamp(10px, 1.2dvh, 16px) clamp(12px, 1.5vw, 26px) clamp(82px, 8.8dvh, 98px);
+  padding-top: calc(var(--safe-top) + var(--sp-3));
+  padding-right: calc(var(--safe-right) + clamp(16px, 1.5vw, 24px));
+  padding-bottom: calc(var(--dock-clearance) + var(--sp-2));
+  padding-left: calc(var(--safe-left) + clamp(16px, 1.5vw, 24px));
   overflow-x: clip;
 }
 
@@ -168,7 +171,7 @@
 /* Unified Dark Terminal Code Box (NFO / curl / JSON previews) */
 .prism-code-term {
   margin: 0;
-  padding: 13px 15px;
+  padding: var(--sp-3) var(--sp-4);
   border-radius: 14px;
   background: rgba(9, 13, 24, 0.93);
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -180,13 +183,16 @@
   font-size: 12px;
   line-height: 1.62;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
   white-space: pre;
   tab-size: 2;
 }
 
-/* Keep Toast notifications cleanly above the Magnetic Dock */
+/* Keep Toast notifications cleanly above the Magnetic Dock on desktop */
 .kk-toast-stack {
-  bottom: 88px !important;
+  top: auto;
+  bottom: var(--dock-clearance);
   z-index: 260;
 }
 .app-toast {
@@ -199,13 +205,13 @@
 /* ---------- Floating Three-Island Top Omni-Bar ---------- */
 .prism-omni-bar {
   position: sticky;
-  top: clamp(8px, 1dvh, 12px);
+  top: calc(var(--safe-top) + clamp(8px, 1dvh, 12px));
   z-index: 40;
   display: grid;
   grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
-  gap: 12px;
-  margin-bottom: clamp(14px, 1.9dvh, 22px);
+  gap: var(--sp-3);
+  margin-bottom: var(--space-page-gap);
   pointer-events: none;
 }
 
@@ -228,16 +234,21 @@
 /* Left Brand Island */
 .prism-brand-gem {
   justify-self: start;
-  gap: 9px;
+  gap: var(--sp-2);
   padding: 4px 14px 4px 5px;
   color: var(--ink);
   transition: background 0.18s, transform 0.16s var(--prism-ease);
 }
-.prism-brand-gem:hover {
-  background: var(--prism-lens-strong);
+@media (hover: hover) and (pointer: fine) {
+  .prism-brand-gem:hover {
+    background: var(--prism-lens-strong);
+  }
+  .prism-brand-gem:hover .prism-gem-icon {
+    transform: rotate(-7deg) scale(1.04);
+  }
 }
-.prism-brand-gem:hover .prism-gem-icon {
-  transform: rotate(-7deg) scale(1.04);
+.prism-brand-gem:active {
+  background: var(--prism-lens-strong);
 }
 .prism-brand-title {
   font-size: 15.5px;
@@ -299,8 +310,17 @@
   font-size: 13px;
   transition: color 0.18s, background 0.18s;
 }
-.prism-omni-pill:hover,
 .prism-omni-pill:focus-visible {
+  color: var(--ink);
+  background: var(--prism-lens-soft);
+}
+@media (hover: hover) and (pointer: fine) {
+  .prism-omni-pill:hover {
+    color: var(--ink);
+    background: var(--prism-lens-soft);
+  }
+}
+.prism-omni-pill:active {
   color: var(--ink);
   background: var(--prism-lens-soft);
 }
@@ -328,9 +348,12 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--sp-1);
   max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scroll-padding-inline: var(--sp-2);
   scrollbar-width: none;
 }
 .prism-subnav-track::-webkit-scrollbar {
@@ -376,8 +399,10 @@
   flex-shrink: 0;
   transition: color 0.18s;
 }
-.prism-subtab-btn:hover {
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .prism-subtab-btn:hover {
+    color: var(--ink);
+  }
 }
 .prism-subtab-btn.is-active {
   color: var(--ink);
@@ -424,8 +449,15 @@
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-.prism-omni-tools .prism-glass-orb:hover,
-.prism-glass-orb:hover {
+@media (hover: hover) and (pointer: fine) {
+  .prism-omni-tools .prism-glass-orb:hover,
+  .prism-glass-orb:hover {
+    background: var(--prism-lens-strong);
+    color: var(--ink);
+  }
+}
+.prism-omni-tools .prism-glass-orb:active,
+.prism-glass-orb:active {
   background: var(--prism-lens-strong);
   color: var(--ink);
 }
@@ -439,9 +471,11 @@
   font-weight: 720;
   font-size: 12.5px;
 }
-.prism-omni-tools .prism-user-orb:hover {
-  background: color-mix(in srgb, var(--accent-soft) 80%, var(--accent));
-  color: var(--accent);
+@media (hover: hover) and (pointer: fine) {
+  .prism-omni-tools .prism-user-orb:hover {
+    background: color-mix(in srgb, var(--accent-soft) 80%, var(--accent));
+    color: var(--accent);
+  }
 }
 .prism-user-orb .topbar-user-dot {
   position: absolute;
@@ -486,9 +520,11 @@
   background: var(--prism-hairline);
   border-radius: 999px;
 }
-.prism-stat-capsule:hover {
-  background: var(--prism-lens-strong);
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .prism-stat-capsule:hover {
+    background: var(--prism-lens-strong);
+    color: var(--ink);
+  }
 }
 .prism-stat-capsule.is-warn-pill {
   background: var(--warn-soft);
@@ -550,8 +586,10 @@
   white-space: nowrap;
   transition: background 0.18s var(--prism-ease), color 0.18s, box-shadow 0.2s;
 }
-.prism-seg-btn:hover {
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .prism-seg-btn:hover {
+    color: var(--ink);
+  }
 }
 .prism-seg-btn.is-active {
   background: var(--prism-lens-strong);
@@ -603,11 +641,11 @@
   position: fixed;
   left: 0;
   right: 0;
-  bottom: max(env(safe-area-inset-bottom), clamp(10px, 1.3dvh, 16px));
+  bottom: max(var(--safe-bottom), clamp(10px, 1.3dvh, 16px));
   z-index: 48;
   display: flex;
   justify-content: center;
-  padding: 0 12px;
+  padding-inline: max(12px, var(--safe-left)) max(12px, var(--safe-right));
   pointer-events: none;
 }
 .prism-magic-dock {
@@ -684,14 +722,16 @@
   color: var(--accent);
   border-color: var(--accent-line);
 }
-.prism-dock-item.is-icon-only:hover {
-  background: var(--prism-action);
-  color: var(--on-accent);
-  border-color: transparent;
-  box-shadow: var(--prism-action-shadow);
-}
-.prism-dock-item:not(.is-icon-only):not(.is-active):hover {
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .prism-dock-item.is-icon-only:hover {
+    background: var(--prism-action);
+    color: var(--on-accent);
+    border-color: transparent;
+    box-shadow: var(--prism-action-shadow);
+  }
+  .prism-dock-item:not(.is-icon-only):not(.is-active):hover {
+    color: var(--ink);
+  }
 }
 .prism-dock-item svg {
   width: 18px;
@@ -782,7 +822,7 @@
 
 /* Fix global double-padding bug when Panel/Section combines with .crystal-lens */
 .crystal-lens {
-  padding: 15px 17px;
+  padding: var(--space-card-pad);
   overflow: hidden;
 }
 .prism-app .panel.crystal-lens,
@@ -796,7 +836,7 @@
 .prism-app .crystal-lens.sticky,
 .prism-app .panel.crystal-lens.sticky {
   position: sticky;
-  top: calc(var(--prism-top-h, 4.15rem) + 0.875rem);
+  top: calc(var(--safe-top) + var(--prism-top-h, 4.15rem) + 0.875rem);
 }
 @media (max-width: 1280px) {
   .prism-app .panel.sticky,
@@ -862,10 +902,12 @@
   background: var(--prism-action);
   box-shadow: var(--prism-action-shadow);
 }
-.prism-app .btn-primary:hover:not(:disabled),
-.prism-btn.is-prism:hover:not(:disabled) {
-  filter: brightness(1.05);
-  box-shadow: 0 7px 18px color-mix(in srgb, var(--accent) 26%, transparent);
+@media (hover: hover) and (pointer: fine) {
+  .prism-app .btn-primary:hover:not(:disabled),
+  .prism-btn.is-prism:hover:not(:disabled) {
+    filter: brightness(1.05);
+    box-shadow: 0 7px 18px color-mix(in srgb, var(--accent) 26%, transparent);
+  }
 }
 .prism-btn.is-prism::after {
   content: '';
@@ -903,8 +945,9 @@
 .prism-app .pop.topbar-user-menu {
   background: var(--surface-solid);
   transform-origin: top right;
-  max-height: calc(100dvh - 155px - env(safe-area-inset-bottom));
+  max-height: calc(100dvh - 155px - var(--safe-bottom));
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .cmdk {
   border-radius: 22px;
@@ -1085,39 +1128,71 @@
 @media (max-width: 767px) {
   .prism-app {
     max-width: 100%;
-    padding: 9px 12px calc(84px + env(safe-area-inset-bottom));
+    padding-top: calc(var(--safe-top) + var(--sp-2));
+    padding-right: calc(var(--safe-right) + var(--sp-3));
+    padding-bottom: calc(var(--dock-clearance) + var(--sp-2));
+    padding-left: calc(var(--safe-left) + var(--sp-3));
+  }
+  .kk-toast-stack {
+    top: calc(var(--safe-top) + var(--sp-3));
+    bottom: auto !important;
   }
   .prism-island {
-    height: 40px;
-    padding: 3px 5px;
+    min-height: 44px;
+    height: auto;
+    padding: var(--sp-1);
   }
-  .prism-brand-gem { padding: 3px 10px 3px 4px; gap: 7px; }
+  .prism-brand-gem {
+    padding: var(--sp-1) var(--sp-3) var(--sp-1) var(--sp-1);
+    gap: var(--sp-2);
+  }
   .prism-brand-title { font-size: 14.5px; }
-  .prism-gem-icon { width: 30px; height: 30px; }
+  .prism-gem-icon { width: 32px; height: 32px; }
   .prism-stat-capsule { display: none; }
   .prism-tool-sep { display: none; }
-  .prism-subtab-btn { height: 32px; padding: 0 10px; font-size: 12px; }
+  .prism-omni-pill { height: 36px; }
+  .prism-subnav-track {
+    gap: 2px;
+    padding-inline: var(--sp-1);
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+  }
+  .prism-subtab-btn {
+    flex: 1 0 auto;
+    justify-content: center;
+    min-height: 36px;
+    height: 36px;
+    padding-inline: var(--sp-2);
+    font-size: 12px;
+  }
   .prism-subtab-btn svg { display: none; }
+  .prism-dock-anchor {
+    bottom: calc(var(--safe-bottom) + var(--sp-2));
+    padding-inline: max(12px, var(--safe-left)) max(12px, var(--safe-right));
+  }
   .prism-magic-dock {
     width: min(100%, 480px);
-    padding: 5px;
-    gap: 2px;
+    align-items: center;
+    padding: var(--sp-1);
+    gap: var(--sp-1);
     border-radius: 21px;
   }
   .prism-dock-active-pill {
-    bottom: 5px;
-    height: 46px;
+    bottom: var(--sp-1);
+    height: 48px;
     border-radius: 15px;
   }
   .prism-dock-item,
   .prism-dock-item.is-icon-only {
-    height: 46px;
+    height: 48px;
     width: auto;
     min-width: 0;
     flex: 1;
     flex-direction: column;
-    gap: 2.5px;
-    padding: 0;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-1);
     border-radius: 15px;
   }
   .prism-dock-item svg { width: 17px; height: 17px; }
@@ -1126,7 +1201,7 @@
   .prism-dock-sep,
   .prism-dock-tip { display: none; }
   .page-head.has-views > .section-tabs { width: 100%; }
-  .page-head.has-views .section-tab { flex: 1 0 auto; padding-inline: 10px; }
+  .page-head.has-views .section-tab { flex: 1 0 auto; padding-inline: var(--sp-3); }
   .page-head.has-views > .page-actions { margin-left: 0; }
   .page-head.has-views { justify-content: space-between; }
 }

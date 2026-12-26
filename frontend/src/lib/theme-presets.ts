@@ -438,6 +438,23 @@ function buildFaviconDataUrl(accentHex: string): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
+function syncDocumentThemeColor(statusBarHex: string): void {
+  if (typeof document === 'undefined' || !document.head) return;
+  const metas = Array.from(
+    document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'),
+  );
+  if (metas.length === 0) {
+    const meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    meta.content = statusBarHex;
+    document.head.appendChild(meta);
+    return;
+  }
+  for (const meta of metas) {
+    meta.content = statusBarHex;
+  }
+}
+
 function syncDocumentFavicon(accentHex: string): void {
   if (typeof document === 'undefined' || !document.head) return;
   let link = document.querySelector<HTMLLinkElement>(
@@ -453,13 +470,6 @@ function syncDocumentFavicon(accentHex: string): void {
     link.id = 'kk-favicon';
   }
   link.href = buildFaviconDataUrl(accentHex);
-
-  const metaTheme = document.querySelector<HTMLMetaElement>(
-    'meta[name="theme-color"]',
-  );
-  if (metaTheme) {
-    metaTheme.content = accentHex;
-  }
 }
 
 export function readPrivacyModePreference(): boolean {
@@ -509,8 +519,12 @@ export function applyAppearanceToDOM(
   root.dataset.ambient = state.ambientGlow ? 'on' : 'off';
   root.dataset.privacy = state.privacyMode ? 'on' : 'off';
   root.classList.toggle('dark', resolvedScheme === 'dark');
+  root.style.colorScheme = resolvedScheme;
 
   const presetMeta = THEME_PRESETS.find((p) => p.id === activePreset);
+  const statusBarHex =
+    presetMeta?.preview.bg ??
+    (resolvedScheme === 'dark' ? '#060912' : '#f6f7fc');
   let activeAccentHex = presetMeta?.accentHex ?? '#087d72';
 
   if (state.customAccent && HEX_ACCENT_COLOR.test(state.customAccent)) {
@@ -555,4 +569,5 @@ export function applyAppearanceToDOM(
   }
 
   syncDocumentFavicon(activeAccentHex);
+  syncDocumentThemeColor(statusBarHex);
 }

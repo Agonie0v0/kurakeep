@@ -1,27 +1,32 @@
 /* ==================== explorer-actions.css ====================
    云盘浏览增强区样式：容量条、面包屑胶囊、批量栏、单行「更多」浮层与属性弹窗。 */
 
+/* ---- 工作台双栏间距统一 ---- */
+[data-testid="explorer-page"] .split-exp {
+  gap: var(--space-grid-gap);
+}
+
 /* ---- 左侧分组快捷目录导航 ---- */
 .panel-body.explorer-nav {
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
+  gap: var(--space-item-gap);
+  padding: var(--space-subcard-pad);
 }
 
 .explorer-nav-group {
   display: flex;
   flex-direction: column;
-  gap: 0.1875rem;
+  gap: var(--space-inline-gap);
 }
 
 .explorer-nav-group + .explorer-nav-group {
-  padding-top: var(--sp-2);
+  padding-top: var(--space-item-gap);
   border-top: 1px solid var(--prism-hairline, var(--line-soft));
 }
 
 .explorer-nav-group-label {
-  padding: 0.125rem 0.625rem 0.25rem;
+  padding: var(--sp-1) var(--sp-2);
   font-size: 0.75rem;
   font-weight: 600;
   color: var(--muted);
@@ -44,7 +49,12 @@
 
 .explorer-nav-item {
   border-radius: 0.75rem;
+  min-height: 2.25rem;
   transition: background 160ms var(--prism-ease, var(--ease)), color 160ms;
+}
+
+.explorer-nav-item:active:not(:disabled) {
+  background: var(--prism-lens-soft, var(--surface-2));
 }
 
 .explorer-nav-item.active {
@@ -63,17 +73,22 @@
 }
 
 .explorer-nav-foot {
-  padding-top: var(--sp-2);
+  padding-top: var(--space-item-gap);
   border-top: 1px solid var(--prism-hairline, var(--line-soft));
   display: flex;
 }
 
-/* ---- 面包屑胶囊 ---- */
+/* ---- 面包屑胶囊与工具栏 ---- */
+.stitch-explorer-crumb {
+  gap: var(--space-inline-gap);
+}
+
 .prism-crumb-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.25rem;
-  padding: 0.1875rem 0.625rem;
+  gap: var(--space-inline-gap);
+  min-height: 1.75rem;
+  padding: var(--sp-1) var(--sp-3);
   border-radius: 999px;
   font-size: 0.75rem;
   font-weight: 600;
@@ -83,7 +98,7 @@
   transition: background 160ms var(--prism-ease, var(--ease)), color 160ms, border-color 160ms;
 }
 
-button.prism-crumb-pill:hover:not(:disabled) {
+button.prism-crumb-pill:active:not(:disabled) {
   background: var(--prism-lens-strong, var(--surface-solid));
   border-color: var(--accent);
   color: var(--accent);
@@ -100,14 +115,14 @@ button.prism-crumb-pill:hover:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
   flex-wrap: wrap;
 }
 
 .explorer-search-form {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-1);
+  gap: var(--space-item-gap);
   max-width: 100%;
 }
 
@@ -122,7 +137,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
   align-items: center;
   gap: var(--sp-3);
   flex-wrap: wrap;
-  padding: 0.625rem 1.25rem;
+  padding: var(--space-card-head-y) var(--space-card-pad);
   background: var(--prism-lens-soft, var(--surface-2));
   border-bottom: 1px solid var(--prism-hairline, var(--line-soft));
   font-size: 0.75rem;
@@ -132,7 +147,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
 .explorer-space-label {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: var(--space-item-gap);
   font-weight: 650;
   color: var(--ink);
   white-space: nowrap;
@@ -161,7 +176,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
-  padding: 0.625rem 1.25rem;
+  padding: var(--space-card-head-y) var(--space-card-pad);
   font-size: 0.8125rem;
   border-bottom: 1px solid var(--prism-hairline, var(--line-soft));
 }
@@ -180,7 +195,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
 .explorer-banner-copy {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
   min-width: 0;
   flex-wrap: wrap;
 }
@@ -190,9 +205,9 @@ button.prism-crumb-pill:hover:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2) var(--sp-3);
+  gap: var(--space-item-gap) var(--sp-3);
   flex-wrap: wrap;
-  padding: 0.6875rem 1.25rem;
+  padding: var(--space-card-head-y) var(--space-card-pad);
   background: color-mix(in srgb, var(--dyn-b, var(--accent)) 10%, var(--prism-lens-strong, var(--surface-2)));
   border-bottom: 1px solid var(--prism-hairline-hi, var(--line));
   font-size: 0.8125rem;
@@ -201,7 +216,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
 .explorer-batch-meta {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
   color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
@@ -209,8 +224,27 @@ button.prism-crumb-pill:hover:not(:disabled) {
 .explorer-batch-actions {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
   flex-wrap: wrap;
+}
+
+/* ---- 文件列表与安全横向滚动容器 ---- */
+[data-testid="explorer-table"] {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.explorer-file-table th,
+.explorer-file-table td {
+  padding: var(--sp-3) var(--sp-4);
+}
+
+:root[data-density="compact"] .explorer-file-table th,
+:root[data-density="compact"] .explorer-file-table td {
+  padding: var(--sp-2) var(--sp-3);
 }
 
 /* ---- 单行「更多 ▾」Portal 菜单 ---- */
@@ -218,8 +252,11 @@ button.prism-crumb-pill:hover:not(:disabled) {
   position: fixed;
   z-index: 220;
   min-width: 12rem;
-  max-width: calc(100vw - 1.5rem);
-  padding: 0.375rem;
+  max-width: calc(100vw - max(var(--sp-3), var(--safe-left)) - max(var(--sp-3), var(--safe-right)));
+  max-height: min(24rem, calc(100dvh - var(--sp-8) - var(--safe-bottom)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-2);
   border-radius: 1rem;
   background: var(--prism-lens-strong, var(--content-bg));
   backdrop-filter: blur(28px) saturate(195%);
@@ -227,16 +264,16 @@ button.prism-crumb-pill:hover:not(:disabled) {
   border: 1px solid var(--prism-border, var(--line-strong));
   box-shadow: var(--prism-hi-shadow, 0 18px 44px rgba(15, 23, 42, 0.18));
   display: grid;
-  gap: 0.125rem;
+  gap: var(--space-inline-gap);
 }
 
 .explorer-menu-item {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--space-item-gap);
   width: 100%;
-  min-height: 2rem;
-  padding: 0.375rem 0.6875rem;
+  min-height: 2.25rem;
+  padding: var(--sp-2) var(--sp-3);
   border-radius: 0.625rem;
   font-size: 0.8125rem;
   font-weight: 550;
@@ -245,8 +282,8 @@ button.prism-crumb-pill:hover:not(:disabled) {
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
 
-.explorer-menu-item:hover:not(:disabled),
-.explorer-menu-item:focus-visible {
+.explorer-menu-item:focus-visible,
+.explorer-menu-item:active:not(:disabled) {
   background: var(--prism-lens-soft, var(--surface-2));
 }
 
@@ -254,14 +291,14 @@ button.prism-crumb-pill:hover:not(:disabled) {
   color: var(--danger);
 }
 
-.explorer-menu-item.is-danger:hover:not(:disabled),
-.explorer-menu-item.is-danger:focus-visible {
+.explorer-menu-item.is-danger:focus-visible,
+.explorer-menu-item.is-danger:active:not(:disabled) {
   background: var(--danger-soft);
 }
 
 .explorer-menu-divider {
   height: 1px;
-  margin: 0.25rem 0.375rem;
+  margin: var(--sp-1) var(--sp-2);
   background: var(--prism-hairline, var(--line-soft));
 }
 
@@ -270,9 +307,9 @@ button.prism-crumb-pill:hover:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
   flex-wrap: wrap;
-  padding: 0.625rem 0.8125rem;
+  padding: var(--sp-3);
   border-radius: 0.875rem;
   background: var(--prism-lens-soft, var(--surface-2));
   border: 1px solid var(--prism-hairline, var(--line-soft));
@@ -283,20 +320,22 @@ button.prism-crumb-pill:hover:not(:disabled) {
   flex: 1 1 12rem;
   font-size: 0.8125rem;
   color: var(--ink);
-  word-break: break-all;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .explorer-policy-group {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
 }
 
 .explorer-policy-option {
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
-  padding: 0.5rem 0.75rem;
+  gap: var(--space-item-gap);
+  min-height: 2.25rem;
+  padding: var(--sp-2) var(--sp-3);
   border-radius: 0.875rem;
   border: 1px solid var(--prism-hairline-hi, var(--line));
   background: var(--prism-lens-soft, var(--surface-2));
@@ -306,7 +345,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
   transition: border-color 140ms var(--ease), background 140ms var(--ease);
 }
 
-.explorer-policy-option:hover {
+.explorer-policy-option:active {
   border-color: var(--accent);
 }
 
@@ -326,14 +365,14 @@ button.prism-crumb-pill:hover:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
   flex-wrap: wrap;
 }
 
 .explorer-detail-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
 }
 
 .explorer-detail-full {
@@ -344,20 +383,20 @@ button.prism-crumb-pill:hover:not(:disabled) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
 }
 
 .explorer-hash-list {
   display: grid;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
 }
 
 .explorer-hash-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
-  padding: 0.5625rem 0.75rem;
+  gap: var(--space-item-gap);
+  padding: var(--sp-2) var(--sp-3);
   border-radius: 0.875rem;
   background: rgba(9, 13, 24, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -366,7 +405,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
 
 .explorer-hash-meta {
   display: grid;
-  gap: 0.125rem;
+  gap: var(--space-inline-gap);
   min-width: 0;
   flex: 1 1 auto;
 }
@@ -381,13 +420,35 @@ button.prism-crumb-pill:hover:not(:disabled) {
 .explorer-hash-val {
   font-size: 0.78125rem;
   color: #e4eeff;
+  overflow-wrap: anywhere;
   word-break: break-all;
+}
+
+/* ---- 仅精确指针设备启用悬停反馈（防触屏粘滞悬停） ---- */
+@media (hover: hover) and (pointer: fine) {
+  button.prism-crumb-pill:hover:not(:disabled) {
+    background: var(--prism-lens-strong, var(--surface-solid));
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .explorer-menu-item:hover:not(:disabled) {
+    background: var(--prism-lens-soft, var(--surface-2));
+  }
+
+  .explorer-menu-item.is-danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+  }
+
+  .explorer-policy-option:hover {
+    border-color: var(--accent);
+  }
 }
 
 @media (min-width: 1281px) {
   [data-testid="explorer-page"] .split-exp {
     grid-template-columns: clamp(14.5rem, 16%, 18rem) minmax(0, 1fr);
-    gap: 1rem;
+    gap: var(--space-grid-gap);
   }
 
   .explorer-file-table {
@@ -430,7 +491,7 @@ button.prism-crumb-pill:hover:not(:disabled) {
 @media (min-width: 1680px) {
   [data-testid="explorer-page"] .split-exp {
     grid-template-columns: clamp(16rem, 15.5%, 19.5rem) minmax(0, 1fr);
-    gap: 1.25rem;
+    gap: var(--sp-5);
   }
   .explorer-search-input {
     width: 16rem;
@@ -441,6 +502,11 @@ button.prism-crumb-pill:hover:not(:disabled) {
 }
 
 @media (max-width: 720px) {
+  .panel-body.explorer-nav {
+    max-height: 16rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
   .explorer-search-form {
     width: 100%;
   }
@@ -452,17 +518,36 @@ button.prism-crumb-pill:hover:not(:disabled) {
   .explorer-search-banner,
   .explorer-upload-banner,
   .explorer-batch-bar {
-    padding-inline: var(--sp-4);
+    padding: var(--space-card-head-y) var(--space-card-pad);
+  }
+  .explorer-space-stats {
+    margin-left: 0;
   }
   .explorer-detail-grid,
   .explorer-policy-group {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .prism-crumb-pill {
+    min-height: 2.25rem;
+  }
+  .explorer-toolbar-controls :is(.btn, .primary, .secondary, .kk-btn),
+  .explorer-batch-actions :is(.btn, .primary, .secondary, .kk-btn),
+  .explorer-file-table :is(.btn, .primary, .secondary, .kk-btn, .icon-button) {
+    min-height: 2.25rem;
+  }
+  .explorer-file-table {
+    min-width: 34rem;
+  }
+  .explorer-file-table th,
+  .explorer-file-table td {
+    padding: var(--sp-2) var(--sp-3);
   }
 }
 
 @media (max-width: 640px) {
   .explorer-toolbar-controls {
     width: 100%;
+    justify-content: flex-start;
   }
   .explorer-search-form {
     width: 100%;
@@ -473,8 +558,19 @@ button.prism-crumb-pill:hover:not(:disabled) {
     width: 100%;
     min-width: 0;
   }
+  .explorer-batch-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .explorer-batch-actions {
+    width: 100%;
+  }
   .explorer-policy-group {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .explorer-hash-row {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 

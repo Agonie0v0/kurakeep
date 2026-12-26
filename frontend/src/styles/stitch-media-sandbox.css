@@ -1,13 +1,13 @@
 /* ==================== stitch-media-sandbox.css：Screen 5 刮削与沙盒 / 命名与治理样式 ====================
-   全部配色引用 themes.css / tokens.css 中的 OKLCH 语义令牌，兼容 5 套预设（含暗夜 liquid-dark）。
-   遵循 DESIGN.md：内容区保持实底、无嵌套阴影卡、无 border-left 彩条、字号不低于 0.75rem (12px)。 */
+   全部配色引用 themes.css / tokens.css 中的 OKLCH 语义令牌，兼容全部主题预设（含暗夜 liquid-dark）。
+   严格遵循 4px 语义间距阶梯、可见边缘核算与 mobile-native 交互规范。 */
 
 /* ---- 刮削与沙盒：40% : 60% 桌面双栏（含 gap 零溢出比例 2fr : 3fr） ---- */
 .stitch-sandbox-split,
 .stitch-lab-split {
   display: grid;
   grid-template-columns: minmax(20rem, 2fr) minmax(0, 3fr);
-  gap: var(--sp-4);
+  gap: var(--space-grid-gap);
   align-items: start;
   min-width: 0;
 }
@@ -15,17 +15,17 @@
 @media (min-width: 1500px) {
   .stitch-lab-split {
     grid-template-columns: minmax(24rem, 38%) minmax(0, 1fr);
-    gap: var(--sp-5);
+    gap: var(--space-page-gap);
   }
 
   .stitch-sandbox-split {
     grid-template-columns: minmax(24rem, 36%) minmax(0, 1fr);
-    gap: var(--sp-5);
+    gap: var(--space-page-gap);
   }
 
   .stitch-lab-split .lab-detail-grid {
     grid-template-columns: minmax(12rem, 16rem) minmax(0, 1fr);
-    gap: var(--sp-5);
+    gap: var(--space-page-gap);
   }
 }
 
@@ -43,7 +43,7 @@
 .stitch-sandbox-controls {
   display: grid;
   gap: var(--sp-3);
-  padding-top: var(--sp-4);
+  padding-top: var(--space-group-gap);
   border-top: 1px solid var(--line-soft);
 }
 
@@ -58,8 +58,8 @@
 .stitch-sandbox-live-label {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-2);
-  padding: 0.375rem 0.6875rem;
+  gap: var(--space-item-gap);
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-ctl);
   background: var(--surface-2);
   border: 1px solid var(--line-soft);
@@ -73,6 +73,7 @@
   max-width: 100%;
   overflow-x: auto;
   overflow-y: visible;
+  overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
 
@@ -85,18 +86,18 @@
 
 .stitch-sandbox-table th,
 .stitch-sandbox-table td {
-  padding: 0.6875rem 0.75rem;
+  padding: var(--sp-3);
   vertical-align: middle;
 }
 
 .stitch-sandbox-table th:first-child,
 .stitch-sandbox-table td:first-child {
-  padding-left: 1.25rem;
+  padding-left: var(--space-card-pad);
 }
 
 .stitch-sandbox-table th:last-child,
 .stitch-sandbox-table td:last-child {
-  padding-right: 1.25rem;
+  padding-right: var(--space-card-pad);
 }
 
 .stitch-col-code {
@@ -141,7 +142,7 @@
 
 .stitch-sandbox-cell-stack {
   display: grid;
-  gap: 0.125rem;
+  gap: var(--space-inline-gap);
   min-width: 0;
 }
 
@@ -149,7 +150,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.25rem;
+  gap: var(--space-inline-gap);
   min-width: 0;
 }
 
@@ -167,7 +168,7 @@
 /* ---- 命名与词表页（兼容独立路由与内嵌模式） ---- */
 .stitch-naming-root {
   display: grid;
-  gap: var(--sp-6);
+  gap: var(--space-page-gap);
   min-width: 0;
 }
 
@@ -187,17 +188,17 @@
 @media (max-width: 720px) {
   .stitch-sandbox-table th,
   .stitch-sandbox-table td {
-    padding: 0.5625rem 0.625rem;
+    padding: var(--sp-2) var(--sp-3);
   }
 
   .stitch-sandbox-table th:first-child,
   .stitch-sandbox-table td:first-child {
-    padding-left: 0.875rem;
+    padding-left: var(--space-card-pad);
   }
 
   .stitch-sandbox-table th:last-child,
   .stitch-sandbox-table td:last-child {
-    padding-right: 0.875rem;
+    padding-right: var(--space-card-pad);
   }
 }
 
@@ -207,8 +208,8 @@
 
 .scraper-center-page .kk-tabs {
   border-bottom: 0;
-  gap: 3px;
-  padding: 4px;
+  gap: var(--space-inline-gap);
+  padding: var(--sp-1);
   border-radius: 999px;
   background: var(--prism-lens);
   backdrop-filter: blur(24px) saturate(190%);
@@ -218,6 +219,8 @@
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 
@@ -227,7 +230,7 @@
 
 .scraper-center-page .kk-tab {
   border-radius: 999px;
-  padding: 0.4375rem 0.9375rem;
+  padding: var(--sp-2) var(--sp-4);
   border-bottom: 0;
 }
 
@@ -257,22 +260,22 @@
 /* ---- Interactive Multi-Source Status & Speed Test Panel ---- */
 .prism-constellation-card {
   display: grid;
-  gap: 0.875rem;
-  padding: 1rem 1.25rem;
+  gap: var(--space-group-gap);
+  padding: var(--space-card-pad);
 }
 
 .prism-constellation-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: var(--sp-3);
   flex-wrap: wrap;
 }
 
 .prism-constellation-title {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--space-item-gap);
   flex-wrap: wrap;
   font-size: 0.9375rem;
 }
@@ -280,7 +283,7 @@
 .prism-constellation-grid {
   display: grid;
   grid-template-columns: minmax(280px, 420px) minmax(0, 1fr);
-  gap: 1rem;
+  gap: var(--space-grid-gap);
   align-items: stretch;
 }
 
@@ -294,7 +297,7 @@
   border-radius: 18px;
   display: grid;
   place-items: center;
-  padding: 0.375rem;
+  padding: var(--sp-2);
   background: radial-gradient(
     circle at 50% 50%,
     color-mix(in srgb, var(--dyn-b) 16%, transparent),
@@ -351,14 +354,14 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: var(--sp-3);
   min-width: 0;
 }
 
 .prism-telemetry-box {
   display: grid;
-  gap: 0.5rem;
-  padding: 0.875rem 1rem;
+  gap: var(--space-item-gap);
+  padding: var(--space-subcard-pad);
   border-radius: 16px;
   background: var(--prism-lens-strong);
   border: 1px solid var(--prism-hairline);
@@ -367,33 +370,33 @@
 
 .prism-telemetry-result {
   display: grid;
-  gap: 0.375rem;
-  padding-top: 0.5rem;
+  gap: var(--space-inline-gap);
+  padding-top: var(--space-item-gap);
   border-top: 1px solid var(--prism-hairline);
 }
 
 .prism-constellation-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.375rem;
+  gap: var(--space-item-gap);
 }
 
 .prism-sat-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
-  padding: 0.3125rem 0.625rem;
+  gap: var(--space-inline-gap);
+  min-height: 2rem;
+  padding: var(--sp-1) var(--sp-3);
   border-radius: 999px;
   font-size: 0.75rem;
   background: var(--prism-lens-strong);
   border: 1px solid var(--prism-hairline);
   color: var(--ink);
-  transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
+  transition: border-color 160ms ease, background 160ms ease, transform 140ms ease;
 }
 
-.prism-sat-pill:hover {
-  border-color: var(--prism-hairline-hi);
-  transform: translateY(-1px);
+.prism-sat-pill:active {
+  transform: scale(0.97);
 }
 
 .prism-sat-pill.is-selected {
@@ -431,13 +434,13 @@
 
 /* ---- Live Watermark Preview ---- */
 .prism-wm-preview-card {
-  padding: 1rem 1.125rem;
+  padding: var(--space-card-pad);
 }
 
 .prism-wm-stage {
   display: grid;
   place-items: center;
-  padding: 0.75rem 0 0.25rem;
+  padding: var(--sp-3) 0 var(--sp-1);
 }
 
 .prism-wm-poster {
@@ -463,13 +466,13 @@
 
 .prism-wm-poster-caption {
   position: absolute;
-  left: 0.75rem;
-  right: 0.75rem;
-  bottom: 0.75rem;
+  left: var(--sp-3);
+  right: var(--sp-3);
+  bottom: var(--sp-3);
   z-index: 2;
   color: rgba(255, 255, 255, 0.92);
   display: grid;
-  gap: 0.125rem;
+  gap: var(--space-inline-gap);
   text-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
 }
 
@@ -479,7 +482,7 @@
 }
 
 .prism-wm-poster-caption small {
-  font-size: 0.7rem;
+  font-size: 0.75rem;
   opacity: 0.78;
 }
 
@@ -488,19 +491,19 @@
   z-index: 4;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  max-width: calc(100% - 1rem);
+  gap: var(--space-inline-gap);
+  max-width: calc(100% - var(--sp-4));
 }
 
-.prism-wm-overlay.is-tl { top: 0.625rem; left: 0.625rem; align-items: flex-start; }
-.prism-wm-overlay.is-tr { top: 0.625rem; right: 0.625rem; align-items: flex-end; }
-.prism-wm-overlay.is-bl { bottom: 2.85rem; left: 0.625rem; align-items: flex-start; }
-.prism-wm-overlay.is-br { bottom: 2.85rem; right: 0.625rem; align-items: flex-end; }
+.prism-wm-overlay.is-tl { top: var(--sp-2); left: var(--sp-2); align-items: flex-start; }
+.prism-wm-overlay.is-tr { top: var(--sp-2); right: var(--sp-2); align-items: flex-end; }
+.prism-wm-overlay.is-bl { bottom: 3rem; left: var(--sp-2); align-items: flex-start; }
+.prism-wm-overlay.is-br { bottom: 3rem; right: var(--sp-2); align-items: flex-end; }
 
 .prism-wm-chip {
   display: inline-flex;
   align-items: center;
-  padding: 0.125rem 0.4375rem;
+  padding: 0.125rem var(--sp-2);
   border-radius: 999px;
   font-size: 0.6875rem;
   font-weight: 700;
@@ -569,12 +572,11 @@
   border-radius: 14px;
   background: var(--prism-lens-soft);
   border: 1px solid var(--prism-hairline);
-  transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
+  transition: border-color 160ms ease, background 160ms ease, transform 140ms ease;
 }
 
-.prism-cand-row:hover {
-  background: var(--prism-lens-strong);
-  border-color: var(--prism-hairline-hi);
+.prism-cand-row:active {
+  transform: scale(0.985);
 }
 
 .prism-cand-row.is-picked {
@@ -582,19 +584,22 @@
   background: color-mix(in srgb, var(--dyn-b) 12%, var(--prism-lens-strong));
 }
 
-@media (max-width: 900px) {
-  .prism-constellation-grid {
-    grid-template-columns: minmax(0, 1fr);
+/* ---- 仅精准指针设备启用悬停态（消除触屏粘滞悬停） ---- */
+@media (hover: hover) and (pointer: fine) {
+  .prism-sat-pill:hover {
+    border-color: var(--prism-hairline-hi);
+    transform: translateY(-1px);
+  }
+
+  .prism-cand-row:hover {
+    background: var(--prism-lens-strong);
+    border-color: var(--prism-hairline-hi);
   }
 }
 
-@media (max-width: 540px) {
-  .prism-constellation-card {
-    padding: 0.875rem;
-  }
-
-  .prism-orbit-box {
-    min-height: 170px;
+@media (max-width: 900px) {
+  .prism-constellation-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -620,10 +625,10 @@
 .panel.crystal-lens.lab-spotlight {
   width: 100%;
   max-width: 680px;
-  margin: 28px auto;
-  padding: clamp(1.5rem, 3vw, 2.25rem);
+  margin: var(--sp-6) auto;
+  padding: var(--sp-6);
   display: grid;
-  gap: 1.25rem;
+  gap: var(--space-page-gap);
   border-radius: 24px;
 }
 
@@ -631,7 +636,7 @@
   display: grid;
   justify-items: center;
   text-align: center;
-  gap: 0.5rem;
+  gap: var(--space-item-gap);
 }
 
 .lab-spotlight-badge {
@@ -669,22 +674,22 @@
 .lab-spotlight-form {
   display: flex;
   align-items: stretch;
-  gap: 0.625rem;
+  gap: var(--sp-3);
   min-width: 0;
 }
 
 .lab-spotlight-input {
   flex: 1 1 0;
   min-width: 0;
-  height: 2.875rem;
-  padding-inline: 1rem;
+  height: 2.75rem;
+  padding-inline: var(--sp-4);
   font-size: 0.9375rem;
   border-radius: 14px;
 }
 
 .lab-spotlight-submit {
-  height: 2.875rem;
-  padding-inline: 1.25rem;
+  height: 2.75rem;
+  padding-inline: var(--sp-5);
   flex-shrink: 0;
 }
 
@@ -693,7 +698,7 @@
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 0.4375rem;
+  gap: var(--space-item-gap);
 }
 
 .lab-spotlight-options {
@@ -701,8 +706,8 @@
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 0.625rem 1rem;
-  padding-top: 0.875rem;
+  gap: var(--sp-3) var(--sp-4);
+  padding-top: var(--space-group-gap);
   border-top: 1px solid var(--prism-hairline);
 }
 
@@ -712,7 +717,7 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 0.5rem 0.625rem;
+  gap: var(--space-item-gap) var(--sp-3);
   min-width: 0;
 }
 
@@ -720,7 +725,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.5rem 0.625rem;
+  gap: var(--space-item-gap) var(--sp-3);
   min-width: 0;
   flex: 1 1 12.5rem;
   justify-content: flex-end;
@@ -735,31 +740,20 @@
 .lab-nocache-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: var(--space-item-gap);
   white-space: nowrap;
   cursor: pointer;
 }
 
 .lab-nfo-preview {
-  max-height: 280px;
+  max-height: min(17.5rem, 48dvh);
   overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   white-space: pre-wrap;
   word-break: break-word;
   margin: 0;
-}
-
-@media (max-width: 600px) {
-  .lab-spotlight-form {
-    flex-direction: column;
-  }
-
-  .lab-spotlight-submit {
-    width: 100%;
-  }
-
-  .lab-control-filters {
-    justify-content: flex-start;
-  }
+  padding: var(--sp-3);
 }
 
 /* ---- Rules Hub Reading Shell ---- */
@@ -767,15 +761,19 @@
   max-width: min(92vw, 1840px);
 }
 
+.rules-reading-shell.stack {
+  gap: var(--space-page-gap);
+}
+
 .stitch-naming-root.is-dirty {
-  padding-bottom: 4.5rem;
+  padding-bottom: calc(var(--dock-clearance) + var(--sp-6));
 }
 
 /* ---- STRM Sync 2-Column Balanced Layout ---- */
 .strm-sync-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(19rem, 0.85fr);
-  gap: var(--sp-4);
+  gap: var(--space-grid-gap);
   align-items: start;
   min-width: 0;
 }
@@ -783,14 +781,14 @@
 .strm-kpi-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.75rem;
+  gap: var(--sp-3);
 }
 
 .strm-kpi-card {
   display: grid;
-  gap: 0.25rem;
+  gap: var(--space-inline-gap);
   align-content: start;
-  padding: 0.875rem 1rem;
+  padding: var(--space-subcard-pad);
   border-radius: 14px;
   background: var(--prism-lens-soft);
   border: 1px solid var(--prism-hairline);
@@ -816,18 +814,12 @@
   }
 }
 
-@media (max-width: 560px) {
-  .strm-kpi-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
 /* ---- Rewash Tab Clean Semantic Layout ---- */
 .rewash-target-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
   max-width: 960px;
 }
 
@@ -842,28 +834,29 @@
   align-items: center;
   flex: 1 1 16rem;
   max-width: 26.25rem;
+  min-width: 0;
 }
 
 .rewash-search-icon {
   position: absolute;
-  left: 0.625rem;
+  left: var(--sp-3);
   pointer-events: none;
   color: var(--muted);
 }
 
 .rewash-search-input {
   width: 100%;
-  padding-left: 1.875rem;
+  padding-left: var(--sp-8);
 }
 
 .rewash-search-input.has-value {
-  padding-right: 1.875rem;
+  padding-right: var(--sp-8);
 }
 
 .rewash-search-clear {
   position: absolute;
-  right: 0.1875rem;
-  padding: 0.125rem 0.375rem;
+  right: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
   min-height: 0;
 }
 
@@ -872,7 +865,7 @@
 }
 
 .rewash-empty-filter {
-  padding: 0.875rem 0.75rem;
+  padding: var(--space-subcard-pad);
   text-align: center;
   border-radius: var(--r-ctl);
   background: var(--prism-lens-soft);
@@ -880,8 +873,10 @@
 }
 
 .rewash-files-box {
-  max-height: 21.25rem;
+  max-height: min(21.25rem, 48dvh);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 0;
 }
 
@@ -890,14 +885,14 @@
 }
 
 .rewash-file-group-head {
-  padding: 0.375rem 0.625rem;
+  padding: var(--sp-2) var(--sp-3);
   font-weight: 600;
   background: var(--prism-lens-soft);
   border-bottom: 1px solid var(--prism-hairline);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: var(--space-item-gap);
 }
 
 .rewash-file-group-count {
@@ -909,8 +904,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: baseline;
-  gap: 0.375rem 0.625rem;
-  padding: 0.375rem 0.625rem;
+  gap: var(--space-inline-gap) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
 }
 
 .rewash-file-row + .rewash-file-row {
@@ -925,20 +920,125 @@
 .rewash-cell-lead {
   display: inline-flex;
   align-items: flex-start;
-  gap: 0.25rem;
+  gap: var(--space-inline-gap);
   min-width: 0;
 }
 
 .rewash-expand-btn {
-  padding: 0.125rem 0.25rem;
+  padding: var(--sp-1) var(--sp-2);
   min-height: 0;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  gap: 0.1875rem;
+  gap: var(--space-inline-gap);
 }
 
 .rewash-detail-cell {
-  padding: 0.625rem 0.875rem;
+  padding: var(--sp-3) var(--space-subcard-pad);
   background: var(--prism-lens-soft);
+}
+
+/* ---- 移动端窄屏精修（<=600px / <=540px） ---- */
+@media (max-width: 600px) {
+  .rules-reading-shell {
+    max-width: 100%;
+  }
+
+  .panel.crystal-lens.lab-spotlight {
+    margin: var(--sp-3) auto;
+    padding: var(--space-card-pad);
+    gap: var(--space-group-gap);
+    border-radius: 20px;
+  }
+
+  .lab-spotlight-form {
+    flex-direction: column;
+    gap: var(--space-item-gap);
+  }
+
+  .lab-spotlight-input,
+  .lab-spotlight-submit {
+    width: 100%;
+    min-height: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .lab-spotlight-options {
+    justify-content: stretch;
+  }
+
+  .lab-spotlight-options .lab-provider-select {
+    flex-basis: 100%;
+    width: 100%;
+    min-height: 2.5rem;
+  }
+
+  .lab-control-filters {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .stitch-lab-panel form {
+    flex-wrap: wrap;
+  }
+
+  .stitch-lab-panel form input,
+  .stitch-lab-panel form button[type="submit"] {
+    min-height: 2.5rem;
+  }
+
+  .stitch-lab-panel form button[type="submit"] {
+    flex: 1 1 auto;
+  }
+
+  .stitch-lab-split .lab-detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-group-gap);
+  }
+
+  .lab-nfo-preview {
+    max-height: min(16rem, 42dvh);
+  }
+
+  .strm-kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .strm-target-input {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+
+  .rewash-target-input {
+    flex-basis: 100%;
+  }
+
+  .rewash-search-wrap {
+    max-width: 100%;
+    flex-basis: 100%;
+  }
+
+  .rewash-file-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-inline-gap);
+  }
+
+  .rewash-file-arrow {
+    display: none;
+  }
+}
+
+@media (max-width: 540px) {
+  .prism-constellation-card {
+    padding: var(--space-card-pad);
+  }
+
+  .prism-orbit-box {
+    min-height: 170px;
+  }
+
+  .prism-sat-pill {
+    min-height: 2.25rem;
+    padding: var(--sp-1) var(--sp-3);
+  }
 }

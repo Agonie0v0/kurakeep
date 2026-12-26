@@ -105,10 +105,11 @@
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  padding: 0.75rem 0.625rem;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 0.625rem;
   scrollbar-width: thin;
 }
 .nav-group {
@@ -142,9 +143,14 @@
     background 140ms var(--ease),
     color 140ms var(--ease);
 }
-.nav-item:hover {
+@media (hover: hover) and (pointer: fine) {
+  .nav-item:hover {
+    background: var(--nav-hover);
+    color: var(--ink);
+  }
+}
+.nav-item:active {
   background: var(--nav-hover);
-  color: var(--ink);
 }
 .nav-item.active {
   background: var(--accent-soft);
@@ -303,10 +309,12 @@
   font-size: 0.8125rem;
   transition: border-color 140ms var(--ease), color 140ms var(--ease), background 140ms var(--ease);
 }
-.cmd:hover {
-  border-color: var(--line-strong);
-  color: var(--ink);
-  background: var(--surface-solid);
+@media (hover: hover) and (pointer: fine) {
+  .cmd:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
+    background: var(--surface-solid);
+  }
 }
 .cmd > span {
   display: inline-flex;
@@ -347,10 +355,12 @@
   border: 1px solid var(--line);
   color: var(--ink-2);
 }
-.topbar-privacy-btn:hover {
-  border-color: var(--line-strong);
-  background: var(--surface-solid);
-  color: var(--ink);
+@media (hover: hover) and (pointer: fine) {
+  .topbar-privacy-btn:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-solid);
+    color: var(--ink);
+  }
 }
 .topbar-privacy-btn.is-active {
   background: var(--accent-soft);
@@ -372,9 +382,11 @@
   border: 1px solid var(--line);
   color: var(--ink);
 }
-.topbar-user-pill:hover {
-  border-color: var(--line-strong);
-  background: var(--surface-solid);
+@media (hover: hover) and (pointer: fine) {
+  .topbar-user-pill:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-solid);
+  }
 }
 .topbar-user-avatar {
   width: 1.5rem;
@@ -467,16 +479,26 @@
   flex-shrink: 0;
   opacity: 0.85;
 }
-.topbar-user-menu-item:hover {
+@media (hover: hover) and (pointer: fine) {
+  .topbar-user-menu-item:hover {
+    background: var(--nav-hover);
+    color: var(--ink);
+  }
+}
+.topbar-user-menu-item:active {
   background: var(--nav-hover);
-  color: var(--ink);
 }
 .topbar-user-menu-item.is-danger {
   color: var(--danger);
 }
-.topbar-user-menu-item.is-danger:hover {
+@media (hover: hover) and (pointer: fine) {
+  .topbar-user-menu-item.is-danger:hover {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+}
+.topbar-user-menu-item.is-danger:active {
   background: var(--danger-soft);
-  color: var(--danger);
 }
 
 /* 内容区：稀疏数据靠顶对齐，不拉伸 */
@@ -499,14 +521,16 @@
 /* ==================== 主题弹出面板（Portal 到 body，避免被 backdrop-filter 包含块影响） ==================== */
 .pop {
   position: fixed;
-  top: 4.125rem;
-  right: 1.5rem;
-  width: min(27rem, calc(100vw - 2rem));
-  max-height: calc(100dvh - 5rem);
+  top: calc(var(--safe-top) + 4.125rem);
+  right: calc(var(--safe-right) + var(--sp-6));
+  width: min(27rem, calc(100vw - var(--sp-8) - var(--safe-left) - var(--safe-right)));
+  max-height: calc(100dvh - 5rem - var(--safe-top) - var(--safe-bottom));
   overflow-y: auto;
-  padding: 1rem;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--space-subcard-pad);
   display: grid;
-  gap: 0.75rem;
+  gap: var(--sp-3);
   border-radius: var(--r-panel);
   background: var(--float);
   border: 1px solid var(--line);
@@ -520,8 +544,10 @@
   color: var(--accent);
   font-weight: 550;
 }
-.pop-more:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  .pop-more:hover {
+    text-decoration: underline;
+  }
 }
 
 /* ==================== 通用遮罩 / 命令面板 ==================== */
@@ -536,11 +562,14 @@
 .cmdk-wrap {
   align-items: flex-start;
   justify-content: center;
-  padding-top: min(14vh, 7rem);
+  padding: calc(var(--safe-top) + min(14dvh, 7rem)) var(--sp-4) calc(var(--safe-bottom) + var(--sp-4));
 }
 .cmdk {
-  width: min(40rem, calc(100vw - 2rem));
+  width: min(40rem, calc(100vw - var(--sp-8)));
+  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - var(--sp-8));
   height: fit-content;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
   border-radius: var(--r-panel);
   background: var(--float);
@@ -551,8 +580,8 @@
 .cmdk-in {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.875rem 1.25rem;
+  gap: var(--sp-3);
+  padding: var(--space-card-head-y) var(--space-card-pad);
   border-bottom: 1px solid var(--line-soft);
 }
 .cmdk-in svg {
@@ -572,23 +601,32 @@
 .cmdk-list {
   max-height: 22rem;
   overflow-y: auto;
-  padding: 0.5rem;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--sp-2);
   display: grid;
-  gap: 0.125rem;
+  gap: var(--space-inline-gap);
   align-content: start;
 }
 .cmdk-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: var(--sp-3);
   width: 100%;
-  padding: 0.625rem 0.75rem;
+  padding: var(--sp-2) var(--sp-3);
   border-radius: var(--r-ctl);
   text-align: left;
 }
-.cmdk-item.on,
-.cmdk-item:hover {
+.cmdk-item.on {
+  background: var(--accent-soft);
+}
+@media (hover: hover) and (pointer: fine) {
+  .cmdk-item:hover {
+    background: var(--accent-soft);
+  }
+}
+.cmdk-item:active {
   background: var(--accent-soft);
 }
 .cmdk-main {
@@ -650,6 +688,8 @@
 }
 .more-sheet-body {
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   min-height: 0;
 }
 

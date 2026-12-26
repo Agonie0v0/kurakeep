@@ -207,6 +207,7 @@ export function CommandPalette({
           <Search size={16} aria-hidden="true" />
           <input
             ref={inputRef}
+            type="search"
             value={query}
             placeholder={placeholder}
             aria-label="搜索影片、番号或命令"
@@ -215,7 +216,10 @@ export function CommandPalette({
             aria-controls="command-results"
             aria-activedescendant={results[cursor] ? `command-result-${cursor}` : undefined}
             autoComplete="off"
+            autoCapitalize="none"
+            autoCorrect="off"
             spellCheck={false}
+            enterKeyHint="search"
             onChange={(event) => {
               setQuery(event.target.value);
               setCursor(0);

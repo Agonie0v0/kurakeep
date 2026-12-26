@@ -50,15 +50,15 @@
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--sp-2) var(--sp-3);
-  padding: 0.875rem 1.125rem;
+  gap: var(--space-item-gap) var(--sp-3);
+  padding: var(--space-card-head-y) var(--space-card-pad);
   background: var(--prism-lens-soft);
   border-bottom: 1px solid var(--prism-hairline);
 }
 
 .opc-stage-wrap {
   display: grid;
-  gap: 0.25rem;
+  gap: var(--space-inline-gap);
   min-width: 0;
   flex: 1 1 15rem;
 }
@@ -67,7 +67,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
   min-width: 0;
 }
 
@@ -92,7 +92,7 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--sp-2);
+  gap: var(--space-item-gap);
   flex-shrink: 0;
 }
 
@@ -102,14 +102,14 @@
   color: var(--ink);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  padding: 0.1875rem 0.625rem;
+  padding: var(--sp-1) var(--sp-3);
   border-radius: 999px;
   background: var(--prism-lens-strong);
   border: 1px solid var(--prism-hairline);
 }
 
 .opc-progress-wrap {
-  padding: 0.625rem 1.125rem;
+  padding: var(--space-card-head-y) var(--space-card-pad);
   background: transparent;
   border-bottom: 1px solid var(--prism-hairline);
 }
@@ -185,8 +185,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--sp-2);
-  padding: 0.4375rem 1.125rem;
+  gap: var(--space-item-gap);
+  padding: var(--sp-2) var(--space-card-pad);
   background: var(--prism-lens-soft);
   border-bottom: 1px solid var(--prism-hairline);
   font-size: 0.75rem;
@@ -196,7 +196,7 @@
 .opc-log-bar-title {
   display: inline-flex;
   align-items: center;
-  gap: 0.375rem;
+  gap: var(--space-item-gap);
   font-weight: 650;
   color: var(--ink-2);
 }
@@ -208,6 +208,7 @@
   max-height: 12rem;
   min-height: 4.25rem;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: transparent;
 }
 
@@ -215,8 +216,8 @@
   display: grid;
   grid-template-columns: 5.25rem 3.75rem 5.25rem minmax(0, 1fr);
   align-items: baseline;
-  gap: 0.5rem;
-  padding: 0.375rem 1.125rem;
+  gap: var(--space-item-gap);
+  padding: var(--sp-2) var(--space-card-pad);
   border-bottom: 1px solid var(--prism-hairline);
   font-size: 0.75rem;
   line-height: 1.48;
@@ -225,10 +226,6 @@
 
 .opc-log-row:last-child {
   border-bottom: 0;
-}
-
-.opc-log-row:hover {
-  background: var(--prism-lens-soft);
 }
 
 .opc-log-row[data-level="error"] {
@@ -249,7 +246,7 @@
 }
 
 .opc-log-empty {
-  padding: 1.25rem 1.125rem;
+  padding: var(--sp-5) var(--space-card-pad);
   text-align: center;
   font-size: 0.78125rem;
   color: var(--muted);
@@ -280,7 +277,7 @@
 /* ---- PreviewResults Crystal Lens Styling ---- */
 .prism-preview-wrap {
   display: grid;
-  gap: 0.75rem;
+  gap: var(--space-group-gap);
   min-width: 0;
 }
 
@@ -289,13 +286,13 @@
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 0.5rem;
+  gap: var(--space-item-gap);
 }
 
 .prism-preview-entry {
   display: grid;
-  gap: 0.375rem;
-  padding: 0.75rem 0.9375rem;
+  gap: var(--space-item-gap);
+  padding: var(--space-subcard-pad);
   border-radius: 16px;
   background: var(--prism-lens-strong);
   border: 1px solid var(--prism-hairline);
@@ -304,16 +301,12 @@
   transition: border-color 0.18s var(--prism-ease), background 0.18s var(--prism-ease);
 }
 
-.prism-preview-entry:hover {
-  border-color: var(--prism-hairline-hi);
-}
-
 .prism-preview-target {
   display: flex;
   align-items: baseline;
-  gap: 0.375rem;
+  gap: var(--space-item-gap);
   font-size: 0.78125rem;
-  padding: 0.3125rem 0.625rem;
+  padding: var(--sp-2) var(--sp-3);
   border-radius: 10px;
   background: var(--prism-lens-soft);
   border: 1px solid var(--prism-hairline);
@@ -328,43 +321,62 @@
 
 .prism-preview-kept {
   display: grid;
-  gap: 0.1875rem;
-  padding-left: 0.25rem;
+  gap: var(--space-inline-gap);
+  padding-left: var(--sp-1);
 }
 
 .prism-preview-entry summary {
   cursor: pointer;
   font-size: 0.75rem;
   font-weight: 600;
+  padding-block: var(--sp-1);
 }
 
 .prism-preview-pager {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.75rem;
-  padding-top: 0.25rem;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  padding-top: var(--sp-1);
 }
 
-:root[data-density="compact"] .opc-head {
-  padding: 0.625rem 0.875rem;
-}
+/* ---- 仅精确指针设备启用悬停反馈（防触屏粘滞悬停） ---- */
+@media (hover: hover) and (pointer: fine) {
+  .opc-log-row:hover {
+    background: var(--prism-lens-soft);
+  }
 
-:root[data-density="compact"] .opc-progress-wrap,
-:root[data-density="compact"] .opc-log-bar,
-:root[data-density="compact"] .opc-log-row {
-  padding-inline: 0.875rem;
+  .prism-preview-entry:hover {
+    border-color: var(--prism-hairline-hi);
+  }
 }
 
 @media (max-width: 767px) {
-  .opc-head {
-    padding: 0.75rem 0.875rem;
+  .opc-controls :is(.btn, .primary, .secondary, .kk-btn),
+  .prism-preview-pager :is(.btn, .primary, .secondary, .kk-btn) {
+    min-height: 2.25rem;
   }
+
   .opc-log-row {
     grid-template-columns: minmax(0, 1fr);
-    gap: 0.1875rem;
-    padding-block: 0.4375rem;
-    padding-inline: 0.875rem;
+    gap: var(--space-inline-gap);
+    padding: var(--sp-2) var(--space-card-pad);
+  }
+}
+
+@media (max-width: 640px) {
+  .opc-stage-wrap {
+    flex: 1 1 100%;
+  }
+
+  .opc-detail {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .prism-preview-target {
+    flex-wrap: wrap;
   }
 }
 
