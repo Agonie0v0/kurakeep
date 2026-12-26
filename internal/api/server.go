@@ -818,6 +818,8 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/media/roots/{id}/scan", s.handleScanMediaRoot)
 
 			priv.Get("/media/folders", s.handleListMediaFolders)
+			priv.Get("/media/folders/item-ids", s.handleListMediaFolderItemIDs)
+			priv.Post("/media/folders/purge", s.handlePurgeMediaFolder)
 			priv.Get("/media/items", s.handleListMediaItems)
 			priv.Get("/media/items/{id}", s.handleGetMediaItem)
 			priv.Patch("/media/items/{id}", s.handleUpdateMediaItem)

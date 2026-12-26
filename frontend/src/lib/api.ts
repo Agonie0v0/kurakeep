@@ -89,6 +89,9 @@ import type {
   MediaBatchPurgeResponse,
   MediaBatchResult,
   MediaDetail,
+  MediaFolderItemIDsResponse,
+  MediaFolderPurgeRequest,
+  MediaFolderPurgeResponse,
   MediaFolderSummary,
   MediaFolderTreeResponse,
   MediaItemMetaUpdate,
@@ -1161,6 +1164,25 @@ export const api = {
     }
     return request<MediaFolderTreeResponse>(`/api/media/folders?${sp.toString()}`, { signal });
   },
+  getMediaFolderItemIds: (
+    params: { folder: string; category_id?: string; root_id?: number },
+    signal?: AbortSignal,
+  ) => {
+    const sp = new URLSearchParams();
+    sp.set('folder', params.folder);
+    if (params.category_id) sp.set('category_id', params.category_id);
+    if (params.root_id !== undefined && params.root_id > 0) {
+      sp.set('root_id', String(params.root_id));
+    }
+    return request<MediaFolderItemIDsResponse>(`/api/media/folders/item-ids?${sp.toString()}`, {
+      signal,
+    });
+  },
+  purgeMediaFolder: (payload: MediaFolderPurgeRequest) =>
+    request<MediaFolderPurgeResponse>('/api/media/folders/purge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   listMediaItems: (params: MediaItemsQuery = {}, signal?: AbortSignal) => {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));

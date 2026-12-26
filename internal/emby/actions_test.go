@@ -250,4 +250,185 @@ func TestDeleteItem(t *testing.T) {
 			t.Fatalf("expected ErrInvalidImageParam, got %v", err)
 		}
 	})
+
+	t.Run("fallback to DELETE /Items?Ids= when /Items/{id} returns 400", func(t *testing.T) {
+		var calls []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			calls = append(calls, r.Method+" "+r.URL.RequestURI())
+			if r.Method == http.MethodDelete && r.URL.Path == "/Items/item-fb-1" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte("Bad Request"))
+				return
+			}
+			if r.Method == http.MethodDelete && r.URL.Path == "/Items" && r.URL.Query().Get("Ids") == "item-fb-1" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		if err := c.DeleteItem(context.Background(), "item-fb-1"); err != nil {
+			t.Fatalf("DeleteItem fallback 1 error = %v", err)
+		}
+		want := []string{
+			"DELETE /Items/item-fb-1",
+			"DELETE /Items?Ids=item-fb-1",
+		}
+		if strings.Join(calls, ",") != strings.Join(want, ",") {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+	})
+
+	t.Run("fallback to POST /Items/Delete?Ids= when first two return 400/405", func(t *testing.T) {
+		var calls []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			calls = append(calls, r.Method+" "+r.URL.RequestURI())
+			switch {
+			case r.Method == http.MethodDelete && r.URL.Path == "/Items/item-fb-2":
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte("unsupported single delete"))
+			case r.Method == http.MethodDelete && r.URL.Path == "/Items" && r.URL.Query().Get("Ids") == "item-fb-2":
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			case r.Method == http.MethodPost && r.URL.Path == "/Items/Delete" && r.URL.Query().Get("Ids") == "item-fb-2":
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		if err := c.DeleteItem(context.Background(), "item-fb-2"); err != nil {
+			t.Fatalf("DeleteItem fallback 2 error = %v", err)
+		}
+		want := []string{
+			"DELETE /Items/item-fb-2",
+			"DELETE /Items?Ids=item-fb-2",
+			"POST /Items/Delete?Ids=item-fb-2",
+		}
+		if strings.Join(calls, ",") != strings.Join(want, ",") {
+			t.Fatalf("calls = %v, want %v", calls, want)
+		}
+	})
+
+	t.Run("all three endpoints 400 missing user context returns ErrDeleteRequiresUserContext with raw snippet", func(t *testing.T) {
+		var calls []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls = append(calls, r.Method+" "+r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("Value cannot be null. (Parameter 'user')"))
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		err := c.DeleteItem(context.Background(), "item-user-ctx")
+		if !errors.Is(err, ErrDeleteRequiresUserContext) {
+			t.Fatalf("expected ErrDeleteRequiresUserContext, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "Value cannot be null. (Parameter 'user')") {
+			t.Fatalf("expected raw Emby message preserved, got %v", err)
+		}
+		if len(calls) != 3 {
+			t.Fatalf("expected 3 fallback attempts, got %d (%v)", len(calls), calls)
+		}
+	})
+
+	t.Run("primary 400 user context preserved even if fallback routes return 404 or 405", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodDelete && r.URL.Path == "/Items/item-user-404" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte("Value cannot be null. (Parameter 'user')"))
+				return
+			}
+			if r.Method == http.MethodDelete && r.URL.Path == "/Items" {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		err := c.DeleteItem(context.Background(), "item-user-404")
+		if !errors.Is(err, ErrDeleteRequiresUserContext) {
+			t.Fatalf("expected ErrDeleteRequiresUserContext, got %v", err)
+		}
+		if errors.Is(err, ErrItemNotFound) {
+			t.Fatalf("must not misclassify fallback 404 as ErrItemNotFound: %v", err)
+		}
+	})
+
+	t.Run("plain 400 preserves sanitized Emby response body and strips HTML", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("  <p>Invalid   request\nfor token=" + apiKey + "   on item</p>  "))
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		err := c.DeleteItem(context.Background(), "item-plain-400")
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if errors.Is(err, ErrDeleteRequiresUserContext) || errors.Is(err, ErrDeleteReadOnly) {
+			t.Fatalf("unexpected sentinel error: %v", err)
+		}
+		if strings.Contains(err.Error(), apiKey) {
+			t.Fatalf("API key leaked in error: %v", err)
+		}
+		if !strings.Contains(err.Error(), "Invalid request for token=*** on item") {
+			t.Fatalf("expected sanitized body in error, got %v", err)
+		}
+	})
+
+	t.Run("HTML document error page is ignored by snippet formatter", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><head><title>400</title></head><body><h1>Bad Request</h1></body></html>"))
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		err := c.DeleteItem(context.Background(), "item-html-400")
+		if err == nil || err.Error() != "Emby 删除条目失败 (HTTP 400)" {
+			t.Fatalf("expected clean HTTP 400 without HTML page, got %v", err)
+		}
+	})
+}
+
+func TestNotifyMediaUpdated(t *testing.T) {
+	const apiKey = "emby-notify-secret"
+	var gotBody mediaUpdatedRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != apiKey || r.Method != http.MethodPost || r.URL.Path != "/Library/Media/Updated" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+	if err := c.NotifyMediaUpdated(context.Background(), "/media/国产/丝足玩家", "Deleted"); err != nil {
+		t.Fatalf("NotifyMediaUpdated error = %v", err)
+	}
+	if len(gotBody.Updates) != 2 ||
+		gotBody.Updates[0].Path != "/media/国产/丝足玩家" || gotBody.Updates[0].UpdateType != "Deleted" ||
+		gotBody.Updates[1].Path != "/media/国产" || gotBody.Updates[1].UpdateType != "Modified" {
+		t.Fatalf("unexpected media updates payload: %+v", gotBody.Updates)
+	}
 }

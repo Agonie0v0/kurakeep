@@ -2376,6 +2376,31 @@ export interface MediaFolderTreeResponse {
   direct_item_count: number;
 }
 
+export interface MediaFolderItemIDsResponse {
+  folder: string;
+  item_ids: number[];
+  total: number;
+}
+
+export interface MediaFolderPurgeRequest {
+  folder: string;
+  confirm: boolean;
+  delete_source_files?: boolean;
+  delete_local_strm?: boolean;
+  notify_emby?: boolean;
+}
+
+export interface MediaFolderPurgeResponse {
+  ok: boolean;
+  folder: string;
+  removed_items: number;
+  removed_histories: number;
+  source_deleted: boolean;
+  strm_deleted: number;
+  emby_notified: boolean;
+  warnings?: string[];
+}
+
 export interface MediaItemsQuery {
   page?: number;
   page_size?: number;
@@ -3006,6 +3031,8 @@ export interface EmbyDeleteItemResponse {
   ok: boolean;
   item_id: string;
   emby_deleted: boolean;
+  emby_refresh_triggered?: boolean;
+  strm_deleted?: number;
   kurakeep_cleaned: number;
   cloud_deleted: boolean;
   warnings?: string[];

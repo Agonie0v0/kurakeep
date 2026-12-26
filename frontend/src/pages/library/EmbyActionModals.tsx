@@ -350,20 +350,28 @@ export function EmbyDeleteItemModal({
         delete_cloud_source: deleteCloudSource,
       });
       const summaryParts: string[] = [];
+      if ((res.strm_deleted ?? 0) > 0) {
+        summaryParts.push(`已删本地 STRM ${res.strm_deleted} 项`);
+      }
       if (res.kurakeep_cleaned > 0) {
         summaryParts.push(`已清理 KuraKeep 索引 ${res.kurakeep_cleaned} 条`);
-      } else if (cleanKuraKeep) {
+      } else if (cleanKuraKeep && (res.strm_deleted ?? 0) === 0) {
         summaryParts.push('无匹配 KuraKeep 索引需清理');
       }
       if (res.cloud_deleted) {
         summaryParts.push('云盘源文件已删除');
       }
+      if (!res.emby_deleted && res.emby_refresh_triggered) {
+        summaryParts.push('已触发 Emby 扫库移除');
+      }
       const warnings = Array.isArray(res.warnings) ? res.warnings.filter(Boolean) : [];
       if (warnings.length > 0) {
-        summaryParts.push(`提示：${warnings.join('；')}`);
+        summaryParts.push(`说明：${warnings.join('；')}`);
       }
       const detailText = summaryParts.join(' · ') || undefined;
-      if (warnings.length > 0) {
+      if (!res.emby_deleted && res.emby_refresh_triggered) {
+        toast.success(`已通过 KuraKeep 删除${kindLabel}并触发 Emby 扫库`, detailText);
+      } else if (warnings.length > 0) {
         toast.warning(`已从 Emby 删除${kindLabel}（含部分提示）`, detailText);
       } else {
         toast.success(`已从 Emby 删除${kindLabel}`, detailText);

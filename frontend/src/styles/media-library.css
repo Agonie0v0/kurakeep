@@ -629,6 +629,30 @@
   font-weight: 600;
 }
 
+.media-folder-crumb-manage-btn {
+  gap: 0.25rem;
+}
+
+.media-folder-crumb-manage-btn[aria-expanded="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink, var(--accent));
+}
+
+.media-folder-breadcrumbs-tools .btn.btn-danger,
+.media-folder-crumb-delete-btn.btn.btn-danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in oklch, var(--danger) 30%, transparent);
+}
+
+.media-folder-breadcrumbs-tools .btn.btn-danger:hover:not(:disabled),
+.media-folder-crumb-delete-btn.btn.btn-danger:hover:not(:disabled) {
+  color: var(--danger);
+  background: color-mix(in oklch, var(--danger) 16%, transparent);
+  border-color: var(--danger);
+}
+
 /* ---- 层级文件夹视图：小节标题 ---- */
 .media-folder-section-head {
   display: flex;
@@ -664,6 +688,18 @@
   padding: 1.25rem;
 }
 
+.media-folder-card-host {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.media-folder-card-host > .media-folder-card {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
 .media-folder-card {
   position: relative;
   display: grid;
@@ -688,7 +724,9 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .media-folder-card:hover {
+  .media-folder-card:hover,
+  .media-folder-card-host:hover > .media-folder-card,
+  .media-folder-card-host.is-menu-open > .media-folder-card {
     transform: translateY(-3px);
     border-color: var(--accent-line);
     box-shadow:
@@ -697,9 +735,104 @@
   }
 }
 
+.media-folder-card-host.is-menu-open > .media-folder-card {
+  border-color: var(--accent-line);
+}
+
 .media-folder-card:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* 文件夹卡片右上角 ⋮ 快捷管理按钮（与卡片主体为兄弟节点，悬停/聚焦/展开时显现） */
+.media-folder-menu-trigger {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  z-index: 9;
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: oklch(0.14 0.02 260 / 0.62);
+  backdrop-filter: blur(10px) saturate(160%);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  border: 1px solid oklch(1 0 0 / 0.24);
+  color: #ffffff;
+  box-shadow: 0 4px 12px oklch(0 0 0 / 0.28);
+  opacity: 0;
+  transition:
+    opacity 150ms var(--ease),
+    background 140ms var(--ease),
+    border-color 140ms var(--ease),
+    transform 150ms var(--ease);
+}
+
+.media-folder-card-host:hover .media-folder-menu-trigger,
+.media-folder-card-host:focus-within .media-folder-menu-trigger,
+.media-folder-menu-trigger[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.media-folder-menu-trigger:hover,
+.media-folder-menu-trigger[aria-expanded="true"] {
+  background: oklch(0.16 0.03 260 / 0.86);
+  border-color: color-mix(in oklch, var(--accent) 70%, #ffffff);
+  transform: scale(1.05);
+}
+
+.media-folder-menu-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .media-folder-menu-trigger {
+    opacity: 0.86;
+  }
+}
+
+/* Portal 文件夹玻璃菜单扩展细节（复用 .emby-action-menu 玻璃质感与明暗主题变量） */
+.media-folder-menu {
+  min-width: 13.5rem;
+  max-width: min(18.5rem, calc(100vw - 1rem));
+}
+
+.media-folder-menu-header {
+  justify-content: flex-start;
+}
+
+.media-folder-menu-count {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 999px;
+  background: var(--surface-3, var(--surface-2));
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.media-folder-menu-protected {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4375rem;
+  padding: 0.4375rem 0.5625rem;
+  border-radius: 0.625rem;
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.media-folder-menu-protected svg {
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+  color: var(--warn);
 }
 
 .media-folder-frame {
@@ -780,7 +913,9 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .media-folder-card:hover .media-folder-collage {
+  .media-folder-card:hover .media-folder-collage,
+  .media-folder-card-host:hover .media-folder-collage,
+  .media-folder-card-host.is-menu-open .media-folder-collage {
     transform: rotate(-10deg) scale(1.03);
   }
 }
@@ -1012,6 +1147,9 @@
 
   .media-folder-crumbs-right {
     margin-left: 0;
+    width: 100%;
+    padding-top: 0.375rem;
+    border-top: 1px solid var(--line-soft);
   }
 }
 
@@ -1025,11 +1163,14 @@
   .media-folder-card,
   .media-folder-collage,
   .media-folder-collage-tile,
-  .media-folder-collage-tile img {
+  .media-folder-collage-tile img,
+  .media-folder-menu-trigger {
     transition: none;
   }
 
-  .media-folder-card:hover .media-folder-collage {
+  .media-folder-card:hover .media-folder-collage,
+  .media-folder-card-host:hover .media-folder-collage,
+  .media-folder-card-host.is-menu-open .media-folder-collage {
     transform: rotate(-12deg);
   }
 }

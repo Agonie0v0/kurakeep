@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -403,6 +405,393 @@ func (s *Server) handleListMediaFolders(w http.ResponseWriter, r *http.Request) 
 		res.Breadcrumbs = []db.MediaFolderBreadcrumb{}
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListMediaFolderItemIDs(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	rawFolder := strings.TrimSpace(q.Get("folder"))
+	if rawFolder == "" || hasUnsafeCloudSegment(rawFolder) {
+		writeError(w, http.StatusBadRequest, "文件夹路径不能为空")
+		return
+	}
+	normFolder := cleanSlashPath(rawFolder)
+	if normFolder == "" || normFolder == "/" {
+		writeError(w, http.StatusBadRequest, "文件夹路径不能为空")
+		return
+	}
+
+	var rootID int64
+	if raw := strings.TrimSpace(q.Get("root_id")); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 0 {
+			writeError(w, http.StatusBadRequest, "root_id 参数无效")
+			return
+		}
+		rootID = v
+	}
+	catID := strings.ToLower(strings.TrimSpace(q.Get("category_id")))
+
+	items, err := s.db.FindMediaItemsUnderTargetDir(r.Context(), normFolder)
+	if err != nil {
+		writeLibraryError(w, err)
+		return
+	}
+	itemIDs := make([]int64, 0, len(items))
+	for _, it := range items {
+		if catID != "" && !strings.EqualFold(strings.TrimSpace(it.CategoryID), catID) {
+			continue
+		}
+		if rootID > 0 && it.RootID != rootID {
+			continue
+		}
+		itemIDs = append(itemIDs, it.ID)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"folder":   normFolder,
+		"item_ids": itemIDs,
+		"total":    len(itemIDs),
+	})
+}
+
+func isAncestorOfProtectedCloudPath(cfg config.AppConfig, roots []db.LibraryRoot, normFolder string) bool {
+	lowerNorm := strings.ToLower(cleanSlashPath(normFolder))
+	if lowerNorm == "" || lowerNorm == "/" {
+		return true
+	}
+	prefix := lowerNorm + "/"
+	check := func(p string) bool {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return false
+		}
+		c := strings.ToLower(cleanSlashPath(trimmed))
+		return c != "" && c != "/" && strings.HasPrefix(c, prefix)
+	}
+	for _, p := range []string{
+		cfg.MixedInbox,
+		cfg.JavInbox,
+		cfg.CnInbox,
+		cfg.JavLibrary,
+		cfg.CnLibrary,
+		cfg.LocalRoot,
+	} {
+		if check(p) {
+			return true
+		}
+	}
+	for _, cat := range cfg.Categories {
+		if check(cat.LibraryDir) || check(cat.InboxDir) {
+			return true
+		}
+	}
+	for _, extra := range cfg.Strm.ExtraSyncDirs {
+		if check(extra.CloudDir) {
+			return true
+		}
+	}
+	for _, rt := range roots {
+		if check(rt.RootPath) {
+			return true
+		}
+	}
+	for _, pm := range cfg.Emby.PathMappings {
+		if check(pm.CloudPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isFolderSourceNotFoundErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var stopErr *storage.StopRunError
+	if errors.As(err, &stopErr) {
+		return false
+	}
+	return storage.IsNotFoundError(err)
+}
+
+func inferSingleFolderCategory(items []db.MediaItem, histories []db.HistoryItem) string {
+	cat := ""
+	for _, m := range items {
+		c := strings.ToLower(strings.TrimSpace(m.CategoryID))
+		if c == "" {
+			continue
+		}
+		if cat == "" {
+			cat = c
+		} else if cat != c {
+			return ""
+		}
+	}
+	if cat != "" {
+		return cat
+	}
+	for _, h := range histories {
+		c := strings.ToLower(strings.TrimSpace(h.MediaType))
+		if c == "" {
+			continue
+		}
+		if cat == "" {
+			cat = c
+		} else if cat != c {
+			return ""
+		}
+	}
+	return cat
+}
+
+func (s *Server) handlePurgeMediaFolder(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Folder            string `json:"folder"`
+		Confirm           bool   `json:"confirm"`
+		DeleteSourceFiles *bool  `json:"delete_source_files"`
+		DeleteLocalStrm   *bool  `json:"delete_local_strm"`
+		NotifyEmby        *bool  `json:"notify_emby"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if !req.Confirm {
+		writeError(w, http.StatusBadRequest, "请确认彻底删除操作")
+		return
+	}
+
+	rawFolder := strings.TrimSpace(req.Folder)
+	if rawFolder == "" {
+		writeError(w, http.StatusBadRequest, "文件夹路径不能为空")
+		return
+	}
+	normFolder := cleanSlashPath(rawFolder)
+	if !hasUnsafeCloudSegment(rawFolder) && (normFolder == "" || normFolder == "/") {
+		writeError(w, http.StatusBadRequest, "文件夹路径不能为空")
+		return
+	}
+
+	deleteSourceFiles := true
+	if req.DeleteSourceFiles != nil {
+		deleteSourceFiles = *req.DeleteSourceFiles
+	}
+	deleteLocalStrm := true
+	if req.DeleteLocalStrm != nil {
+		deleteLocalStrm = *req.DeleteLocalStrm
+	}
+	notifyEmby := true
+	if req.NotifyEmby != nil {
+		notifyEmby = *req.NotifyEmby
+	}
+
+	ctx := r.Context()
+	cfg, err := s.db.LoadConfig(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	roots, _ := s.db.ListLibraryRoots(ctx, "", "")
+
+	// Strict guardrail: never allow deleting protected roots, category roots, their ancestors, recycle bins, or traversal paths.
+	if isProtectedCloudDeletePath(cfg, roots, rawFolder) ||
+		isProtectedCloudDeletePath(cfg, roots, normFolder) ||
+		isAncestorOfProtectedCloudPath(cfg, roots, normFolder) {
+		writeError(w, http.StatusConflict, "安全防护已拦截受保护目录或分类根目录删除，请进入具体作品/合集文件夹后再操作")
+		return
+	}
+
+	if deleteSourceFiles && s.engine.IsEngineBusy() {
+		writeError(w, http.StatusConflict, "当前有整理或维护任务正在运行，请稍后再试")
+		return
+	}
+
+	matchedItems, err := s.db.FindMediaItemsUnderTargetDir(ctx, normFolder)
+	if err != nil {
+		writeLibraryError(w, err)
+		return
+	}
+	matchedHistories, err := s.db.FindHistoryUnderTargetDir(ctx, normFolder)
+	if err != nil {
+		writeLibraryError(w, err)
+		return
+	}
+
+	warnings := make([]string, 0)
+	sourceDeleted := false
+
+	// Step 1: Delete entire source folder in one storage call when requested.
+	if deleteSourceFiles {
+		client, cErr := s.engine.NewStorageClient(cfg)
+		if cErr != nil {
+			writeError(w, http.StatusBadGateway, "初始化存储客户端失败: "+cErr.Error())
+			return
+		}
+		if client == nil {
+			writeError(w, http.StatusBadGateway, "存储客户端未初始化")
+			return
+		}
+		if closer, ok := client.(io.Closer); ok {
+			defer closer.Close()
+		}
+
+		liveScope := db.NormalizeStorageScope(storage.InstanceID(cfg, client))
+		for _, m := range matchedItems {
+			itemScope := db.NormalizeStorageScope(m.StorageScope)
+			if itemScope == "" {
+				continue
+			}
+			if liveScope == "" || itemScope != liveScope {
+				writeError(w, http.StatusConflict, "目标文件夹所属存储实例与当前配置不一致，已拦截源文件删除")
+				return
+			}
+		}
+
+		targetID := ""
+		for _, m := range matchedItems {
+			if strings.EqualFold(cleanSlashPath(m.TargetDir), normFolder) && strings.TrimSpace(m.TargetDirID) != "" {
+				targetID = strings.TrimSpace(m.TargetDirID)
+				break
+			}
+		}
+		if targetID == "" {
+			resolved, rErr := client.ResolveDir(ctx, normFolder)
+			if rErr != nil {
+				if isFolderSourceNotFoundErr(rErr) {
+					warnings = append(warnings, fmt.Sprintf("源目录已不存在，已继续清理索引记录: %s", normFolder))
+				} else {
+					writeError(w, http.StatusBadGateway, "解析源目录失败: "+rErr.Error())
+					return
+				}
+			} else {
+				targetID = strings.TrimSpace(resolved)
+			}
+		}
+
+		if targetID != "" {
+			if targetID == "/" || targetID == "0" {
+				writeError(w, http.StatusConflict, "安全防护已拦截受保护目录或分类根目录删除，请进入具体作品/合集文件夹后再操作")
+				return
+			}
+			pacer := storage.NewPacer(0, 0, 0, false, nil)
+			if delErr := client.Delete(ctx, []string{targetID}, pacer, "媒体库整文件夹彻底删除: "+normFolder); delErr != nil {
+				if isFolderSourceNotFoundErr(delErr) {
+					warnings = append(warnings, fmt.Sprintf("源目录已不存在，已继续清理索引记录: %s", normFolder))
+				} else {
+					writeError(w, http.StatusBadGateway, "删除源目录失败: "+delErr.Error())
+					return
+				}
+			} else {
+				sourceDeleted = true
+			}
+		}
+	}
+
+	// Step 2: Clean KuraKeep media_items and history records.
+	removedItems := 0
+	for _, m := range matchedItems {
+		if dErr := s.db.DeleteMediaItem(ctx, m.ID); dErr != nil {
+			if !errors.Is(dErr, sql.ErrNoRows) {
+				warnings = append(warnings, fmt.Sprintf("清理媒体库索引 #%d 失败: %v", m.ID, dErr))
+			}
+			continue
+		}
+		removedItems++
+	}
+
+	removedHistories := 0
+	histMsg := "媒体库整文件夹删除 (" + path.Base(normFolder) + ")"
+	for _, h := range matchedHistories {
+		if strings.EqualFold(strings.TrimSpace(h.Action), "deleted_manual") {
+			continue
+		}
+		if uErr := s.db.UpdateHistoryAction(ctx, h.ID, "deleted_manual", histMsg); uErr != nil {
+			if !errors.Is(uErr, sql.ErrNoRows) {
+				warnings = append(warnings, fmt.Sprintf("更新历史记录 #%d 状态失败: %v", h.ID, uErr))
+			}
+			continue
+		}
+		removedHistories++
+	}
+
+	// Step 3: Safely remove mirrored local STRM folder tree when enabled.
+	strmDeleted := 0
+	if deleteLocalStrm && cfg.Strm.Enabled && strings.TrimSpace(cfg.EffectiveStrmOutputRoot()) != "" {
+		absRoot, rErr := strm.ResolveOutputRoot(cfg)
+		if rErr != nil {
+			warnings = append(warnings, "解析本地 STRM 输出目录失败: "+rErr.Error())
+		} else {
+			categoryHint := inferSingleFolderCategory(matchedItems, matchedHistories)
+			relDir, relErr := strm.ResolveCloudTargetRelDir(cfg, categoryHint, normFolder, "")
+			if relErr != nil {
+				warnings = append(warnings, "解析本地 STRM 相对目录失败: "+relErr.Error())
+			} else {
+				trimmedRel := strings.Trim(strings.ReplaceAll(strings.TrimSpace(relDir), `\`, "/"), "/")
+				if trimmedRel != "" {
+					safeDir, sErr := strm.SafeJoinUnderRoot(absRoot, trimmedRel)
+					if sErr != nil {
+						warnings = append(warnings, "安全防护已拦截非法本地 STRM 路径: "+sErr.Error())
+					} else if isProtectedLocalStrmDir(cfg, absRoot, safeDir) {
+						warnings = append(warnings, fmt.Sprintf("安全防护已拦截本地 STRM 受保护目录删除: %s", safeDir))
+					} else if info, statErr := os.Stat(safeDir); statErr == nil && info.IsDir() {
+						if rmErr := os.RemoveAll(safeDir); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+							warnings = append(warnings, fmt.Sprintf("清理本地 STRM 目录失败 (%s): %v", filepath.Base(safeDir), rmErr))
+						} else {
+							strmDeleted++
+							cur := filepath.Dir(safeDir)
+							for {
+								if isProtectedLocalStrmDir(cfg, absRoot, cur) {
+									break
+								}
+								if err := os.Remove(cur); err != nil {
+									break
+								}
+								parent := filepath.Dir(cur)
+								if parent == cur {
+									break
+								}
+								cur = parent
+							}
+						}
+					} else if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+						warnings = append(warnings, fmt.Sprintf("检查本地 STRM 目录失败 (%s): %v", filepath.Base(safeDir), statErr))
+					}
+				}
+			}
+		}
+	}
+
+	// Step 4: Best-effort Emby notification.
+	embyNotified := false
+	if notifyEmby {
+		cli := s.embyClientForConfig(cfg)
+		if cli.Configured() {
+			notifiedByPath := false
+			if len(cfg.Emby.PathMappings) > 0 {
+				if pErr := cli.RefreshDeletedPaths(ctx, []string{normFolder}); pErr == nil {
+					notifiedByPath = true
+				}
+			}
+			if rErr := cli.TriggerLibraryRefresh(ctx, ""); rErr != nil {
+				if notifiedByPath {
+					embyNotified = true
+				}
+				warnings = append(warnings, "通知 Emby 刷新失败: "+rErr.Error())
+			} else {
+				embyNotified = true
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"folder":            normFolder,
+		"removed_items":     removedItems,
+		"removed_histories": removedHistories,
+		"source_deleted":    sourceDeleted,
+		"strm_deleted":      strmDeleted,
+		"emby_notified":     embyNotified,
+		"warnings":          warnings,
+	})
 }
 
 func (s *Server) handleGetMediaItem(w http.ResponseWriter, r *http.Request) {

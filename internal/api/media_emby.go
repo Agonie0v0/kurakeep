@@ -380,7 +380,11 @@ func writeEmbyActionError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, emby.ErrDeleteForbidden):
 		writeError(w, http.StatusForbidden, err.Error())
-	case errors.Is(err, emby.ErrItemNotFound), strings.Contains(err.Error(), "未找到"):
+	case errors.Is(err, emby.ErrItemNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, emby.ErrDeleteRequiresUserContext), errors.Is(err, emby.ErrDeleteReadOnly):
+		writeError(w, http.StatusBadGateway, err.Error())
+	case strings.Contains(err.Error(), "未找到对应的 Emby"):
 		writeError(w, http.StatusNotFound, err.Error())
 	default:
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -564,18 +568,22 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// a) Best-effort fetch item detail before deleting so we have path/name/type for guardrails & matching.
+	// a) Best-effort fetch item detail before deleting so we have path/name/type/parent/ancestors for guardrails & matching.
 	var (
-		embyPath string
-		itemName string
-		itemType string
-		isFolder bool
+		embyPath  string
+		itemName  string
+		itemType  string
+		parentID  string
+		isFolder  bool
+		ancestors []emby.AncestorNode
 	)
 	if detail, dErr := cli.GetItemDetail(ctx, itemID); dErr == nil {
 		embyPath = strings.TrimSpace(detail.Item.Path)
 		itemName = strings.TrimSpace(detail.Item.Name)
 		itemType = strings.TrimSpace(detail.Item.Type)
+		parentID = strings.TrimSpace(detail.Item.ParentID)
 		isFolder = detail.Item.IsFolder
+		ancestors = detail.Ancestors
 	} else if errors.Is(dErr, emby.ErrInvalidImageParam) {
 		writeError(w, http.StatusBadRequest, dErr.Error())
 		return
@@ -589,15 +597,22 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 
 	isContainer := isFolder || isEmbyContainerType(itemType)
 
-	// b) Native Emby deletion.
-	if err := cli.DeleteItem(ctx, itemID); err != nil {
-		writeEmbyActionError(w, err)
+	// b) Native Emby deletion; fall back to KuraKeep-managed deletion when allowed.
+	embyErr := cli.DeleteItem(ctx, itemID)
+	canFallback := embyErr != nil &&
+		!errors.Is(embyErr, emby.ErrInvalidImageParam) &&
+		!errors.Is(embyErr, emby.ErrItemNotFound) &&
+		(cleanKuraKeep || deleteCloudSource)
+	if embyErr != nil && !canFallback {
+		writeEmbyActionError(w, embyErr)
 		return
 	}
 
 	warnings := make([]string, 0)
 	kurakeepCleaned := 0
+	strmDeleted := 0
 	cloudDeleted := false
+	embyRefreshTriggered := false
 
 	roots, _ := s.db.ListLibraryRoots(ctx, "", "")
 
@@ -606,6 +621,8 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 	if embyPath != "" {
 		if mapped, ok := cli.ReverseMapEmbyPath(embyPath); ok {
 			reverseCloudPath = mapped
+		} else if inferred, ok := inferCloudPathByEmbyTail(cfg, embyPath); ok {
+			reverseCloudPath = inferred
 		}
 	}
 	rawCandidateDirs := buildEmbyDeleteCandidateDirs(reverseCloudPath, isContainer)
@@ -652,11 +669,10 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// c) Clean KuraKeep history, media_items, and local .strm files.
-	if cleanKuraKeep {
-		msg := "Emby 原生删除"
+	cleanKuraKeepDB := func(prefix string) {
+		msg := prefix
 		if itemName != "" {
-			msg = fmt.Sprintf("Emby 原生删除 (%s)", itemName)
+			msg = fmt.Sprintf("%s (%s)", prefix, itemName)
 		}
 		for _, h := range matchedHistories {
 			if strings.EqualFold(strings.TrimSpace(h.Action), "deleted_emby") {
@@ -675,32 +691,124 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 				kurakeepCleaned++
 			}
 		}
-		if cfg.Strm.Enabled && strings.TrimSpace(cfg.EffectiveStrmOutputRoot()) != "" {
-			strmWarnings := cleanLocalStrmForEmbyDelete(
+	}
+
+	if embyErr == nil {
+		// c) Clean KuraKeep history, media_items, and local .strm files.
+		if cleanKuraKeep {
+			cleanKuraKeepDB("Emby 原生删除")
+			if cfg.Strm.Enabled && strings.TrimSpace(cfg.EffectiveStrmOutputRoot()) != "" {
+				nDeleted, strmWarnings := cleanLocalStrmForEmbyDelete(
+					cfg, embyPath, reverseCloudPath, isContainer,
+					matchedMediaItems, matchedMediaFiles, matchedHistories,
+				)
+				strmDeleted += nDeleted
+				warnings = append(warnings, strmWarnings...)
+			}
+		}
+
+		// d) Optionally delete cloud storage source file or directory.
+		if deleteCloudSource {
+			deleted, cloudWarnings := s.deleteCloudSourceForEmbyItem(
+				ctx, cfg, roots, embyPath, reverseCloudPath, isContainer,
+				sharedCloudDirs, matchedMediaItems, matchedMediaFiles, matchedHistories,
+			)
+			cloudDeleted = deleted
+			warnings = append(warnings, cloudWarnings...)
+		}
+	} else {
+		// KuraKeep-managed fallback: remove underlying local STRM / cloud source FIRST so we never
+		// claim success or wipe KuraKeep DB indexes if no underlying media files were actually removed.
+		if cleanKuraKeep && cfg.Strm.Enabled && strings.TrimSpace(cfg.EffectiveStrmOutputRoot()) != "" {
+			nDeleted, strmWarnings := cleanLocalStrmForEmbyDelete(
 				cfg, embyPath, reverseCloudPath, isContainer,
 				matchedMediaItems, matchedMediaFiles, matchedHistories,
 			)
+			strmDeleted += nDeleted
 			warnings = append(warnings, strmWarnings...)
 		}
-	}
+		if deleteCloudSource {
+			deleted, cloudWarnings := s.deleteCloudSourceForEmbyItem(
+				ctx, cfg, roots, embyPath, reverseCloudPath, isContainer,
+				sharedCloudDirs, matchedMediaItems, matchedMediaFiles, matchedHistories,
+			)
+			cloudDeleted = deleted
+			warnings = append(warnings, cloudWarnings...)
+		}
 
-	// d) Optionally delete cloud storage source file or directory.
-	if deleteCloudSource {
-		deleted, cloudWarnings := s.deleteCloudSourceForEmbyItem(
-			ctx, cfg, roots, embyPath, reverseCloudPath, isContainer,
-			sharedCloudDirs, matchedMediaItems, matchedMediaFiles, matchedHistories,
-		)
-		cloudDeleted = deleted
-		warnings = append(warnings, cloudWarnings...)
+		if strmDeleted == 0 && !cloudDeleted {
+			detailMsg := "且未匹配到可删除的本地 STRM 或云盘源路径，请检查 STRM 配置或 Emby 路径映射"
+			if len(warnings) > 0 {
+				detailMsg += "（" + strings.Join(warnings, "；") + "）"
+			}
+			writeEmbyActionError(w, fmt.Errorf("%w；%s", embyErr, detailMsg))
+			return
+		}
+
+		if cleanKuraKeep {
+			cleanKuraKeepDB("KuraKeep 托管删除")
+		}
+
+		// Trigger Emby media update notification and scoped/full library scan so Emby drops the removed item.
+		if embyPath != "" {
+			if nErr := cli.NotifyMediaUpdated(ctx, embyPath, "Deleted"); nErr == nil {
+				embyRefreshTriggered = true
+			}
+		}
+		refreshed := false
+		var lastRefreshErr error
+		if parentID != "" {
+			if rErr := cli.TriggerLibraryRefresh(ctx, parentID); rErr == nil {
+				refreshed = true
+			} else {
+				lastRefreshErr = rErr
+			}
+		}
+		if !refreshed {
+			for _, anc := range ancestors {
+				ancID := strings.TrimSpace(anc.ID)
+				if ancID == "" || ancID == parentID {
+					continue
+				}
+				if strings.EqualFold(strings.TrimSpace(anc.Type), "CollectionFolder") {
+					if rErr := cli.TriggerLibraryRefresh(ctx, ancID); rErr == nil {
+						refreshed = true
+						break
+					} else {
+						lastRefreshErr = rErr
+					}
+				}
+			}
+		}
+		if !refreshed {
+			if rErr := cli.TriggerLibraryRefresh(ctx, ""); rErr == nil {
+				refreshed = true
+			} else {
+				lastRefreshErr = rErr
+			}
+		}
+		if refreshed {
+			embyRefreshTriggered = true
+		} else if lastRefreshErr != nil {
+			warnings = append(warnings, fmt.Sprintf("触发 Emby 扫库刷新失败: %v", lastRefreshErr))
+		}
+
+		fallbackNote := fmt.Sprintf("Emby 原生删除受限（%s），已由 KuraKeep 删除对应文件并触发 Emby 扫库移除", embyErr.Error())
+		if !embyRefreshTriggered {
+			fallbackNote = fmt.Sprintf("Emby 原生删除受限（%s），已由 KuraKeep 删除对应文件（触发 Emby 扫库未成功，请手动刷新媒体库）", embyErr.Error())
+		}
+		warnings = append([]string{fallbackNote}, warnings...)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":               true,
-		"item_id":          itemID,
-		"emby_deleted":     true,
-		"kurakeep_cleaned": kurakeepCleaned,
-		"cloud_deleted":    cloudDeleted,
-		"warnings":         warnings,
+		"ok":                     true,
+		"item_id":                itemID,
+		"emby_deleted":           embyErr == nil,
+		"emby_refresh_triggered": embyRefreshTriggered,
+		"strm_deleted":           strmDeleted,
+		"kurakeep_cleaned":       kurakeepCleaned,
+		"cloud_deleted":          cloudDeleted,
+		"warnings":               warnings,
 	})
 }
 
@@ -1070,6 +1178,263 @@ func isProtectedLocalStrmDir(cfg config.AppConfig, absRoot, targetAbs string) bo
 	return false
 }
 
+type embyTailPrefixRule struct {
+	matchSegs     []string
+	canonSegs     []string
+	cloudDir      string
+	cloudEligible bool
+	priority      int
+}
+
+func splitCleanedPathSegments(raw string) []string {
+	if strings.TrimSpace(raw) == "" || hasUnsafeCloudSegment(raw) {
+		return nil
+	}
+	norm := strings.Trim(cleanSlashPath(raw), "/")
+	if norm == "" {
+		return nil
+	}
+	parts := strings.Split(norm, "/")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" && p != "." {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func collectKnownEmbyTailPrefixes(cfg config.AppConfig) []embyTailPrefixRule {
+	var rules []embyTailPrefixRule
+	seen := make(map[string]struct{})
+	addRule := func(matchRaw, canonRaw, cloudDir string, cloudEligible bool, prio int) {
+		mSegs := splitCleanedPathSegments(matchRaw)
+		if len(mSegs) == 0 {
+			return
+		}
+		cSegs := splitCleanedPathSegments(canonRaw)
+		normCloud := ""
+		if strings.TrimSpace(cloudDir) != "" && !hasUnsafeCloudSegment(cloudDir) {
+			c := cleanSlashPath(cloudDir)
+			if c != "" && c != "/" {
+				normCloud = c
+			}
+		}
+		key := strings.ToLower(strings.Join(mSegs, "/")) + "\x00" + strings.ToLower(strings.Join(cSegs, "/")) + "\x00" + strings.ToLower(normCloud)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		rules = append(rules, embyTailPrefixRule{
+			matchSegs:     mSegs,
+			canonSegs:     cSegs,
+			cloudDir:      normCloud,
+			cloudEligible: cloudEligible && normCloud != "",
+			priority:      prio,
+		})
+	}
+
+	for _, extra := range cfg.Strm.ExtraSyncDirs {
+		sub := strings.TrimSpace(extra.LocalSubdir)
+		if sub == "" && strings.TrimSpace(extra.CloudDir) != "" && !hasUnsafeCloudSegment(extra.CloudDir) {
+			base := path.Base(cleanSlashPath(extra.CloudDir))
+			if base != "" && base != "/" && base != "." {
+				sub = base
+			}
+		}
+		addRule(sub, sub, extra.CloudDir, extra.Enabled, 3)
+	}
+
+	for _, rule := range cfg.Strm.PrefixRules {
+		sub := strings.TrimSpace(rule.LocalSubdir)
+		addRule(sub, sub, rule.CloudPrefix, true, 3)
+	}
+
+	for _, cat := range cfg.Categories {
+		canon := strings.TrimSpace(strm.CategorySubdirName(cfg, cat.ID))
+		addRule(canon, canon, cat.LibraryDir, true, 3)
+		if strings.TrimSpace(cat.LibraryDir) != "" && !hasUnsafeCloudSegment(cat.LibraryDir) {
+			base := path.Base(cleanSlashPath(cat.LibraryDir))
+			if base != "" && base != "/" && base != "." {
+				addRule(base, canon, cat.LibraryDir, true, 3)
+			}
+		}
+		addRule(cat.Name, canon, cat.LibraryDir, true, 2)
+		addRule(cat.ID, canon, cat.LibraryDir, true, 1)
+	}
+
+	// Fallback for callers that construct AppConfig without invoking Normalize().
+	for _, legacy := range []struct {
+		id  string
+		lib string
+	}{
+		{id: "jav", lib: cfg.JavLibrary},
+		{id: "cn", lib: cfg.CnLibrary},
+	} {
+		if strings.TrimSpace(legacy.lib) == "" || hasUnsafeCloudSegment(legacy.lib) {
+			continue
+		}
+		canon := strings.TrimSpace(strm.CategorySubdirName(cfg, legacy.id))
+		base := path.Base(cleanSlashPath(legacy.lib))
+		if canon == "" && base != "" && base != "/" && base != "." {
+			canon = base
+		}
+		if base != "" && base != "/" && base != "." {
+			addRule(base, canon, legacy.lib, true, 3)
+		}
+		addRule(legacy.id, canon, legacy.lib, true, 1)
+	}
+
+	sort.SliceStable(rules, func(i, j int) bool {
+		if len(rules[i].matchSegs) != len(rules[j].matchSegs) {
+			return len(rules[i].matchSegs) > len(rules[j].matchSegs)
+		}
+		return rules[i].priority > rules[j].priority
+	})
+	return rules
+}
+
+func matchPrefixInSegments(embySegs, prefixSegs []string) (rest []string, matched bool) {
+	if len(prefixSegs) == 0 || len(embySegs) < len(prefixSegs) {
+		return nil, false
+	}
+	for i := 0; i <= len(embySegs)-len(prefixSegs); i++ {
+		ok := true
+		for j := range prefixSegs {
+			if !strings.EqualFold(embySegs[i+j], prefixSegs[j]) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return embySegs[i+len(prefixSegs):], true
+		}
+	}
+	return nil, false
+}
+
+// resolveLocalStrmPathByEmbyTail resolves an Emby-visible path (even under a different Docker mount prefix,
+// e.g. /media/国产/丝足玩家 -> <absRoot>/国产/丝足玩家) to an existing local path strictly under absRoot.
+// Tail matching requires at least 2 segments (catSubdir/xxx) so category roots are never matched as deletable targets.
+func resolveLocalStrmPathByEmbyTail(cfg config.AppConfig, absRoot, embyPath string) (string, bool) {
+	trimmed := strings.TrimSpace(embyPath)
+	if trimmed == "" || hasUnsafeCloudSegment(trimmed) {
+		return "", false
+	}
+
+	// 1. Direct path already inside absRoot.
+	if candAbs, aErr := filepath.Abs(trimmed); aErr == nil {
+		cleanCand := filepath.Clean(candAbs)
+		if rel, rErr := filepath.Rel(absRoot, cleanCand); rErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			if safePath, sErr := strm.SafeJoinUnderRoot(absRoot, filepath.ToSlash(rel)); sErr == nil {
+				if _, stErr := os.Stat(safePath); stErr == nil {
+					return safePath, true
+				}
+			}
+		}
+	}
+
+	// 2. Cross-mount tail matching against known category/extra/prefix subdir names.
+	embySegs := splitCleanedPathSegments(trimmed)
+	if len(embySegs) < 2 {
+		return "", false
+	}
+	for _, rule := range collectKnownEmbyTailPrefixes(cfg) {
+		rest, ok := matchPrefixInSegments(embySegs, rule.matchSegs)
+		if !ok || len(rest) == 0 {
+			continue
+		}
+		candidates := make([][]string, 0, 2)
+		candidates = append(candidates, append(append([]string(nil), rule.matchSegs...), rest...))
+		if len(rule.canonSegs) > 0 && !strings.EqualFold(strings.Join(rule.canonSegs, "/"), strings.Join(rule.matchSegs, "/")) {
+			candidates = append(candidates, append(append([]string(nil), rule.canonSegs...), rest...))
+		}
+		for _, candSegs := range candidates {
+			if len(candSegs) < 2 {
+				continue
+			}
+			tailRel := strings.Join(candSegs, "/")
+			safePath, sErr := strm.SafeJoinUnderRoot(absRoot, tailRel)
+			if sErr != nil {
+				continue
+			}
+			if _, stErr := os.Stat(safePath); stErr == nil {
+				return safePath, true
+			}
+		}
+	}
+	return "", false
+}
+
+// matchProtectedLocalStrmRootByEmbyTail detects when a cross-mount embyPath terminates directly on a
+// protected local STRM category/extra/prefix root (e.g. /media/国产) so container deletion emits a safety warning.
+func matchProtectedLocalStrmRootByEmbyTail(cfg config.AppConfig, absRoot, embyPath string) (string, bool) {
+	embySegs := splitCleanedPathSegments(embyPath)
+	if len(embySegs) == 0 {
+		return "", false
+	}
+	for _, rule := range collectKnownEmbyTailPrefixes(cfg) {
+		rest, ok := matchPrefixInSegments(embySegs, rule.matchSegs)
+		if !ok || len(rest) != 0 {
+			continue
+		}
+		candidates := make([][]string, 0, 2)
+		if len(rule.canonSegs) > 0 {
+			candidates = append(candidates, rule.canonSegs)
+		}
+		candidates = append(candidates, rule.matchSegs)
+		for _, candSegs := range candidates {
+			safeDir, sErr := strm.SafeJoinUnderRoot(absRoot, strings.Join(candSegs, "/"))
+			if sErr != nil {
+				continue
+			}
+			if isProtectedLocalStrmDir(cfg, absRoot, safeDir) {
+				return safeDir, true
+			}
+		}
+	}
+	return "", false
+}
+
+// inferCloudPathByEmbyTail infers a cloud path from an Emby path when Emby.PathMappings is unconfigured
+// or does not match the mount prefix (e.g. /media/国产/丝足玩家 -> <cn.LibraryDir>/丝足玩家).
+// Requires at least one child segment under the matched category/extra/prefix root.
+func inferCloudPathByEmbyTail(cfg config.AppConfig, embyPath string) (string, bool) {
+	embySegs := splitCleanedPathSegments(embyPath)
+	if len(embySegs) < 2 {
+		return "", false
+	}
+	for _, rule := range collectKnownEmbyTailPrefixes(cfg) {
+		if !rule.cloudEligible || rule.cloudDir == "" {
+			continue
+		}
+		rest, ok := matchPrefixInSegments(embySegs, rule.matchSegs)
+		if !ok || len(rest) == 0 {
+			continue
+		}
+		inferred := cleanSlashPath(rule.cloudDir + "/" + strings.Join(rest, "/"))
+		if inferred != "" && inferred != "/" && !hasUnsafeCloudSegment(inferred) {
+			return inferred, true
+		}
+	}
+	return "", false
+}
+
+func countStrmFilesInDir(dir string) int {
+	count := 0
+	_ = filepath.WalkDir(dir, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d == nil || d.IsDir() {
+			return nil
+		}
+		if strings.EqualFold(filepath.Ext(d.Name()), ".strm") {
+			count++
+		}
+		return nil
+	})
+	return count
+}
+
 func cleanLocalStrmForEmbyDelete(
 	cfg config.AppConfig,
 	embyPath, reverseCloudPath string,
@@ -1077,21 +1442,22 @@ func cleanLocalStrmForEmbyDelete(
 	mediaItems []db.MediaItem,
 	mediaFiles map[int64][]db.MediaFile,
 	histories []db.HistoryItem,
-) []string {
+) (int, []string) {
 	outputRoot := strings.TrimSpace(cfg.EffectiveStrmOutputRoot())
 	if outputRoot == "" {
-		return nil
+		return 0, nil
 	}
 	absRoot, err := strm.ResolveOutputRoot(cfg)
 	if err != nil {
 		var absErr error
 		absRoot, absErr = filepath.Abs(outputRoot)
 		if absErr != nil {
-			return []string{"解析本地 STRM 输出目录失败: " + absErr.Error()}
+			return 0, []string{"解析本地 STRM 输出目录失败: " + absErr.Error()}
 		}
 		absRoot = filepath.Clean(absRoot)
 	}
 
+	deletedCount := 0
 	var warnings []string
 	removedDirs := make(map[string]struct{})
 	removeStrmFile := func(targetAbs string) {
@@ -1112,13 +1478,28 @@ func cleanLocalStrmForEmbyDelete(
 			}
 			return
 		}
+		deletedCount++
 		removedDirs[filepath.Dir(safeTarget)] = struct{}{}
 	}
 
-	// 1. Direct match when embyPath itself points to a .strm file inside outputRoot.
-	if !isContainer && embyPath != "" && strings.EqualFold(filepath.Ext(embyPath), ".strm") {
-		if candAbs, aErr := filepath.Abs(embyPath); aErr == nil {
-			removeStrmFile(filepath.Clean(candAbs))
+	// 1. Direct or cross-mount tail match for single-item .strm deletion under absRoot.
+	if !isContainer && embyPath != "" {
+		if resolved, ok := resolveLocalStrmPathByEmbyTail(cfg, absRoot, embyPath); ok {
+			if info, stErr := os.Stat(resolved); stErr == nil && !info.IsDir() && strings.EqualFold(filepath.Ext(resolved), ".strm") {
+				removeStrmFile(resolved)
+			}
+		} else if !strings.EqualFold(path.Ext(strings.ReplaceAll(strings.TrimSpace(embyPath), `\`, "/")), ".strm") {
+			normEmby := strings.ReplaceAll(strings.TrimSpace(embyPath), `\`, "/")
+			dirPart := path.Dir(normEmby)
+			strmBase := strm.StrmFileNameForVideo(path.Base(normEmby))
+			if strmBase != "" && dirPart != "" && dirPart != "." {
+				altEmby := strings.TrimRight(dirPart, "/") + "/" + strmBase
+				if resolved, ok := resolveLocalStrmPathByEmbyTail(cfg, absRoot, altEmby); ok {
+					if info, stErr := os.Stat(resolved); stErr == nil && !info.IsDir() && strings.EqualFold(filepath.Ext(resolved), ".strm") {
+						removeStrmFile(resolved)
+					}
+				}
+			}
 		}
 	}
 
@@ -1222,6 +1603,17 @@ func cleanLocalStrmForEmbyDelete(
 					}
 				}
 			}
+			if resolved, ok := resolveLocalStrmPathByEmbyTail(cfg, absRoot, embyPath); ok {
+				if info, stErr := os.Stat(resolved); stErr == nil && info.IsDir() {
+					if isProtectedLocalStrmDir(cfg, absRoot, resolved) {
+						warnProtected(resolved)
+					} else {
+						addContainerDir(resolved)
+					}
+				}
+			} else if protDir, ok := matchProtectedLocalStrmRootByEmbyTail(cfg, absRoot, embyPath); ok {
+				warnProtected(protDir)
+			}
 		}
 
 		if reverseCloudPath != "" {
@@ -1240,9 +1632,25 @@ func cleanLocalStrmForEmbyDelete(
 				warnProtected(dir)
 				continue
 			}
+			info, statErr := os.Stat(dir)
+			if statErr != nil {
+				if !errors.Is(statErr, os.ErrNotExist) {
+					warnings = append(warnings, fmt.Sprintf("检查本地 STRM 目录失败 (%s): %v", filepath.Base(dir), statErr))
+				}
+				continue
+			}
+			if !info.IsDir() {
+				continue
+			}
+			strmCount := countStrmFilesInDir(dir)
 			if rErr := os.RemoveAll(dir); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
 				warnings = append(warnings, fmt.Sprintf("清理本地 STRM 目录失败 (%s): %v", filepath.Base(dir), rErr))
 				continue
+			}
+			if strmCount > 0 {
+				deletedCount += strmCount
+			} else {
+				deletedCount++
 			}
 			removedDirs[filepath.Dir(dir)] = struct{}{}
 		}
@@ -1265,7 +1673,7 @@ func cleanLocalStrmForEmbyDelete(
 			cur = parent
 		}
 	}
-	return warnings
+	return deletedCount, warnings
 }
 
 func hasUnsafeCloudSegment(p string) bool {

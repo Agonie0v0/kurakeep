@@ -1343,3 +1343,363 @@ func TestIsProtectedLocalStrmDir(t *testing.T) {
 		t.Fatalf("expected concrete folder to be allowed in flat_legacy")
 	}
 }
+
+func TestEmbyDeleteFallbackManagedClosureAndCrossMountTail(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+	actionTS := mountEmbyActionTestRouter(t, env.srv)
+
+	const embyTok = "emby-fallback-del-token"
+	strmRoot := t.TempDir()
+	cnRoot := "/115open/kurakeep/media/国产"
+
+	var (
+		deleteAttempts  []string
+		mediaUpdatedReq []map[string]string
+		refreshCalls    []string
+	)
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != embyTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/Items":
+			id := r.URL.Query().Get("Ids")
+			w.Header().Set("Content-Type", "application/json")
+			switch id {
+			case "fld-sizu":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 1,
+					"Items": []map[string]any{{
+						"Id":       "fld-sizu",
+						"ParentId": "parent-cn-folder",
+						"Name":     "丝足玩家",
+						"Type":     "Folder",
+						"IsFolder": true,
+						"Path":     "/media/国产/丝足玩家",
+					}},
+				})
+			case "fld-unmatched":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 1,
+					"Items": []map[string]any{{
+						"Id":       "fld-unmatched",
+						"ParentId": "parent-cn-folder",
+						"Name":     "不存在的目录",
+						"Type":     "Folder",
+						"IsFolder": true,
+						"Path":     "/other/unknown/不存在的目录",
+					}},
+				})
+			case "fld-cat-root-nomap":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 1,
+					"Items": []map[string]any{{
+						"Id":       "fld-cat-root-nomap",
+						"ParentId": "view-cn",
+						"Name":     "国产",
+						"Type":     "Folder",
+						"IsFolder": true,
+						"Path":     "/media/国产",
+					}},
+				})
+			case "item-single-tail":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 1,
+					"Items": []map[string]any{{
+						"Id":       "item-single-tail",
+						"ParentId": "broken-parent",
+						"Name":     "单集测试",
+						"Type":     "Movie",
+						"IsFolder": false,
+						"Path":     "/media/国产/保留合集/keep.strm",
+					}},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"TotalRecordCount": 0, "Items": []any{}})
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/Items/fld-sizu/Ancestors":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Id": "parent-cn-folder", "Name": "国产", "Type": "Folder"},
+				{"Id": "view-cn", "Name": "国产影视", "Type": "CollectionFolder"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/Items/item-single-tail/Ancestors":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Id": "broken-parent", "Name": "保留合集", "Type": "Folder"},
+				{"Id": "view-cn", "Name": "国产影视", "Type": "CollectionFolder"},
+			})
+		case (r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/Items")) ||
+			(r.Method == http.MethodPost && r.URL.Path == "/Items/Delete"):
+			deleteAttempts = append(deleteAttempts, r.Method+" "+r.URL.RequestURI())
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("Value cannot be null. (Parameter 'user')"))
+		case r.Method == http.MethodPost && r.URL.Path == "/Library/Media/Updated":
+			var body struct {
+				Updates []map[string]string `json:"Updates"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mediaUpdatedReq = append(mediaUpdatedReq, body.Updates...)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/Items/broken-parent/Refresh":
+			refreshCalls = append(refreshCalls, r.URL.Path+"(404)")
+			http.NotFound(w, r)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/Refresh"):
+			refreshCalls = append(refreshCalls, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(embySrv.Close)
+
+	// Intentionally leave emby.path_mappings EMPTY to verify cross-mount tail resolution & cloud inference.
+	if resp, raw := doTestRequest(t, env.client, http.MethodPut, env.httpTS.URL+"/api/config", map[string]any{
+		"cn_library": cnRoot,
+		"emby": map[string]any{
+			"enabled":       true,
+			"base_url":      embySrv.URL,
+			"api_key":       embyTok,
+			"path_mappings": []map[string]string{},
+		},
+		"strm": map[string]any{
+			"enabled":     true,
+			"output_root": strmRoot,
+			"layout_mode": "preserve_category",
+		},
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	ctx := context.Background()
+	sizuCloudDir := env.ms.ensurePath(cnRoot + "/丝足玩家")
+	keepCloudDir := env.ms.ensurePath(cnRoot + "/保留合集")
+	env.ms.addFile(sizuCloudDir, "01.mp4", 4096, 1700000000)
+	env.ms.addFile(keepCloudDir, "keep.mp4", 2048, 1700000001)
+
+	hSizu := &db.HistoryItem{
+		Ts: 1700004001, MediaType: "cn", Action: "ingested",
+		OriginalName: "01.mp4", TargetDir: cnRoot + "/丝足玩家", TargetDirID: sizuCloudDir,
+		KeptFiles: []string{"01.mp4"},
+	}
+	if err := env.db.InsertHistory(ctx, hSizu); err != nil {
+		t.Fatalf("InsertHistory sizu: %v", err)
+	}
+	var miSizuID int64
+	if existing, err := env.db.FindMediaItemsByTargetDir(ctx, cnRoot+"/丝足玩家"); err == nil && len(existing) > 0 {
+		miSizuID = existing[0].ID
+	} else {
+		mi := &db.MediaItem{
+			ItemKey:     "cn:sizu:01",
+			CategoryID:  "cn",
+			Title:       "丝足玩家",
+			TargetDir:   cnRoot + "/丝足玩家",
+			TargetDirID: sizuCloudDir,
+			HistoryID:   hSizu.ID,
+		}
+		if err := env.db.UpsertMediaItem(ctx, mi); err != nil {
+			t.Fatalf("UpsertMediaItem sizu: %v", err)
+		}
+		miSizuID = mi.ID
+	}
+
+	strmSizuDir := filepath.Join(strmRoot, "国产", "丝足玩家")
+	strmKeepDir := filepath.Join(strmRoot, "国产", "保留合集")
+	for _, d := range []string{strmSizuDir, strmKeepDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("MkdirAll %s: %v", d, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(strmSizuDir, "01.strm"), []byte("http://play/01"), 0o644); err != nil {
+		t.Fatalf("WriteFile 01.strm: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(strmKeepDir, "keep.strm"), []byte("http://play/keep"), 0o644); err != nil {
+		t.Fatalf("WriteFile keep.strm: %v", err)
+	}
+
+	// 1. Reproduce user screenshot scenario: Emby 400 user-context error -> KuraKeep managed fallback succeeds!
+	resp, raw := doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/fld-sizu", map[string]any{
+		"clean_kurakeep":      true,
+		"delete_cloud_source": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE fld-sizu fallback status=%d body=%s", resp.StatusCode, raw)
+	}
+	var fbResp struct {
+		OK                   bool     `json:"ok"`
+		ItemID               string   `json:"item_id"`
+		EmbyDeleted          bool     `json:"emby_deleted"`
+		EmbyRefreshTriggered bool     `json:"emby_refresh_triggered"`
+		StrmDeleted          int      `json:"strm_deleted"`
+		KuraKeepCleaned      int      `json:"kurakeep_cleaned"`
+		CloudDeleted         bool     `json:"cloud_deleted"`
+		Warnings             []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(raw, &fbResp); err != nil {
+		t.Fatalf("decode fallback response: %v", err)
+	}
+	if !fbResp.OK || fbResp.ItemID != "fld-sizu" || fbResp.EmbyDeleted || !fbResp.EmbyRefreshTriggered ||
+		fbResp.StrmDeleted <= 0 || fbResp.KuraKeepCleaned < 2 || !fbResp.CloudDeleted {
+		t.Fatalf("unexpected fallback delete response: %+v", fbResp)
+	}
+	if len(fbResp.Warnings) == 0 || !strings.Contains(fbResp.Warnings[0], "Emby 原生删除受限") {
+		t.Fatalf("expected fallback warning note, got %v", fbResp.Warnings)
+	}
+	if len(deleteAttempts) != 3 {
+		t.Fatalf("expected 3 Emby delete fallback attempts, got %v", deleteAttempts)
+	}
+	if len(mediaUpdatedReq) == 0 || mediaUpdatedReq[0]["Path"] != "/media/国产/丝足玩家" || mediaUpdatedReq[0]["UpdateType"] != "Deleted" {
+		t.Fatalf("expected /Library/Media/Updated Deleted notification, got %+v", mediaUpdatedReq)
+	}
+	if !slices.Contains(refreshCalls, "/Items/parent-cn-folder/Refresh") {
+		t.Fatalf("expected scoped parent refresh call, got %v", refreshCalls)
+	}
+	if _, err := os.Stat(strmSizuDir); !os.IsNotExist(err) {
+		t.Fatalf("expected local STRM dir %s removed, stat err=%v", strmSizuDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(strmKeepDir, "keep.strm")); err != nil {
+		t.Fatalf("sibling local STRM must stay intact, err=%v", err)
+	}
+	if entries, err := env.ms.ListDir(ctx, cnRoot); err != nil || len(entries) != 1 || entries[0].Name != "保留合集" {
+		t.Fatalf("expected cloud dir 丝足玩家 deleted and 保留合集 kept, got %+v err=%v", entries, err)
+	}
+	if gotH, err := env.db.GetHistory(ctx, hSizu.ID); err != nil || gotH.Action != "deleted_emby" {
+		t.Fatalf("expected history marked deleted_emby, got %+v err=%v", gotH, err)
+	}
+	if _, err := env.db.GetMediaItem(ctx, miSizuID); err == nil {
+		t.Fatalf("expected media_item #%d removed", miSizuID)
+	}
+
+	// 2a. Emby 400 with clean_kurakeep=false & delete_cloud_source=false returns error directly (no fake success).
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/fld-unmatched", map[string]any{
+		"clean_kurakeep":      false,
+		"delete_cloud_source": false,
+	})
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("no-fallback delete status=%d body=%s, want 502", resp.StatusCode, raw)
+	}
+	if !strings.Contains(string(raw), "Value cannot be null. (Parameter 'user')") {
+		t.Fatalf("expected Emby raw error in response, body=%s", raw)
+	}
+
+	// 2b. Emby 400 with fallback enabled but nothing matched on local STRM / cloud must fail and keep DB intact.
+	hUnmatched := &db.HistoryItem{
+		Ts: 1700004009, MediaType: "cn", Action: "ingested",
+		OriginalName: "orphan.mp4", TargetDir: cnRoot + "/保留合集", TargetDirID: keepCloudDir,
+		KeptFiles: []string{"orphan.mp4"}, EmbyItemID: "fld-unmatched",
+	}
+	if err := env.db.InsertHistory(ctx, hUnmatched); err != nil {
+		t.Fatalf("InsertHistory unmatched: %v", err)
+	}
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/fld-unmatched", map[string]any{
+		"clean_kurakeep":      true,
+		"delete_cloud_source": false,
+	})
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("unmatched fallback status=%d body=%s, want 502", resp.StatusCode, raw)
+	}
+	if !strings.Contains(string(raw), "未匹配到可删除的本地 STRM 或云盘源路径") {
+		t.Fatalf("expected unmatched closure hint in error, body=%s", raw)
+	}
+	if gotH, err := env.db.GetHistory(ctx, hUnmatched.ID); err != nil || gotH.Action != "ingested" {
+		t.Fatalf("DB history must NOT be wiped when fallback deleted nothing, got %+v err=%v", gotH, err)
+	}
+
+	// 3. Cross-mount tail protection: without PathMappings, /media/国产 MUST be rejected as a protected category root!
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/fld-cat-root-nomap", map[string]any{
+		"clean_kurakeep":      true,
+		"delete_cloud_source": true,
+	})
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("category root fallback delete status=%d body=%s, want 502", resp.StatusCode, raw)
+	}
+	if !strings.Contains(string(raw), "安全防护") {
+		t.Fatalf("expected safety guardrail detail in error for /media/国产, body=%s", raw)
+	}
+	if _, err := os.Stat(filepath.Join(strmKeepDir, "keep.strm")); err != nil {
+		t.Fatalf("category root guard failed: keep.strm missing, err=%v", err)
+	}
+	if entries, err := env.ms.ListDir(ctx, cnRoot); err != nil || len(entries) != 1 || entries[0].Name != "保留合集" {
+		t.Fatalf("category root cloud guard failed: entries=%+v err=%v", entries, err)
+	}
+
+	// 4. Single .strm file cross-mount fallback + parent refresh 404 falling back to CollectionFolder refresh.
+	refreshCalls = nil
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/item-single-tail", map[string]any{
+		"clean_kurakeep":      true,
+		"delete_cloud_source": false,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("single-file fallback delete status=%d body=%s", resp.StatusCode, raw)
+	}
+	fbResp = struct {
+		OK                   bool     `json:"ok"`
+		ItemID               string   `json:"item_id"`
+		EmbyDeleted          bool     `json:"emby_deleted"`
+		EmbyRefreshTriggered bool     `json:"emby_refresh_triggered"`
+		StrmDeleted          int      `json:"strm_deleted"`
+		KuraKeepCleaned      int      `json:"kurakeep_cleaned"`
+		CloudDeleted         bool     `json:"cloud_deleted"`
+		Warnings             []string `json:"warnings"`
+	}{}
+	if err := json.Unmarshal(raw, &fbResp); err != nil {
+		t.Fatalf("decode single-file fallback resp: %v", err)
+	}
+	if !fbResp.OK || fbResp.EmbyDeleted || !fbResp.EmbyRefreshTriggered || fbResp.StrmDeleted != 1 || fbResp.CloudDeleted {
+		t.Fatalf("unexpected single-file fallback resp: %+v", fbResp)
+	}
+	if _, err := os.Stat(filepath.Join(strmKeepDir, "keep.strm")); !os.IsNotExist(err) {
+		t.Fatalf("expected keep.strm removed via cross-mount tail, stat err=%v", err)
+	}
+	if !slices.Contains(refreshCalls, "/Items/broken-parent/Refresh(404)") || !slices.Contains(refreshCalls, "/Items/view-cn/Refresh") {
+		t.Fatalf("expected parent refresh fallback to CollectionFolder view-cn, got %v", refreshCalls)
+	}
+}
+
+func TestResolveLocalStrmAndInferCloudByEmbyTail(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.CnLibrary = "/115open/kurakeep/media/国产"
+	cfg.Strm.Enabled = true
+	cfg.Strm.OutputRoot = root
+	cfg.Strm.LayoutMode = config.StrmLayoutPreserveCategory
+	cfg.Normalize()
+
+	sizuDir := filepath.Join(root, "国产", "丝足玩家")
+	if err := os.MkdirAll(sizuDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	sizuStrm := filepath.Join(sizuDir, "01.strm")
+	if err := os.WriteFile(sizuStrm, []byte("http://play/01"), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	// 1. Cross-mount folder and single .strm file resolve cleanly.
+	gotDir, ok := resolveLocalStrmPathByEmbyTail(cfg, root, "/media/国产/丝足玩家")
+	if !ok || filepath.Clean(gotDir) != filepath.Clean(sizuDir) {
+		t.Fatalf("resolveLocalStrmPathByEmbyTail folder = (%q, %v), want (%q, true)", gotDir, ok, sizuDir)
+	}
+	gotFile, ok := resolveLocalStrmPathByEmbyTail(cfg, root, "/media/国产/丝足玩家/01.strm")
+	if !ok || filepath.Clean(gotFile) != filepath.Clean(sizuStrm) {
+		t.Fatalf("resolveLocalStrmPathByEmbyTail file = (%q, %v), want (%q, true)", gotFile, ok, sizuStrm)
+	}
+
+	// 2. Category root (/media/国产) is strictly refused by both local STRM tail resolver and cloud inference.
+	if gotRoot, ok := resolveLocalStrmPathByEmbyTail(cfg, root, "/media/国产"); ok {
+		t.Fatalf("expected /media/国产 refused, got %q", gotRoot)
+	}
+	if _, ok := matchProtectedLocalStrmRootByEmbyTail(cfg, root, "/media/国产"); !ok {
+		t.Fatalf("expected /media/国产 detected as protected root")
+	}
+	if gotCloud, ok := inferCloudPathByEmbyTail(cfg, "/media/国产"); ok {
+		t.Fatalf("expected inferCloudPathByEmbyTail(/media/国产) refused, got %q", gotCloud)
+	}
+
+	// 3. Valid subfolder infers full cloud path accurately without PathMappings.
+	gotCloud, ok := inferCloudPathByEmbyTail(cfg, "/media/国产/丝足玩家")
+	if !ok || gotCloud != "/115open/kurakeep/media/国产/丝足玩家" {
+		t.Fatalf("inferCloudPathByEmbyTail = (%q, %v), want (/115open/kurakeep/media/国产/丝足玩家, true)", gotCloud, ok)
+	}
+}

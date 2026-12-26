@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   Check,
   ChevronRight,
   Clapperboard,
   Cpu,
+  Eraser,
   Folder,
+  FolderOpen,
   GalleryVerticalEnd,
   Image,
   Layers,
   List,
+  MoreVertical,
   RefreshCw,
+  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -29,6 +34,7 @@ import {
   ConfirmDialog,
   EmptyState,
   InlineRow,
+  Modal,
   SearchInput,
   Skeleton,
   Stack,
@@ -45,6 +51,7 @@ import {
 import { useCategories } from '../../lib/categories';
 import { formatBytes } from '../../lib/format';
 import type {
+  CategoryConfig,
   MediaFolderBreadcrumb,
   MediaFolderNode,
   MediaFolderPreviewItem,
@@ -211,12 +218,102 @@ function FolderPreviewTile({
   );
 }
 
+function normalizeMediaFolderPath(raw?: string): string {
+  const cleaned = (raw || '').trim().replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+  if (!cleaned) return '';
+  if (cleaned === '/') return '/';
+  return cleaned.replace(/\/+$/, '').toLowerCase();
+}
+
+function isSameOrAncestorFolderPath(ancestorRaw?: string, targetRaw?: string): boolean {
+  const ancestor = normalizeMediaFolderPath(ancestorRaw);
+  const target = normalizeMediaFolderPath(targetRaw);
+  if (!ancestor || !target) return false;
+  if (ancestor === target) return true;
+  if (ancestor === '/') return target.startsWith('/');
+  return target.startsWith(`${ancestor}/`);
+}
+
+function isProtectedMediaFolder(
+  nodePath: string,
+  roots: readonly MediaRoot[],
+  categories: readonly CategoryConfig[],
+  options?: {
+    isTopLevelRootCandidate?: boolean;
+    nodeName?: string;
+  },
+): boolean {
+  const normPath = normalizeMediaFolderPath(nodePath);
+  if (!normPath || normPath === '/') return true;
+
+  for (const root of roots) {
+    const normRoot = normalizeMediaFolderPath(root.root_path);
+    if (normRoot && isSameOrAncestorFolderPath(normPath, normRoot)) {
+      return true;
+    }
+  }
+
+  for (const cat of categories) {
+    const normLib = normalizeMediaFolderPath(cat.library_dir);
+    if (normLib && isSameOrAncestorFolderPath(normPath, normLib)) {
+      return true;
+    }
+    const normInbox = normalizeMediaFolderPath(cat.inbox_dir);
+    if (normInbox && isSameOrAncestorFolderPath(normPath, normInbox)) {
+      return true;
+    }
+  }
+
+  if (options?.isTopLevelRootCandidate) {
+    const candidateName = (
+      options.nodeName ||
+      nodePath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    if (candidateName) {
+      for (const cat of categories) {
+        if (
+          cat.id.trim().toLowerCase() === candidateName ||
+          cat.name.trim().toLowerCase() === candidateName
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+type FolderPurgeMode = 'purge' | 'index_only';
+
+interface FolderActionTarget {
+  path: string;
+  name: string;
+  count: number;
+  category_id?: string;
+  isProtected: boolean;
+  source: 'card' | 'breadcrumb';
+}
+
+interface FolderActionMenuState {
+  target: FolderActionTarget;
+  anchorRect: DOMRect;
+  triggerEl: HTMLElement | null;
+}
+
 function MediaFolderCard({
   node,
+  menuOpen = false,
   onOpen,
+  onOpenMenu,
 }: {
   node: MediaFolderNode;
+  menuOpen?: boolean;
   onOpen: (node: MediaFolderNode) => void;
+  onOpenMenu: (node: MediaFolderNode, triggerEl: HTMLElement) => void;
 }) {
   const toneIdx = artIndexFor(node.path || node.name);
   const previewItems = useMemo(
@@ -232,54 +329,317 @@ function MediaFolderCard({
   const ariaLabel = `打开文件夹 ${node.name}（${node.count} 部${childLabel ? `，${childLabel}` : ''}）`;
 
   return (
-    <button
-      type="button"
-      className="media-folder-card poster-card"
-      data-testid="media-folder-card"
+    <div
+      className={`media-folder-card-host${menuOpen ? ' is-menu-open' : ''}`}
       data-folder-path={node.path}
-      aria-label={ariaLabel}
-      onClick={() => onOpen(node)}
     >
-      <div className={`media-folder-frame media-folder-tone-${toneIdx}`}>
-        <div className="media-folder-glyph" aria-hidden="true">
-          <Folder size={48} strokeWidth={1.35} />
+      <button
+        type="button"
+        className="media-folder-card poster-card"
+        data-testid="media-folder-card"
+        data-folder-path={node.path}
+        aria-label={ariaLabel}
+        onClick={() => onOpen(node)}
+      >
+        <div className={`media-folder-frame media-folder-tone-${toneIdx}`}>
+          <div className="media-folder-glyph" aria-hidden="true">
+            <Folder size={48} strokeWidth={1.35} />
+          </div>
+
+          {previewItems.length > 0 ? (
+            <div className="media-folder-collage" aria-hidden="true">
+              {previewItems.map((preview, idx) => (
+                <FolderPreviewTile
+                  key={`${preview.id}-${idx}`}
+                  item={preview}
+                  slotIndex={idx}
+                />
+              ))}
+            </div>
+          ) : null}
+
+          <div className="media-folder-scrim" aria-hidden="true" />
+
+          <div className="media-folder-copy">
+            <span className="media-folder-icon-badge" aria-hidden="true">
+              <Folder size={14} strokeWidth={2} />
+            </span>
+            <div className="media-folder-heading">{node.name}</div>
+            <div className="media-folder-badges">
+              <span className="media-folder-pill tnum">{node.count} 部</span>
+              {childLabel ? (
+                <span className="media-folder-pill is-sub tnum">{childLabel}</span>
+              ) : null}
+            </div>
+          </div>
         </div>
 
-        {previewItems.length > 0 ? (
-          <div className="media-folder-collage" aria-hidden="true">
-            {previewItems.map((preview, idx) => (
-              <FolderPreviewTile
-                key={`${preview.id}-${idx}`}
-                item={preview}
-                slotIndex={idx}
-              />
-            ))}
-          </div>
-        ) : null}
-
-        <div className="media-folder-scrim" aria-hidden="true" />
-
-        <div className="media-folder-copy">
-          <span className="media-folder-icon-badge" aria-hidden="true">
-            <Folder size={14} strokeWidth={2} />
+        <div className="media-folder-footer">
+          <span className="media-folder-name" title={node.path}>
+            {node.name}
           </span>
-          <div className="media-folder-heading">{node.name}</div>
-          <div className="media-folder-badges">
-            <span className="media-folder-pill tnum">{node.count} 部</span>
-            {childLabel ? (
-              <span className="media-folder-pill is-sub tnum">{childLabel}</span>
-            ) : null}
-          </div>
+          <span className="media-folder-sub tnum">{node.count} 部</span>
         </div>
+      </button>
+
+      <button
+        type="button"
+        className="media-folder-menu-trigger"
+        aria-label={`更多操作：${node.name}`}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        data-testid="media-folder-menu-trigger"
+        data-folder-path={node.path}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenMenu(node, e.currentTarget);
+        }}
+      >
+        <MoreVertical size={15} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+/** 渲染至 document.body 的媒体库文件夹快捷管理玻璃菜单，自动定位防溢出。 */
+function MediaFolderActionMenuPortal({
+  menu,
+  busy,
+  rescrapeRunning,
+  probeRunning,
+  onClose,
+  onOpenFolder,
+  onExpandAll,
+  onRescrape,
+  onProbe,
+  onBackfill,
+  onOpenCleanIndex,
+  onOpenPurge,
+}: {
+  menu: FolderActionMenuState;
+  busy: boolean;
+  rescrapeRunning: boolean;
+  probeRunning: boolean;
+  onClose: () => void;
+  onOpenFolder: (target: FolderActionTarget) => void;
+  onExpandAll: (target: FolderActionTarget) => void;
+  onRescrape: (target: FolderActionTarget) => void;
+  onProbe: (target: FolderActionTarget) => void;
+  onBackfill: (target: FolderActionTarget) => void;
+  onOpenCleanIndex: (target: FolderActionTarget) => void;
+  onOpenPurge: (target: FolderActionTarget) => void;
+}) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
+    top: menu.anchorRect.bottom + 6,
+    left: menu.anchorRect.right - 220,
+    ready: false,
+  });
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const margin = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    let left = menu.anchorRect.right - rect.width;
+    if (left + rect.width > vw - margin) {
+      left = vw - rect.width - margin;
+    }
+    if (left < margin) left = margin;
+
+    let top = menu.anchorRect.bottom + 6;
+    if (top + rect.height > vh - margin) {
+      const above = menu.anchorRect.top - 6 - rect.height;
+      top = above >= margin ? above : Math.max(margin, vh - rect.height - margin);
+    }
+    setCoords({ top, left, ready: true });
+  }, [menu]);
+
+  useEffect(() => {
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (menuRef.current?.contains(target)) return;
+      if (menu.triggerEl?.contains(target)) return;
+      onClose();
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        if (menu.triggerEl && menu.triggerEl.isConnected) {
+          menu.triggerEl.focus();
+        }
+      }
+    };
+    const handleViewportChange = () => {
+      onClose();
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('scroll', handleViewportChange, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('scroll', handleViewportChange, true);
+    };
+  }, [menu.triggerEl, onClose]);
+
+  if (typeof document === 'undefined' || !document.body) return null;
+
+  const { target } = menu;
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={`${target.name} 文件夹快捷操作`}
+      data-testid="media-folder-action-menu"
+      className="emby-action-menu media-folder-menu"
+      style={{
+        top: `${coords.top}px`,
+        left: `${coords.left}px`,
+        visibility: coords.ready ? 'visible' : 'hidden',
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="emby-action-menu-header media-folder-menu-header">
+        <span className="emby-action-menu-kind">文件夹</span>
+        <span className="emby-action-menu-title" title={target.path}>
+          {target.name}
+        </span>
+        <span className="media-folder-menu-count tnum">{target.count} 部</span>
       </div>
 
-      <div className="media-folder-footer">
-        <span className="media-folder-name" title={node.path}>
-          {node.name}
-        </span>
-        <span className="media-folder-sub tnum">{node.count} 部</span>
-      </div>
-    </button>
+      {target.source === 'card' ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="emby-action-menu-item"
+          data-testid="media-folder-menu-open"
+          onClick={() => {
+            onClose();
+            onOpenFolder(target);
+          }}
+        >
+          <FolderOpen size={15} aria-hidden="true" />
+          <span>打开文件夹</span>
+        </button>
+      ) : null}
+
+      <button
+        type="button"
+        role="menuitem"
+        className="emby-action-menu-item"
+        data-testid="media-folder-menu-expand"
+        onClick={() => {
+          onClose();
+          onExpandAll(target);
+        }}
+      >
+        <Layers size={15} aria-hidden="true" />
+        <span>展开全部影片（含子目录）</span>
+      </button>
+
+      <div className="emby-action-menu-sep" role="separator" />
+
+      <button
+        type="button"
+        role="menuitem"
+        className="emby-action-menu-item"
+        disabled={busy || rescrapeRunning}
+        data-testid="media-folder-menu-rescrape"
+        onClick={() => {
+          onClose();
+          onRescrape(target);
+        }}
+      >
+        <RefreshCw size={15} aria-hidden="true" />
+        <span>整目录原地重刮</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        className="emby-action-menu-item"
+        disabled={busy || probeRunning}
+        data-testid="media-folder-menu-probe"
+        onClick={() => {
+          onClose();
+          onProbe(target);
+        }}
+      >
+        <Cpu size={15} aria-hidden="true" />
+        <span>整目录探测画质</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        className="emby-action-menu-item"
+        disabled={busy}
+        data-testid="media-folder-menu-backfill"
+        onClick={() => {
+          onClose();
+          onBackfill(target);
+        }}
+      >
+        <Sparkles size={15} aria-hidden="true" />
+        <span>整目录一键补齐</span>
+      </button>
+
+      <div className="emby-action-menu-sep" role="separator" />
+
+      {target.isProtected ? (
+        <div
+          className="media-folder-menu-protected"
+          role="note"
+          data-testid="media-folder-menu-protected-note"
+        >
+          <ShieldAlert size={14} aria-hidden="true" />
+          <span>分类根目录不支持整目录删除，请进入下级文件夹操作</span>
+        </div>
+      ) : (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="emby-action-menu-item"
+            disabled={busy}
+            data-testid="media-folder-menu-clean-index"
+            onClick={() => {
+              onClose();
+              onOpenCleanIndex(target);
+            }}
+          >
+            <Eraser size={15} aria-hidden="true" />
+            <span>仅清理媒体库索引</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="emby-action-menu-item is-danger"
+            disabled={busy}
+            data-testid="media-folder-menu-purge"
+            onClick={() => {
+              onClose();
+              onOpenPurge(target);
+            }}
+          >
+            <Trash2 size={15} aria-hidden="true" />
+            <span>彻底删除此文件夹</span>
+          </button>
+        </>
+      )}
+    </div>,
+    document.body,
   );
 }
 
@@ -340,6 +700,16 @@ export function MediaIndexView({
   const [batchPurgeOpen, setBatchPurgeOpen] = useState(false);
   const [batchPurgeLocalStrm, setBatchPurgeLocalStrm] = useState(true);
   const [batchPurgeNotifyEmby, setBatchPurgeNotifyEmby] = useState(true);
+
+  // 文件夹快捷操作菜单与整文件夹清理/彻底删除弹窗
+  const [folderMenu, setFolderMenu] = useState<FolderActionMenuState | null>(null);
+  const [folderActionBusy, setFolderActionBusy] = useState<'rescrape' | 'probe' | 'backfill' | null>(null);
+  const [folderPurgeTarget, setFolderPurgeTarget] = useState<FolderActionTarget | null>(null);
+  const [folderPurgeMode, setFolderPurgeMode] = useState<FolderPurgeMode>('purge');
+  const [folderPurgeDeleteSource, setFolderPurgeDeleteSource] = useState(true);
+  const [folderPurgeLocalStrm, setFolderPurgeLocalStrm] = useState(true);
+  const [folderPurgeNotifyEmby, setFolderPurgeNotifyEmby] = useState(true);
+  const [folderPurgeBusy, setFolderPurgeBusy] = useState(false);
 
   // 详情抽屉与封面刷新
   const [activeItemId, setActiveItemId] = useState<number | null>(null);
@@ -600,9 +970,135 @@ export function MediaIndexView({
   }, [displayBreadcrumbs]);
 
   const handleOpenFolderCard = useCallback((node: MediaFolderNode) => {
+    setFolderMenu(null);
     setFolder(node.path);
     setPage(1);
   }, []);
+
+  const currentFolderName = useMemo(() => {
+    if (!folder) return '';
+    return (
+      displayBreadcrumbs[displayBreadcrumbs.length - 1]?.name ||
+      folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ||
+      folder
+    );
+  }, [folder, displayBreadcrumbs]);
+
+  const currentFolderProtected = useMemo(() => {
+    if (!folder) return true;
+    return isProtectedMediaFolder(folder, roots, categories, {
+      isTopLevelRootCandidate: !categoryId && rootId === 0 && displayBreadcrumbs.length <= 1,
+      nodeName: currentFolderName,
+    });
+  }, [folder, roots, categories, categoryId, rootId, displayBreadcrumbs.length, currentFolderName]);
+
+  const currentFolderActionTarget = useMemo<FolderActionTarget | null>(() => {
+    if (!folder) return null;
+    const treeCount = treeReq.data ? foldersCountSum + directItemCount : currentFolderTotalCount;
+    return {
+      path: folder,
+      name: currentFolderName,
+      count: treeCount,
+      category_id: categoryId || undefined,
+      isProtected: currentFolderProtected,
+      source: 'breadcrumb',
+    };
+  }, [
+    folder,
+    treeReq.data,
+    foldersCountSum,
+    directItemCount,
+    currentFolderTotalCount,
+    currentFolderName,
+    categoryId,
+    currentFolderProtected,
+  ]);
+
+  useEffect(() => {
+    setFolderMenu(null);
+  }, [folder, view, categoryId, rootId]);
+
+  const closeFolderMenu = useCallback(() => {
+    setFolderMenu(null);
+  }, []);
+
+  const openFolderCardMenu = useCallback(
+    (node: MediaFolderNode, triggerEl: HTMLElement) => {
+      const target: FolderActionTarget = {
+        path: node.path,
+        name: node.name,
+        count: node.count,
+        category_id: node.category_id,
+        isProtected: isProtectedMediaFolder(node.path, roots, categories, {
+          isTopLevelRootCandidate: folder === '' && !categoryId && rootId === 0,
+          nodeName: node.name,
+        }),
+        source: 'card',
+      };
+      setFolderMenu((prev) => {
+        if (
+          prev &&
+          prev.target.source === 'card' &&
+          prev.target.path === target.path &&
+          prev.triggerEl === triggerEl
+        ) {
+          return null;
+        }
+        return {
+          target,
+          anchorRect: triggerEl.getBoundingClientRect(),
+          triggerEl,
+        };
+      });
+    },
+    [roots, categories, folder, categoryId, rootId],
+  );
+
+  const openBreadcrumbFolderMenu = useCallback(
+    (triggerEl: HTMLElement) => {
+      if (!currentFolderActionTarget) return;
+      setFolderMenu((prev) => {
+        if (
+          prev &&
+          prev.target.source === 'breadcrumb' &&
+          prev.target.path === currentFolderActionTarget.path &&
+          prev.triggerEl === triggerEl
+        ) {
+          return null;
+        }
+        return {
+          target: currentFolderActionTarget,
+          anchorRect: triggerEl.getBoundingClientRect(),
+          triggerEl,
+        };
+      });
+    },
+    [currentFolderActionTarget],
+  );
+
+  const handleExpandFolderMovies = useCallback((target: FolderActionTarget) => {
+    setFolder(target.path);
+    setFolderRecursive(true);
+    setView('posters');
+    setPage(1);
+  }, []);
+
+  const openFolderPurgeModal = useCallback(
+    (target: FolderActionTarget, mode: FolderPurgeMode) => {
+      if (target.isProtected) {
+        toast.warning('分类根目录不支持整目录删除，请进入下级文件夹操作');
+        return;
+      }
+      const isFullPurge = mode === 'purge';
+      setFolderPurgeTarget(target);
+      setFolderPurgeMode(mode);
+      setFolderPurgeDeleteSource(isFullPurge);
+      setFolderPurgeLocalStrm(isFullPurge);
+      setFolderPurgeNotifyEmby(isFullPurge);
+      setFolderPurgeBusy(false);
+    },
+    [toast],
+  );
 
   const handleChangeView = useCallback(
     (nextView: MediaViewMode) => {
@@ -884,6 +1380,170 @@ export function MediaIndexView({
       toast.error('启动批量彻底删除失败', err instanceof Error ? err.message : undefined);
     } finally {
       setBatchBusy(null);
+    }
+  };
+
+  const handleFolderBatchAction = useCallback(
+    async (target: FolderActionTarget, action: 'rescrape' | 'probe' | 'backfill') => {
+      if (folderActionBusy !== null) return;
+      if (action === 'rescrape' && rescrapeTask.running) {
+        toast.info('已有重刮任务正在运行', '请等待当前任务完成或在进度条点击停止');
+        return;
+      }
+      if (action === 'probe' && probeTask.running) {
+        toast.info('已有画质探测任务正在运行', '请等待当前任务完成或在进度条点击停止');
+        return;
+      }
+
+      setFolderActionBusy(action);
+      try {
+        const res = await api.getMediaFolderItemIds({
+          folder: target.path,
+          category_id: categoryId || undefined,
+          root_id: rootId > 0 ? rootId : undefined,
+        });
+        const ids = Array.isArray(res.item_ids)
+          ? res.item_ids.filter((n) => Number.isFinite(n) && n > 0)
+          : [];
+        if (ids.length === 0) {
+          toast.warning(`文件夹「${target.name}」下暂无可操作的媒体条目`);
+          return;
+        }
+
+        if (action === 'rescrape') {
+          rescrapeIdsRef.current = ids;
+          const snap = await api.startBatchRescrapeMedia(ids, {
+            overwrite_policy: 'fill_missing',
+          });
+          rescrapeTask.adopt(snap);
+          toast.info(
+            `已在后台启动整目录原地重刮（${target.name} · ${ids.length} 部）`,
+            '可随时切换页面或在进度条点击停止',
+          );
+        } else if (action === 'probe') {
+          const snap = await api.startBatchProbeMedia(ids);
+          probeTask.adopt(snap);
+          toast.info(
+            `已在后台启动整目录画质探测（${target.name} · ${ids.length} 部）`,
+            '可随时切换页面或在进度条点击停止',
+          );
+        } else {
+          await api.startBackfillRun({
+            item_ids: ids,
+            kinds: ['nfo', 'poster', 'thumb', 'fanart', 'extrafanart', 'trailer', 'subtitle'],
+            overwrite_policy: 'fill_missing',
+          });
+          toast.success(
+            `已为文件夹「${target.name}」的 ${ids.length} 部影片启动补齐任务`,
+            '可在「媒体维护 → 缺失补齐」查看实时进度与作业详情',
+          );
+          onGoBackfill?.();
+        }
+      } catch (err) {
+        if (action === 'rescrape') {
+          rescrapeIdsRef.current = [];
+        }
+        if (action === 'backfill' && err instanceof ApiError && err.status === 409) {
+          toast.info('补齐任务正在运行', '请在「媒体维护 → 缺失补齐」查看当前任务进度');
+          onGoBackfill?.();
+        } else {
+          const title =
+            action === 'rescrape'
+              ? '启动整目录原地重刮失败'
+              : action === 'probe'
+                ? '启动整目录探测画质失败'
+                : '启动整目录一键补齐失败';
+          toast.error(title, err instanceof Error ? err.message : undefined);
+        }
+      } finally {
+        setFolderActionBusy(null);
+      }
+    },
+    [
+      folderActionBusy,
+      rescrapeTask,
+      probeTask,
+      categoryId,
+      rootId,
+      toast,
+      onGoBackfill,
+    ],
+  );
+
+  const handleConfirmFolderPurge = async () => {
+    if (!folderPurgeTarget || folderPurgeBusy) return;
+    const target = folderPurgeTarget;
+    setFolderPurgeBusy(true);
+    try {
+      const res = await api.purgeMediaFolder({
+        folder: target.path,
+        confirm: true,
+        delete_source_files: folderPurgeDeleteSource,
+        delete_local_strm: folderPurgeLocalStrm,
+        notify_emby: folderPurgeNotifyEmby,
+      });
+
+      const parts: string[] = [];
+      if (res.removed_items > 0) {
+        parts.push(`清理索引 ${res.removed_items} 条`);
+      }
+      if (res.removed_histories > 0) {
+        parts.push(`清理入库记录 ${res.removed_histories} 条`);
+      }
+      if (res.source_deleted) {
+        parts.push('源文件夹已删除');
+      }
+      if (res.strm_deleted > 0) {
+        parts.push(`已删除本地 STRM / 资产 ${res.strm_deleted} 项`);
+      }
+      if (res.emby_notified) {
+        parts.push('已通知 Emby 刷新移除');
+      }
+      const warnings = Array.isArray(res.warnings) ? res.warnings.filter(Boolean) : [];
+      if (warnings.length > 0) {
+        parts.push(`提示：${warnings.join('；')}`);
+      }
+      const detail = parts.join(' · ') || undefined;
+      const summaryTitle = folderPurgeDeleteSource
+        ? `已删除文件夹「${target.name}」`
+        : `已清理文件夹索引「${target.name}」`;
+      if (warnings.length > 0) {
+        toast.warning(`${summaryTitle}（含部分提示）`, detail);
+      } else {
+        toast.success(summaryTitle, detail);
+      }
+
+      setFolderPurgeTarget(null);
+      setFolderMenu(null);
+      setSelectedIds(new Set());
+      if (activeItemId !== null) {
+        const activeItem = items.find((it) => it.id === activeItemId);
+        if (!activeItem || isSameOrAncestorFolderPath(target.path, activeItem.target_dir)) {
+          setActiveItemId(null);
+        }
+      }
+
+      if (folder !== '' && isSameOrAncestorFolderPath(target.path, folder)) {
+        const matchIdx = displayBreadcrumbs.findIndex((crumb) =>
+          isSameOrAncestorFolderPath(target.path, crumb.path),
+        );
+        const nextFolder =
+          matchIdx > 0 ? displayBreadcrumbs[matchIdx - 1]!.path : '';
+        setFolder(nextFolder);
+        if (nextFolder === '') {
+          setFolderRecursive(true);
+        }
+        setPage(1);
+      } else {
+        handleReload();
+      }
+    } catch (err) {
+      toast.error(
+        folderPurgeDeleteSource ? '删除文件夹失败' : '清理文件夹索引失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setFolderPurgeBusy(false);
     }
   };
 
@@ -1482,7 +2142,10 @@ export function MediaIndexView({
           </div>
 
           {folder !== '' ? (
-            <div className="media-folder-crumbs-right">
+            <div
+              className="media-folder-crumbs-right media-folder-breadcrumbs-tools"
+              data-testid="media-folder-breadcrumbs-tools"
+            >
               {view === 'folders' ? (
                 folderNodes.length > 0 && currentFolderTotalCount > 0 ? (
                   <Button
@@ -1535,6 +2198,43 @@ export function MediaIndexView({
                   </button>
                 </>
               )}
+
+              {currentFolderActionTarget ? (
+                <>
+                  <Button
+                    size="sm"
+                    className="media-folder-crumb-manage-btn"
+                    disabled={folderPurgeBusy || folderActionBusy !== null}
+                    aria-haspopup="menu"
+                    aria-expanded={Boolean(
+                      folderMenu &&
+                        folderMenu.target.source === 'breadcrumb' &&
+                        folderMenu.target.path === folder,
+                    )}
+                    data-testid="media-folder-crumb-manage-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openBreadcrumbFolderMenu(e.currentTarget);
+                    }}
+                  >
+                    <span>管理此文件夹</span>
+                    <MoreVertical size={13} aria-hidden="true" />
+                  </Button>
+
+                  {!currentFolderProtected ? (
+                    <Button
+                      size="sm"
+                      className="btn-danger media-folder-crumb-delete-btn"
+                      disabled={folderPurgeBusy || folderActionBusy !== null}
+                      data-testid="media-folder-crumb-delete-btn"
+                      onClick={() => openFolderPurgeModal(currentFolderActionTarget, 'purge')}
+                    >
+                      <Trash2 size={13} aria-hidden="true" />
+                      删除此文件夹
+                    </Button>
+                  ) : null}
+                </>
+              ) : null}
             </div>
           ) : null}
         </nav>
@@ -1661,7 +2361,13 @@ export function MediaIndexView({
                 <MediaFolderCard
                   key={node.path}
                   node={node}
+                  menuOpen={Boolean(
+                    folderMenu &&
+                      folderMenu.target.source === 'card' &&
+                      folderMenu.target.path === node.path,
+                  )}
                   onOpen={handleOpenFolderCard}
+                  onOpenMenu={openFolderCardMenu}
                 />
               ))}
             </div>
@@ -2028,6 +2734,141 @@ export function MediaIndexView({
         }}
         onConfirm={() => void handleBatchPurge()}
       />
+
+      {folderMenu ? (
+        <MediaFolderActionMenuPortal
+          menu={folderMenu}
+          busy={folderActionBusy !== null || folderPurgeBusy}
+          rescrapeRunning={rescrapeTask.running}
+          probeRunning={probeTask.running}
+          onClose={closeFolderMenu}
+          onOpenFolder={(target) => {
+            setFolder(target.path);
+            setPage(1);
+          }}
+          onExpandAll={handleExpandFolderMovies}
+          onRescrape={(target) => void handleFolderBatchAction(target, 'rescrape')}
+          onProbe={(target) => void handleFolderBatchAction(target, 'probe')}
+          onBackfill={(target) => void handleFolderBatchAction(target, 'backfill')}
+          onOpenCleanIndex={(target) => openFolderPurgeModal(target, 'index_only')}
+          onOpenPurge={(target) => openFolderPurgeModal(target, 'purge')}
+        />
+      ) : null}
+
+      <Modal
+        open={folderPurgeTarget !== null}
+        title={
+          folderPurgeMode === 'index_only' && !folderPurgeDeleteSource
+            ? '仅清理此文件夹索引？'
+            : '彻底删除此文件夹？'
+        }
+        className="emby-action-modal media-folder-purge-modal"
+        close={folderPurgeBusy ? undefined : () => setFolderPurgeTarget(null)}
+        footer={
+          <>
+            <Button
+              size="sm"
+              disabled={folderPurgeBusy}
+              onClick={() => setFolderPurgeTarget(null)}
+            >
+              取消
+            </Button>
+            <Button
+              size="sm"
+              variant={folderPurgeDeleteSource || folderPurgeLocalStrm ? 'danger' : 'primary'}
+              loading={folderPurgeBusy}
+              disabled={folderPurgeBusy}
+              data-testid="media-folder-purge-confirm-btn"
+              onClick={() => void handleConfirmFolderPurge()}
+            >
+              {folderPurgeBusy
+                ? folderPurgeDeleteSource
+                  ? '正在删除文件夹…'
+                  : '正在清理索引…'
+                : folderPurgeDeleteSource
+                  ? '确认彻底删除文件夹'
+                  : '确认清理索引'}
+            </Button>
+          </>
+        }
+      >
+        {folderPurgeTarget ? (
+          <div className="emby-action-modal-body" data-testid="media-folder-purge-dialog">
+            <div className="emby-modal-target">
+              <div className="emby-modal-target-head">
+                <span
+                  className={`badge ${folderPurgeDeleteSource ? 'b-danger' : 'b-accent'}`}
+                >
+                  文件夹
+                </span>
+                <span className="emby-modal-target-title">{folderPurgeTarget.name}</span>
+                <span className="badge b-warn tnum">
+                  包含 {folderPurgeTarget.count} 部影片
+                </span>
+              </div>
+              <div className="emby-modal-target-path mono">{folderPurgeTarget.path}</div>
+            </div>
+
+            {folderPurgeDeleteSource ? (
+              <Callout tone="danger" data-testid="media-folder-purge-callout">
+                将直接删除网盘/源存储中的整个文件夹（115 / CD2 移入回收站，本地存储不可恢复），请谨慎确认。
+              </Callout>
+            ) : folderPurgeLocalStrm ? (
+              <Callout tone="warn" data-testid="media-folder-purge-callout">
+                将移除 KuraKeep 媒体库索引与入库记录，并删除本地 STRM、封面与 NFO 目录，不会删除网盘或源存储原文件夹。
+              </Callout>
+            ) : (
+              <Callout tone="info" data-testid="media-folder-purge-callout">
+                仅从 KuraKeep 媒体库索引与入库记录中移除，不会删除网盘或本地文件。
+              </Callout>
+            )}
+
+            <div className="emby-modal-options">
+              <label className="emby-modal-option is-danger">
+                <input
+                  type="checkbox"
+                  checked={folderPurgeDeleteSource}
+                  disabled={folderPurgeBusy}
+                  data-testid="media-folder-purge-delete-source"
+                  onChange={(e) => setFolderPurgeDeleteSource(e.target.checked)}
+                />
+                <span className="emby-modal-option-copy">
+                  <strong>同时删除网盘 / 源存储原文件夹</strong>
+                  <span>115 / CloudDrive2 将移入回收站，本地存储删除后不可恢复</span>
+                </span>
+              </label>
+
+              <label className="emby-modal-option">
+                <input
+                  type="checkbox"
+                  checked={folderPurgeLocalStrm}
+                  disabled={folderPurgeBusy}
+                  data-testid="media-folder-purge-local-strm"
+                  onChange={(e) => setFolderPurgeLocalStrm(e.target.checked)}
+                />
+                <span className="emby-modal-option-copy">
+                  <strong>同时删除本地 STRM、封面与 NFO 目录</strong>
+                  <span>同步清理本地映射目录中的 .strm、海报、背景图与 NFO 文件</span>
+                </span>
+              </label>
+
+              <label className="emby-modal-option">
+                <input
+                  type="checkbox"
+                  checked={folderPurgeNotifyEmby}
+                  disabled={folderPurgeBusy}
+                  data-testid="media-folder-purge-notify-emby"
+                  onChange={(e) => setFolderPurgeNotifyEmby(e.target.checked)}
+                />
+                <span className="emby-modal-option-copy">
+                  <strong>通知 Emby 刷新移除</strong>
+                  <span>清理完成后触发 Emby 扫描刷新，同步移除该目录条目</span>
+                </span>
+              </label>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }
