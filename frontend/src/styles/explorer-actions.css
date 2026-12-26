@@ -4,6 +4,7 @@
 /* ---- 工作台双栏间距统一 ---- */
 [data-testid="explorer-page"] .split-exp {
   gap: var(--space-grid-gap);
+  align-items: start;
 }
 
 /* ---- 左侧分组快捷目录导航 ---- */
@@ -12,6 +13,15 @@
   flex-direction: column;
   gap: var(--space-item-gap);
   padding: var(--space-subcard-pad);
+  max-height: max(22rem, calc(100dvh - 17rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
+}
+
+.panel-body.explorer-nav > * {
+  flex-shrink: 0;
 }
 
 .explorer-nav-group {
@@ -228,13 +238,32 @@ button.prism-crumb-pill:active:not(:disabled) {
   flex-wrap: wrap;
 }
 
-/* ---- 文件列表与安全横向滚动容器 ---- */
+/* ---- 文件列表与一屏内安全滚动容器 ---- */
 [data-testid="explorer-table"] {
   width: 100%;
   max-width: 100%;
+  max-height: max(20rem, calc(100dvh - 20rem));
   overflow-x: auto;
+  overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
+}
+
+.explorer-file-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.explorer-file-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-solid, var(--content-bg));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .explorer-file-table th,
@@ -545,6 +574,9 @@ button.prism-crumb-pill:active:not(:disabled) {
 }
 
 @media (max-width: 640px) {
+  [data-testid="explorer-table"] {
+    max-height: min(62dvh, 34rem);
+  }
   .explorer-toolbar-controls {
     width: 100%;
     justify-content: flex-start;

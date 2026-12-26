@@ -42,6 +42,7 @@ import type {
   DeadlinksListResponse,
   DeadlinksScanResponse,
   DiagnosticsResponse,
+  DirCreateResponse,
   DirListResponse,
   DuplicateGroup,
   DuplicateResolveResponse,
@@ -542,6 +543,8 @@ export const api = {
       url?: string;
       providers?: string[];
       locked_fields?: string[];
+      target_dir?: string;
+      target_dir_mode?: 'direct' | 'nested' | '';
     },
   ): Promise<ReviewItem> => {
     const res = await request<ReviewItem | { item: ReviewItem }>(
@@ -1201,6 +1204,7 @@ export const api = {
       sp.set('min_rating', String(params.min_rating));
     }
     if (params.sort) sp.set('sort', params.sort);
+    if (params.exclude_folders) sp.set('exclude_folders', 'true');
     return request<MediaItemsResponse>(`/api/media/items?${sp.toString()}`, { signal });
   },
   getMediaItem: (id: number, signal?: AbortSignal) =>
@@ -1710,6 +1714,19 @@ export const api = {
           body: JSON.stringify({ ref, backend: override.backend }),
         })
       : request<DirListResponse>(`/api/dirs?ref=${encodeURIComponent(ref)}`),
+  createDir: (
+    parentRef: string,
+    name: string,
+    override?: { backend?: string },
+  ) =>
+    request<DirCreateResponse>('/api/dirs/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({
+        parent_ref: parentRef,
+        name,
+        ...(override?.backend ? { backend: override.backend } : {}),
+      }),
+    }),
   listLocalDirs: (dirPath = '', opts?: { fallback?: boolean }) => {
     const sp = new URLSearchParams();
     if (dirPath) sp.set('path', dirPath);

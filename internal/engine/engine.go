@@ -147,15 +147,17 @@ type SandboxResultItem struct {
 
 // ReviewRescrapeOptions configures review item re-scraping (number, URL, candidate, or field locking).
 type ReviewRescrapeOptions struct {
-	PlanID       int64    `json:"plan_id,omitempty"`
-	Number       string   `json:"number,omitempty"`
-	MediaType    string   `json:"media_type,omitempty"`
-	Provider     string   `json:"provider,omitempty"`
-	MovieID      string   `json:"movie_id,omitempty"`
-	ManualTitle  string   `json:"manual_title,omitempty"`
-	URL          string   `json:"url,omitempty"`
-	Providers    []string `json:"providers,omitempty"`
-	LockedFields []string `json:"locked_fields,omitempty"`
+	PlanID        int64    `json:"plan_id,omitempty"`
+	Number        string   `json:"number,omitempty"`
+	MediaType     string   `json:"media_type,omitempty"`
+	Provider      string   `json:"provider,omitempty"`
+	MovieID       string   `json:"movie_id,omitempty"`
+	ManualTitle   string   `json:"manual_title,omitempty"`
+	URL           string   `json:"url,omitempty"`
+	Providers     []string `json:"providers,omitempty"`
+	LockedFields  []string `json:"locked_fields,omitempty"`
+	TargetDir     *string  `json:"target_dir,omitempty"`
+	TargetDirMode *string  `json:"target_dir_mode,omitempty"`
 }
 
 // Option customizes Engine dependencies for testing or embedding.
@@ -1084,7 +1086,8 @@ func (e *Engine) executeRunWithScope(ctx context.Context, rec *db.RunRecord, cfg
 				if findErr == nil && existingRev != nil &&
 					(strings.TrimSpace(existingRev.ManualType) != "" ||
 						strings.TrimSpace(existingRev.ManualNumber) != "" ||
-						strings.TrimSpace(existingRev.ManualTitle) != "") {
+						strings.TrimSpace(existingRev.ManualTitle) != "" ||
+						strings.TrimSpace(existingRev.ManualTargetDir) != "") {
 					rec.SkippedCount++
 					splitAllHandled = false
 					e.logf("INFO", "engine", rec.ID, "条目在待确认队列中存在人工修订，跳过自动整理以避免覆盖: %s", unitEntry.Name)
@@ -3377,7 +3380,8 @@ func (e *Engine) ScanToWorkbenchDetailed(ctx context.Context) (int, int, []db.Re
 				if plan.NoVideo {
 					continue
 				}
-				if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" && plan.OrganizeMode != config.OrganizeModeInplace {
+				effectiveTargetDir, effectiveTargetDirMode := normalizeManualTargetDir(planOpts.OverrideTargetDir, planOpts.OverrideTargetDirMode)
+				if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" && plan.OrganizeMode != config.OrganizeModeInplace && effectiveTargetDir == "" {
 					cat, ok := cfg.CategoryByID(plan.MediaType)
 					if !ok {
 						cat = synthesizeFallbackCategory(plan.MediaType, cfg)
@@ -3416,22 +3420,32 @@ func (e *Engine) ScanToWorkbenchDetailed(ctx context.Context) (int, int, []db.Re
 						rev.ManualTitle = preservedManualTitle
 					}
 				}
+				if effectiveTargetDir != "" {
+					rev.ManualTargetDir = effectiveTargetDir
+					rev.ManualTargetDirMode = effectiveTargetDirMode
+				}
 				_, wasPending := existingPendingKeys[rev.SourceKey]
 				if err := e.db.UpsertReviewItem(ctx, rev); err != nil {
 					return err
 				}
-				rev.PlanID = e.persistReviewSnapshot(ctx, 0, rev.SourceKey, planSnapshotInput{
-					Review:      rev,
-					Cfg:         cfg,
-					Backend:     backend,
-					SourceDir:   item.inboxRef,
-					Entry:       unit.entry,
-					Files:       unit.files,
-					Plan:        plan,
-					SourcePath:  joinDisplayPath(item.inboxRef, unit.entry.Name),
-					Client:      client,
-					FileParents: plan.FileParents,
-				})
+				snapIn := planSnapshotInput{
+					Review:                rev,
+					Cfg:                   cfg,
+					Backend:               backend,
+					SourceDir:             item.inboxRef,
+					Entry:                 unit.entry,
+					Files:                 unit.files,
+					Plan:                  plan,
+					SourcePath:            joinDisplayPath(item.inboxRef, unit.entry.Name),
+					Client:                client,
+					FileParents:           plan.FileParents,
+					ExplicitTargetDir:     effectiveTargetDir,
+					ExplicitTargetDirMode: effectiveTargetDirMode,
+				}
+				if effectiveTargetDir != "" {
+					snapIn.LibDir = effectiveTargetDir
+				}
+				rev.PlanID = e.persistReviewSnapshot(ctx, 0, rev.SourceKey, snapIn)
 				if rev.PlanID == 0 {
 					return ErrNoValidSnapshot
 				}
@@ -3804,6 +3818,45 @@ func (e *Engine) rescrapeReviewItemWithMatcher(
 		maxLen = 60
 	}
 
+	effectiveTargetDir, effectiveTargetDirMode := normalizeManualTargetDir(item.ManualTargetDir, item.ManualTargetDirMode)
+	legacyScopedTargetDir := false
+	if effectiveTargetDir == "" && strings.TrimSpace(prior.ExplicitTargetDir) != "" {
+		effectiveTargetDir = strings.TrimSpace(prior.ExplicitTargetDir)
+		if strings.TrimSpace(prior.ExplicitTargetDirMode) != "" {
+			effectiveTargetDir, effectiveTargetDirMode = normalizeManualTargetDir(effectiveTargetDir, prior.ExplicitTargetDirMode)
+		} else {
+			legacyScopedTargetDir = true
+		}
+	}
+	if opts.TargetDir != nil {
+		rawDir := strings.TrimSpace(*opts.TargetDir)
+		legacyScopedTargetDir = false
+		if rawDir == "" {
+			effectiveTargetDir = ""
+			effectiveTargetDirMode = ""
+		} else {
+			mode := effectiveTargetDirMode
+			if opts.TargetDirMode != nil {
+				mode = *opts.TargetDirMode
+			}
+			effectiveTargetDir, effectiveTargetDirMode = normalizeManualTargetDir(rawDir, mode)
+		}
+	} else if opts.TargetDirMode != nil && effectiveTargetDir != "" {
+		legacyScopedTargetDir = false
+		effectiveTargetDir, effectiveTargetDirMode = normalizeManualTargetDir(effectiveTargetDir, *opts.TargetDirMode)
+	}
+	planOverrideTargetDir := effectiveTargetDir
+	planOverrideTargetDirMode := effectiveTargetDirMode
+	if legacyScopedTargetDir {
+		planOverrideTargetDirMode = targetDirModeNested
+	}
+	savedManualTargetDir := effectiveTargetDir
+	savedManualTargetDirMode := effectiveTargetDirMode
+	if legacyScopedTargetDir {
+		savedManualTargetDir = ""
+		savedManualTargetDirMode = ""
+	}
+
 	var (
 		plan *resourcePlan
 		upd  db.ReviewScrapeUpdate
@@ -3833,15 +3886,17 @@ func (e *Engine) rescrapeReviewItemWithMatcher(
 		}
 
 		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
-			OverrideType:   targetType,
-			OverrideTitle:  effectiveManualTitle,
-			LiveScrape:     true,
-			AllowAI:        true,
-			Aliases:        aliases,
-			SourceParentID: sourceParentID,
-			SourceDirPath:  localMediaDir,
-			FileRelDirs:    prior.FileRelDirs,
-			CleanMatcher:   cleanMatcher,
+			OverrideType:          targetType,
+			OverrideTitle:         effectiveManualTitle,
+			OverrideTargetDir:     planOverrideTargetDir,
+			OverrideTargetDirMode: planOverrideTargetDirMode,
+			LiveScrape:            true,
+			AllowAI:               true,
+			Aliases:               aliases,
+			SourceParentID:        sourceParentID,
+			SourceDirPath:         localMediaDir,
+			FileRelDirs:           prior.FileRelDirs,
+			CleanMatcher:          cleanMatcher,
 		})
 		if err != nil {
 			return nil, err
@@ -3854,15 +3909,17 @@ func (e *Engine) rescrapeReviewItemWithMatcher(
 			e.recordCNLearnCorrection(ctx, id, item.SourceName, autoTitle, plan.CleanTitle)
 		}
 		upd = db.ReviewScrapeUpdate{
-			ManualNumber:     number,
-			ManualType:       targetType,
-			ManualTitle:      sanitizedManual,
-			JavSuffix:        "",
-			Reason:           strings.TrimSpace(plan.Reason),
-			ScrapedJSON:      "{}",
-			PreviewTargetDir: plan.TargetDir,
-			PreviewFilesJSON: marshalMoveTargets(plan.Moves),
-			DeletedFilesJSON: marshalEntryNames(plan.Junk),
+			ManualNumber:        number,
+			ManualType:          targetType,
+			ManualTitle:         sanitizedManual,
+			ManualTargetDir:     savedManualTargetDir,
+			ManualTargetDirMode: savedManualTargetDirMode,
+			JavSuffix:           "",
+			Reason:              strings.TrimSpace(plan.Reason),
+			ScrapedJSON:         "{}",
+			PreviewTargetDir:    plan.TargetDir,
+			PreviewFilesJSON:    marshalMoveTargets(plan.Moves),
+			DeletedFilesJSON:    marshalEntryNames(plan.Junk),
 		}
 
 	case (strings.EqualFold(catCfg.Scraper, config.ScraperTPDB) || strings.EqualFold(provider, tpdb.ProviderName)) && scrapeURL == "" && len(opts.Providers) == 0:
@@ -3918,16 +3975,18 @@ func (e *Engine) rescrapeReviewItemWithMatcher(
 		}
 
 		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
-			OverrideType:   targetType,
-			OverrideNumber: number,
-			OverrideTitle:  manualTitle,
-			ExistingMovie:  selectedMovie,
-			ExistingCands:  existingCands,
-			LockedFields:   lockedFields,
-			LiveScrape:     false,
-			Aliases:        aliases,
-			SourceParentID: sourceParentID,
-			SourceDirPath:  localMediaDir,
+			OverrideType:          targetType,
+			OverrideNumber:        number,
+			OverrideTitle:         manualTitle,
+			OverrideTargetDir:     planOverrideTargetDir,
+			OverrideTargetDirMode: planOverrideTargetDirMode,
+			ExistingMovie:         selectedMovie,
+			ExistingCands:         existingCands,
+			LockedFields:          lockedFields,
+			LiveScrape:            false,
+			Aliases:               aliases,
+			SourceParentID:        sourceParentID,
+			SourceDirPath:         localMediaDir,
 		})
 		if err != nil {
 			return nil, err
@@ -3939,15 +3998,17 @@ func (e *Engine) rescrapeReviewItemWithMatcher(
 		}
 		sanitizedManual := sanitizeCNTitle(manualTitle, maxLen)
 		upd = db.ReviewScrapeUpdate{
-			ManualNumber:     plan.Number,
-			ManualType:       targetType,
-			ManualTitle:      sanitizedManual,
-			JavSuffix:        plan.Suffix,
-			Reason:           strings.TrimSpace(plan.Reason),
-			ScrapedJSON:      marshalScrapedPayload(plan.Movie, plan.Candidates),
-			PreviewTargetDir: plan.TargetDir,
-			PreviewFilesJSON: marshalMoveTargets(plan.Moves),
-			DeletedFilesJSON: marshalEntryNames(plan.Junk),
+			ManualNumber:        plan.Number,
+			ManualType:          targetType,
+			ManualTitle:         sanitizedManual,
+			ManualTargetDir:     savedManualTargetDir,
+			ManualTargetDirMode: savedManualTargetDirMode,
+			JavSuffix:           plan.Suffix,
+			Reason:              strings.TrimSpace(plan.Reason),
+			ScrapedJSON:         marshalScrapedPayload(plan.Movie, plan.Candidates),
+			PreviewTargetDir:    plan.TargetDir,
+			PreviewFilesJSON:    marshalMoveTargets(plan.Moves),
+			DeletedFilesJSON:    marshalEntryNames(plan.Junk),
 		}
 
 	default:
@@ -4038,16 +4099,18 @@ func (e *Engine) rescrapeReviewItemWithMatcher(
 
 		sanitizedManual := sanitizeCNTitle(manualTitle, maxLen)
 		plan, err = buildResourcePlan(ctx, entry, files, effectiveRoute, cfg, scraperEng, advisor, planOptions{
-			OverrideType:   targetType,
-			OverrideNumber: number,
-			OverrideTitle:  sanitizedManual,
-			ExistingMovie:  selectedMovie,
-			ExistingCands:  existingCands,
-			LockedFields:   lockedFields,
-			LiveScrape:     false,
-			Aliases:        aliases,
-			SourceParentID: sourceParentID,
-			SourceDirPath:  localMediaDir,
+			OverrideType:          targetType,
+			OverrideNumber:        number,
+			OverrideTitle:         sanitizedManual,
+			OverrideTargetDir:     planOverrideTargetDir,
+			OverrideTargetDirMode: planOverrideTargetDirMode,
+			ExistingMovie:         selectedMovie,
+			ExistingCands:         existingCands,
+			LockedFields:          lockedFields,
+			LiveScrape:            false,
+			Aliases:               aliases,
+			SourceParentID:        sourceParentID,
+			SourceDirPath:         localMediaDir,
 		})
 		if err != nil {
 			return nil, err
@@ -4056,15 +4119,17 @@ func (e *Engine) rescrapeReviewItemWithMatcher(
 			plan.Conflict = true
 		}
 		upd = db.ReviewScrapeUpdate{
-			ManualNumber:     plan.Number,
-			ManualType:       targetType,
-			ManualTitle:      sanitizedManual,
-			JavSuffix:        plan.Suffix,
-			Reason:           firstNonEmpty(conflictNote, strings.TrimSpace(plan.Reason)),
-			ScrapedJSON:      marshalScrapedPayload(plan.Movie, plan.Candidates),
-			PreviewTargetDir: plan.TargetDir,
-			PreviewFilesJSON: marshalMoveTargets(plan.Moves),
-			DeletedFilesJSON: marshalEntryNames(plan.Junk),
+			ManualNumber:        plan.Number,
+			ManualType:          targetType,
+			ManualTitle:         sanitizedManual,
+			ManualTargetDir:     savedManualTargetDir,
+			ManualTargetDirMode: savedManualTargetDirMode,
+			JavSuffix:           plan.Suffix,
+			Reason:              firstNonEmpty(conflictNote, strings.TrimSpace(plan.Reason)),
+			ScrapedJSON:         marshalScrapedPayload(plan.Movie, plan.Candidates),
+			PreviewTargetDir:    plan.TargetDir,
+			PreviewFilesJSON:    marshalMoveTargets(plan.Moves),
+			DeletedFilesJSON:    marshalEntryNames(plan.Junk),
 		}
 	}
 
@@ -4087,7 +4152,13 @@ func (e *Engine) rescrapeReviewItemWithMatcher(
 	if prior.ExplicitTargetDir != "" || prior.ExplicitMode != "" {
 		explicitCatID = prior.ExplicitCategoryID
 	}
-	snapIn.applyScope(&ScopedOrganizeRequest{Mode: prior.ExplicitMode, TargetDir: prior.ExplicitTargetDir, CategoryID: explicitCatID})
+	snapIn.ExplicitMode = strings.ToLower(strings.TrimSpace(prior.ExplicitMode))
+	snapIn.ExplicitCategoryID = strings.ToLower(strings.TrimSpace(explicitCatID))
+	snapIn.ExplicitTargetDir = effectiveTargetDir
+	snapIn.ExplicitTargetDirMode = effectiveTargetDirMode
+	if snapIn.ExplicitTargetDir != "" {
+		snapIn.LibDir = snapIn.ExplicitTargetDir
+	}
 	snapIn.applyOverrides(plan)
 	upd.PreviewTargetDir = plan.TargetDir
 	if !isDestructiveOrganizeMode(plan.OrganizeMode) {
@@ -6145,12 +6216,18 @@ func applyPreservedManualReviewOptions(cfg config.AppConfig, existingRev *db.Rev
 	preservedManualNum = strings.TrimSpace(existingRev.ManualNumber)
 	preservedManualTitle = strings.TrimSpace(existingRev.ManualTitle)
 	preservedManualType = strings.ToLower(strings.TrimSpace(existingRev.ManualType))
+	preservedTargetDir, preservedTargetDirMode := normalizeManualTargetDir(existingRev.ManualTargetDir, existingRev.ManualTargetDirMode)
+	if strings.TrimSpace(planOpts.OverrideTargetDir) == "" && preservedTargetDir != "" {
+		planOpts.OverrideTargetDir = preservedTargetDir
+		planOpts.OverrideTargetDirMode = preservedTargetDirMode
+	}
+	hasTargetDir := strings.TrimSpace(planOpts.OverrideTargetDir) != "" || preservedTargetDir != ""
 	existingMovie, existingCands := unmarshalScrapedPayload(existingRev.ScrapedJSON)
 	if preservedManualType != "" {
 		cat, catOK := cfg.CategoryByID(preservedManualType)
 		if !catOK || !cat.Enabled {
 			manualConflictReason = fmt.Sprintf("手动指定分类 %q 不可用，请重新核对", preservedManualType)
-		} else if strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" && !strings.EqualFold(strings.TrimSpace(cat.OrganizeMode), config.OrganizeModeInplace) {
+		} else if !hasTargetDir && strings.TrimSpace(categoryLibraryDirFallback(cfg, cat)) == "" && !strings.EqualFold(strings.TrimSpace(cat.OrganizeMode), config.OrganizeModeInplace) {
 			manualConflictReason = fmt.Sprintf("手动指定分类 %q 缺少目标库目录，请重新核对", cat.Name)
 		} else {
 			planOpts.OverrideType = cat.ID
@@ -6166,7 +6243,7 @@ func applyPreservedManualReviewOptions(cfg config.AppConfig, existingRev *db.Rev
 	if preservedManualTitle != "" {
 		planOpts.OverrideTitle = preservedManualTitle
 	}
-	if preservedManualNum != "" || preservedManualTitle != "" || preservedManualType != "" {
+	if preservedManualNum != "" || preservedManualTitle != "" || preservedManualType != "" || preservedTargetDir != "" {
 		if existingMovie != nil {
 			planOpts.ExistingMovie = existingMovie
 			planOpts.LockedFields = existingMovie.LockedFields

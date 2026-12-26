@@ -917,6 +917,25 @@
   user-select: none;
 }
 
+.prism-code-panel .rewash-file-group + .rewash-file-group {
+  border-top-color: rgba(255, 255, 255, 0.1);
+}
+
+.prism-code-panel .rewash-file-group-head,
+.prism-code-panel .rewash-file-group-head.t-meta {
+  background: rgba(255, 255, 255, 0.06);
+  border-bottom-color: rgba(255, 255, 255, 0.1);
+  color: #dce8ff;
+}
+
+.prism-code-panel .rewash-file-group-count {
+  color: #9db4d8;
+}
+
+.prism-code-panel .rewash-file-row + .rewash-file-row {
+  border-top-color: rgba(255, 255, 255, 0.08);
+}
+
 .rewash-cell-lead {
   display: inline-flex;
   align-items: flex-start;

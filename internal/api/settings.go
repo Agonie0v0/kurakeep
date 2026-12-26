@@ -1135,6 +1135,87 @@ func (s *Server) handleListDirs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleCreateDir(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		storageTestOverride
+		ParentRef string `json:"parent_ref"`
+		Name      string `json:"name"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "新建目录请求格式错误")
+		return
+	}
+	name, valid := validateEntryName(req.Name)
+	if !valid {
+		writeError(w, http.StatusBadRequest, "目录名不能为空，且不能包含 / 或 \\")
+		return
+	}
+
+	ctx := r.Context()
+	cfg, err := s.db.LoadConfig(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	testCfg, ovErr := applyStorageTestOverride(cfg, req.storageTestOverride)
+	if ovErr != nil {
+		writeError(w, http.StatusBadRequest, ovErr.Error())
+		return
+	}
+	if testCfg.Backend == config.BackendCD2 && strings.TrimSpace(testCfg.Cd2Address) == "" {
+		writeError(w, http.StatusBadRequest, "CloudDrive2 地址不能为空")
+		return
+	}
+	if testCfg.Backend == config.BackendLocal && strings.TrimSpace(testCfg.LocalRoot) == "" {
+		writeError(w, http.StatusBadRequest, "本地存储根目录不能为空")
+		return
+	}
+	if testCfg.Backend == config.BackendLocal || (req.storageTestOverride.LocalRoot != nil && strings.TrimSpace(*req.storageTestOverride.LocalRoot) != "") {
+		if pathErr := validateLocalPathBoundary(testCfg.LocalRoot, "local_root", s.dbDataDir()); pathErr != nil {
+			writeError(w, http.StatusBadRequest, pathErr.Error())
+			return
+		}
+	}
+
+	client, err := s.engine.NewStorageClient(testCfg)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if closer, ok := client.(io.Closer); ok {
+		defer closer.Close()
+	}
+
+	parent := strings.TrimSpace(req.ParentRef)
+	if parent == "" {
+		if strings.EqualFold(client.BackendName(), config.Backend115) {
+			parent = "0"
+		} else {
+			parent = "/"
+		}
+	}
+
+	resolved, err := client.ResolveDir(ctx, parent)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	id, err := client.Mkdir(ctx, resolved, name, explorerPacer(testCfg))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	s.invalidateInboxCache()
+	s.auditExplorer(ctx, fmt.Sprintf("目录选择器新建文件夹: %s / %s", resolved, name))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":     true,
+		"id":     id,
+		"name":   name,
+		"parent": resolved,
+	})
+}
+
 func hasNotifyPatchFields(p apiNotifyConfigPatch) bool {
 	return p.Enabled != nil ||
 		p.NotifyOnSuccess != nil ||

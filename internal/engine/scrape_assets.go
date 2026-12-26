@@ -95,6 +95,7 @@ type organizePlanSnapshot struct {
 	// Explicit request overrides (OpenAPI scoped runs / manual choices) take precedence over category defaults.
 	ExplicitMode           string                    `json:"explicit_mode,omitempty"`
 	ExplicitTargetDir      string                    `json:"explicit_target_dir,omitempty"`
+	ExplicitTargetDirMode  string                    `json:"explicit_target_dir_mode,omitempty"`
 	ExplicitCategoryID     string                    `json:"explicit_category_id,omitempty"`
 	TaskKind               string                    `json:"task_kind,omitempty"`
 	ReplacementPolicy      *config.ReplacementConfig `json:"replacement_policy,omitempty"`
@@ -133,12 +134,13 @@ type planSnapshotInput struct {
 	SourcePath string
 
 	// Client (optional) enables StorageInstanceID and full-content hashes of Files.
-	Client             storage.Client
-	FileParents        map[string]string
-	ExplicitMode       string
-	ExplicitTargetDir  string
-	ExplicitCategoryID string
-	TaskKind           string
+	Client                storage.Client
+	FileParents           map[string]string
+	ExplicitMode          string
+	ExplicitTargetDir     string
+	ExplicitTargetDirMode string
+	ExplicitCategoryID    string
+	TaskKind              string
 	ReplacementPlan    *replacement.Plan
 	ReplacementItemID  int64
 }
@@ -161,11 +163,20 @@ func (in planSnapshotInput) applyOverrides(plan *resourcePlan) {
 		plan.OrganizeMode = in.ExplicitMode
 	}
 	if in.ExplicitTargetDir != "" && !plan.NoVideo && plan.OrganizeMode != config.OrganizeModeInplace {
-		plan.TargetDir = joinDisplayPath(in.ExplicitTargetDir, plan.RelDir)
+		if strings.EqualFold(strings.TrimSpace(in.ExplicitTargetDirMode), targetDirModeDirect) {
+			plan.RelDir = ""
+			plan.TargetDir = strings.TrimSpace(in.ExplicitTargetDir)
+		} else {
+			plan.TargetDir = joinDisplayPath(in.ExplicitTargetDir, plan.RelDir)
+		}
 	}
 }
 
 func computePlanRulesHash(cfg config.AppConfig, categoryID, explicitMode, explicitTargetDir string) string {
+	return computePlanRulesHashWithTargetMode(cfg, categoryID, explicitMode, explicitTargetDir, "")
+}
+
+func computePlanRulesHashWithTargetMode(cfg config.AppConfig, categoryID, explicitMode, explicitTargetDir, explicitTargetDirMode string) string {
 	catID := strings.ToLower(strings.TrimSpace(categoryID))
 	var cat config.CategoryConfig
 	if catID != "" {
@@ -178,27 +189,31 @@ func computePlanRulesHash(cfg config.AppConfig, categoryID, explicitMode, explic
 	if m := strings.ToLower(strings.TrimSpace(explicitMode)); m != "" {
 		cat.OrganizeMode = m
 	}
+	targetMode := ""
 	if td := strings.TrimSpace(explicitTargetDir); td != "" {
 		cat.LibraryDir = td
+		targetMode = strings.ToLower(strings.TrimSpace(explicitTargetDirMode))
 	}
 	payload := struct {
-		Backend             string                   `json:"backend"`
-		Category            config.CategoryConfig    `json:"category"`
-		MinVideoMB          int                      `json:"min_video_mb"`
-		ProtectUnknownFiles bool                     `json:"protect_unknown_files"`
-		Jav                 config.JavConfig         `json:"jav"`
-		Words               config.WordsConfig       `json:"words"`
-		Article             config.ArticleConfig     `json:"article"`
-		Replacement         config.ReplacementConfig `json:"replacement"`
+		Backend               string                   `json:"backend"`
+		Category              config.CategoryConfig    `json:"category"`
+		ExplicitTargetDirMode string                   `json:"explicit_target_dir_mode,omitempty"`
+		MinVideoMB            int                      `json:"min_video_mb"`
+		ProtectUnknownFiles   bool                     `json:"protect_unknown_files"`
+		Jav                   config.JavConfig         `json:"jav"`
+		Words                 config.WordsConfig       `json:"words"`
+		Article               config.ArticleConfig     `json:"article"`
+		Replacement           config.ReplacementConfig `json:"replacement"`
 	}{
-		Backend:             strings.ToLower(strings.TrimSpace(cfg.Backend)),
-		Category:            cat,
-		MinVideoMB:          cfg.Engine.MinVideoMB,
-		ProtectUnknownFiles: cfg.Engine.ProtectUnknownFiles,
-		Jav:                 cfg.Jav,
-		Words:               cfg.Words,
-		Article:             cfg.Article,
-		Replacement:         cfg.Replacement,
+		Backend:               strings.ToLower(strings.TrimSpace(cfg.Backend)),
+		Category:              cat,
+		ExplicitTargetDirMode: targetMode,
+		MinVideoMB:            cfg.Engine.MinVideoMB,
+		ProtectUnknownFiles:   cfg.Engine.ProtectUnknownFiles,
+		Jav:                   cfg.Jav,
+		Words:                 cfg.Words,
+		Article:               cfg.Article,
+		Replacement:           cfg.Replacement,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
@@ -266,12 +281,13 @@ func (e *Engine) buildOrganizePlanRecord(
 		Moves:          slices.Clone(plan.Moves),
 		Junk:           slices.Clone(plan.Junk),
 		ProtectedFiles: slices.Clone(plan.ProtectedFiles),
-		RulesHash:      computePlanRulesHash(in.Cfg, plan.MediaType, in.ExplicitMode, in.ExplicitTargetDir),
+		RulesHash:      computePlanRulesHashWithTargetMode(in.Cfg, plan.MediaType, in.ExplicitMode, in.ExplicitTargetDir, in.ExplicitTargetDirMode),
 		DryRun:         dryRun,
 
 		Version:                planSnapshotVersion,
 		ExplicitMode:           strings.ToLower(strings.TrimSpace(in.ExplicitMode)),
 		ExplicitTargetDir:      strings.TrimSpace(in.ExplicitTargetDir),
+		ExplicitTargetDirMode:  strings.ToLower(strings.TrimSpace(in.ExplicitTargetDirMode)),
 		ExplicitCategoryID:     strings.ToLower(strings.TrimSpace(in.ExplicitCategoryID)),
 		TaskKind:               firstNonEmpty(strings.TrimSpace(in.TaskKind), snapshotTaskOrganize),
 		ReplacementPlan:        in.ReplacementPlan,
@@ -2130,13 +2146,19 @@ func (e *Engine) validateOrganizePlanSnapshot(
 		if snap.TargetDir != snap.ReplacementPlan.Existing.Dir {
 			return nil, markStale()
 		}
-	} else if effMode != config.OrganizeModeInplace && snap.RelDir != "" && snap.TargetDir != "" {
-		effTargetDir := joinDisplayPath(effLibDir, snap.RelDir)
-		if normalizeDisplaySlash(effTargetDir) != normalizeDisplaySlash(snap.TargetDir) {
-			return nil, markStale()
+	} else if effMode != config.OrganizeModeInplace && snap.TargetDir != "" {
+		if snap.RelDir != "" {
+			effTargetDir := joinDisplayPath(effLibDir, snap.RelDir)
+			if normalizeDisplaySlash(effTargetDir) != normalizeDisplaySlash(snap.TargetDir) {
+				return nil, markStale()
+			}
+		} else if strings.TrimSpace(snap.ExplicitTargetDir) != "" {
+			if normalizeDisplaySlash(effLibDir) != normalizeDisplaySlash(snap.TargetDir) {
+				return nil, markStale()
+			}
 		}
 	}
-	if snap.RulesHash == "" || computePlanRulesHash(cfg, catID, snap.ExplicitMode, snap.ExplicitTargetDir) != snap.RulesHash {
+	if snap.RulesHash == "" || computePlanRulesHashWithTargetMode(cfg, catID, snap.ExplicitMode, snap.ExplicitTargetDir, snap.ExplicitTargetDirMode) != snap.RulesHash {
 		return nil, markStale()
 	}
 

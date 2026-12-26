@@ -46,7 +46,8 @@ const (
 	reviewSelectCols = `
 		id, source_key, source_dir, source_id, source_name, is_dir, route_hint,
 		files_json, detected_type, detected_number, jav_suffix, reason, status,
-		manual_number, manual_type, manual_title, scraped_json, preview_target_dir,
+		manual_number, manual_type, manual_title, manual_target_dir, manual_target_dir_mode,
+		scraped_json, preview_target_dir,
 		preview_files_json, deleted_files_json, created_at, updated_at,
 		plan_id,
 		COALESCE((SELECT p.organize_mode FROM organize_plans p WHERE p.id = review_queue.plan_id), ''),
@@ -331,10 +332,12 @@ type ReviewItem struct {
 	JavSuffix        string `json:"jav_suffix"`
 	Reason           string `json:"reason"`
 	Status           string `json:"status"`
-	ManualNumber     string `json:"manual_number"`
-	ManualType       string `json:"manual_type"`
-	ManualTitle      string `json:"manual_title"`
-	ScrapedJSON      string `json:"scraped_json"`
+	ManualNumber        string `json:"manual_number"`
+	ManualType          string `json:"manual_type"`
+	ManualTitle         string `json:"manual_title"`
+	ManualTargetDir     string `json:"manual_target_dir"`
+	ManualTargetDirMode string `json:"manual_target_dir_mode"`
+	ScrapedJSON         string `json:"scraped_json"`
 	PreviewTargetDir   string `json:"preview_target_dir"`
 	PreviewFilesJSON   string `json:"preview_files_json"`
 	DeletedFilesJSON   string `json:"deleted_files_json"`
@@ -345,15 +348,17 @@ type ReviewItem struct {
 
 // ReviewScrapeUpdate updates manual scrape metadata and preview fields for a review item.
 type ReviewScrapeUpdate struct {
-	ManualNumber     string
-	ManualType       string
-	ManualTitle      string
-	JavSuffix        string
-	Reason           string
-	ScrapedJSON      string
-	PreviewTargetDir string
-	PreviewFilesJSON string
-	DeletedFilesJSON string
+	ManualNumber        string
+	ManualType          string
+	ManualTitle         string
+	ManualTargetDir     string
+	ManualTargetDirMode string
+	JavSuffix           string
+	Reason              string
+	ScrapedJSON         string
+	PreviewTargetDir    string
+	PreviewFilesJSON    string
+	DeletedFilesJSON    string
 }
 
 // LogEntry represents an application log line stored in the logs table.
@@ -552,6 +557,8 @@ CREATE TABLE IF NOT EXISTS review_queue (
 	manual_number TEXT NOT NULL DEFAULT '',
 	manual_type TEXT NOT NULL DEFAULT '',
 	manual_title TEXT NOT NULL DEFAULT '',
+	manual_target_dir TEXT NOT NULL DEFAULT '',
+	manual_target_dir_mode TEXT NOT NULL DEFAULT '',
 	scraped_json TEXT NOT NULL DEFAULT '{}',
 	preview_target_dir TEXT NOT NULL DEFAULT '',
 	preview_files_json TEXT NOT NULL DEFAULT '[]',
@@ -599,6 +606,8 @@ CREATE INDEX IF NOT EXISTS idx_logs_run_id ON logs(run_id, id DESC);
 		{"history", "user_tags", "TEXT NOT NULL DEFAULT '[]'"},
 		{"history", "emby_item_id", "TEXT NOT NULL DEFAULT ''"},
 		{"review_queue", "manual_title", "TEXT NOT NULL DEFAULT ''"},
+		{"review_queue", "manual_target_dir", "TEXT NOT NULL DEFAULT ''"},
+		{"review_queue", "manual_target_dir_mode", "TEXT NOT NULL DEFAULT ''"},
 		{"review_queue", "plan_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "ingested_count", "INTEGER NOT NULL DEFAULT 0"},
 		{"runs", "category_counts", "TEXT NOT NULL DEFAULT '{}'"},
@@ -1981,6 +1990,10 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 			if merged.ManualTitle == "" {
 				merged.ManualTitle = survivor.ManualTitle
 			}
+			if merged.ManualTargetDir == "" {
+				merged.ManualTargetDir = survivor.ManualTargetDir
+				merged.ManualTargetDirMode = survivor.ManualTargetDirMode
+			}
 			if strings.TrimSpace(merged.Status) == "" {
 				merged.Status = survivor.Status
 			}
@@ -2008,12 +2021,14 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 					plan_id = 0,
 					source_key = ?, source_dir = ?, source_id = ?, source_name = ?, is_dir = ?, route_hint = ?,
 					files_json = ?, detected_type = ?, detected_number = ?, jav_suffix = ?, reason = ?, status = ?,
-					manual_number = ?, manual_type = ?, manual_title = ?, scraped_json = ?, preview_target_dir = ?,
+					manual_number = ?, manual_type = ?, manual_title = ?, manual_target_dir = ?, manual_target_dir_mode = ?,
+					scraped_json = ?, preview_target_dir = ?,
 					preview_files_json = ?, deleted_files_json = ?, updated_at = ?
 				WHERE id = ?`,
 				merged.SourceKey, merged.SourceDir, merged.SourceID, merged.SourceName, boolToInt(merged.IsDir),
 				merged.RouteHint, merged.FilesJSON, merged.DetectedType, merged.DetectedNumber,
 				merged.JavSuffix, merged.Reason, merged.Status, merged.ManualNumber, merged.ManualType, merged.ManualTitle,
+				merged.ManualTargetDir, merged.ManualTargetDirMode,
 				merged.ScrapedJSON, merged.PreviewTargetDir, merged.PreviewFilesJSON, merged.DeletedFilesJSON,
 				merged.UpdatedAt, merged.ID,
 			); err != nil {
@@ -2032,9 +2047,10 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 		`INSERT INTO review_queue (
 			source_key, source_dir, source_id, source_name, is_dir, route_hint,
 			files_json, detected_type, detected_number, jav_suffix, reason, status,
-			manual_number, manual_type, manual_title, scraped_json, preview_target_dir,
+			manual_number, manual_type, manual_title, manual_target_dir, manual_target_dir_mode,
+			scraped_json, preview_target_dir,
 			preview_files_json, deleted_files_json, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(source_key) DO UPDATE SET
 			plan_id = 0,
 			source_dir = excluded.source_dir,
@@ -2069,21 +2085,37 @@ func (d *DB) UpsertReviewItem(ctx context.Context, item *ReviewItem) error {
 				WHEN excluded.manual_title != '' THEN excluded.manual_title
 				ELSE review_queue.manual_title
 			END,
+			manual_target_dir = CASE
+				WHEN LOWER(TRIM(review_queue.status)) IN ('approved', 'dismissed')
+				     AND LOWER(TRIM(excluded.status)) NOT IN ('', 'approved', 'dismissed')
+				THEN excluded.manual_target_dir
+				WHEN excluded.manual_target_dir != '' THEN excluded.manual_target_dir
+				ELSE review_queue.manual_target_dir
+			END,
+			manual_target_dir_mode = CASE
+				WHEN LOWER(TRIM(review_queue.status)) IN ('approved', 'dismissed')
+				     AND LOWER(TRIM(excluded.status)) NOT IN ('', 'approved', 'dismissed')
+				THEN excluded.manual_target_dir_mode
+				WHEN excluded.manual_target_dir != '' THEN excluded.manual_target_dir_mode
+				ELSE review_queue.manual_target_dir_mode
+			END,
 			scraped_json = excluded.scraped_json,
 			preview_target_dir = excluded.preview_target_dir,
 			preview_files_json = excluded.preview_files_json,
 			deleted_files_json = excluded.deleted_files_json,
 			updated_at = excluded.updated_at
-		RETURNING id, created_at, updated_at, status, manual_number, manual_type, manual_title`,
+		RETURNING id, created_at, updated_at, status, manual_number, manual_type, manual_title, manual_target_dir, manual_target_dir_mode`,
 		item.SourceKey, item.SourceDir, item.SourceID, item.SourceName, boolToInt(item.IsDir),
 		item.RouteHint, item.FilesJSON, item.DetectedType, item.DetectedNumber,
 		item.JavSuffix, item.Reason, item.Status, item.ManualNumber, item.ManualType, item.ManualTitle,
+		item.ManualTargetDir, item.ManualTargetDirMode,
 		item.ScrapedJSON, item.PreviewTargetDir, item.PreviewFilesJSON,
 		item.DeletedFilesJSON, item.CreatedAt, item.UpdatedAt,
 	)
 	if err := row.Scan(
 		&item.ID, &item.CreatedAt, &item.UpdatedAt,
 		&item.Status, &item.ManualNumber, &item.ManualType, &item.ManualTitle,
+		&item.ManualTargetDir, &item.ManualTargetDirMode,
 	); err != nil {
 		return fmt.Errorf("upsert review item %q: %w", item.SourceKey, err)
 	}
@@ -2177,11 +2209,15 @@ func (d *DB) deduplicatePendingReviewItemsLocked(ctx context.Context, sqlDB *sql
 			if _, err := tx.ExecContext(
 				ctx,
 				`UPDATE review_queue SET
-					manual_number = ?, manual_type = ?, manual_title = ?, scraped_json = ?,
+					manual_number = ?, manual_type = ?, manual_title = ?,
+					manual_target_dir = ?, manual_target_dir_mode = ?,
+					scraped_json = ?,
 					preview_target_dir = ?, preview_files_json = ?, deleted_files_json = ?,
 					files_json = ?, created_at = ?
 				WHERE id = ?`,
-				winner.ManualNumber, winner.ManualType, winner.ManualTitle, winner.ScrapedJSON,
+				winner.ManualNumber, winner.ManualType, winner.ManualTitle,
+				winner.ManualTargetDir, winner.ManualTargetDirMode,
+				winner.ScrapedJSON,
 				winner.PreviewTargetDir, winner.PreviewFilesJSON, winner.DeletedFilesJSON,
 				winner.FilesJSON, winner.CreatedAt, winner.ID,
 			); err != nil {
@@ -2237,6 +2273,11 @@ func mergeReviewFields(dst *ReviewItem, src ReviewItem) bool {
 	}
 	if strings.TrimSpace(dst.ManualTitle) == "" && strings.TrimSpace(src.ManualTitle) != "" {
 		dst.ManualTitle = src.ManualTitle
+		changed = true
+	}
+	if strings.TrimSpace(dst.ManualTargetDir) == "" && strings.TrimSpace(src.ManualTargetDir) != "" {
+		dst.ManualTargetDir = src.ManualTargetDir
+		dst.ManualTargetDirMode = src.ManualTargetDirMode
 		changed = true
 	}
 	if (strings.TrimSpace(dst.ScrapedJSON) == "" || strings.TrimSpace(dst.ScrapedJSON) == "{}") &&
@@ -2324,7 +2365,8 @@ func reviewEditedRank(item ReviewItem) int {
 	}
 	if strings.TrimSpace(item.ManualNumber) != "" ||
 		strings.TrimSpace(item.ManualType) != "" ||
-		strings.TrimSpace(item.ManualTitle) != "" {
+		strings.TrimSpace(item.ManualTitle) != "" ||
+		strings.TrimSpace(item.ManualTargetDir) != "" {
 		return 1
 	}
 	return 0
@@ -2592,6 +2634,8 @@ func (d *DB) UpdateReviewItemScrape(ctx context.Context, id int64, upd ReviewScr
 			manual_number = ?,
 			manual_type = ?,
 			manual_title = ?,
+			manual_target_dir = ?,
+			manual_target_dir_mode = ?,
 			jav_suffix = ?,
 			reason = ?,
 			scraped_json = ?,
@@ -2600,7 +2644,9 @@ func (d *DB) UpdateReviewItemScrape(ctx context.Context, id int64, upd ReviewScr
 			deleted_files_json = ?,
 			updated_at = ?
 		WHERE id = ?`,
-		upd.ManualNumber, upd.ManualType, upd.ManualTitle, upd.JavSuffix, upd.Reason,
+		upd.ManualNumber, upd.ManualType, upd.ManualTitle,
+		upd.ManualTargetDir, upd.ManualTargetDirMode,
+		upd.JavSuffix, upd.Reason,
 		scraped, upd.PreviewTargetDir, previewFiles, deletedFiles,
 		time.Now().Unix(), id,
 	)
@@ -2847,7 +2893,9 @@ func scanReviewRow(s rowScanner) (ReviewItem, error) {
 		&item.ID, &item.SourceKey, &item.SourceDir, &item.SourceID, &item.SourceName,
 		&isDirInt, &item.RouteHint, &item.FilesJSON, &item.DetectedType,
 		&item.DetectedNumber, &item.JavSuffix, &item.Reason, &item.Status,
-		&item.ManualNumber, &item.ManualType, &item.ManualTitle, &item.ScrapedJSON,
+		&item.ManualNumber, &item.ManualType, &item.ManualTitle,
+		&item.ManualTargetDir, &item.ManualTargetDirMode,
+		&item.ScrapedJSON,
 		&item.PreviewTargetDir, &item.PreviewFilesJSON, &item.DeletedFilesJSON,
 		&item.CreatedAt, &item.UpdatedAt, &item.PlanID, &item.OrganizeMode, &item.PlanStatus,
 		&planJSON,

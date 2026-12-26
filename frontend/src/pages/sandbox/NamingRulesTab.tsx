@@ -872,7 +872,7 @@ function NamingPreviewPanel({
   return (
     <Panel title="Emby 目录预览" className="crystal-lens">
       <div
-        className="emby-tree-card prism-code-panel"
+        className="emby-tree-card"
         data-testid="emby-tree-preview"
       >
         {lines.map((l, i) => (

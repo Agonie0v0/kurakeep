@@ -69,15 +69,17 @@ func (s *Server) handleRescrapeReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		PlanID       int64    `json:"plan_id"`
-		Number       string   `json:"number"`
-		Title        string   `json:"title"`
-		Type         string   `json:"type"`
-		Provider     string   `json:"provider"`
-		MovieID      string   `json:"movie_id"`
-		URL          string   `json:"url"`
-		Providers    []string `json:"providers"`
-		LockedFields []string `json:"locked_fields"`
+		PlanID        int64    `json:"plan_id"`
+		Number        string   `json:"number"`
+		Title         string   `json:"title"`
+		Type          string   `json:"type"`
+		Provider      string   `json:"provider"`
+		MovieID       string   `json:"movie_id"`
+		URL           string   `json:"url"`
+		Providers     []string `json:"providers"`
+		LockedFields  []string `json:"locked_fields"`
+		TargetDir     *string  `json:"target_dir"`
+		TargetDirMode *string  `json:"target_dir_mode"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
@@ -85,15 +87,17 @@ func (s *Server) handleRescrapeReview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	updated, err := s.engine.RescrapeReviewItemDetailed(r.Context(), id, engine.ReviewRescrapeOptions{
-		PlanID:       req.PlanID,
-		Number:       req.Number,
-		MediaType:    req.Type,
-		Provider:     req.Provider,
-		MovieID:      req.MovieID,
-		ManualTitle:  req.Title,
-		URL:          req.URL,
-		Providers:    req.Providers,
-		LockedFields: req.LockedFields,
+		PlanID:        req.PlanID,
+		Number:        req.Number,
+		MediaType:     req.Type,
+		Provider:      req.Provider,
+		MovieID:       req.MovieID,
+		ManualTitle:   req.Title,
+		URL:           req.URL,
+		Providers:     req.Providers,
+		LockedFields:  req.LockedFields,
+		TargetDir:     req.TargetDir,
+		TargetDirMode: req.TargetDirMode,
 	})
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

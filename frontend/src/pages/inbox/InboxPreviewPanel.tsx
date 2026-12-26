@@ -7,6 +7,7 @@ import {
   ChevronUp,
   ExternalLink,
   FileArchive,
+  FolderInput,
   FolderOpen,
   Link2,
   Lock,
@@ -14,8 +15,10 @@ import {
   ShieldAlert,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
-import { Badge, Button, Callout, Cluster, InlineRow, Skeleton, Stack } from '../../components/ui';
+import { DirPickerDialog } from '../../components/DirPickerDialog';
+import { Badge, Button, Callout, Cluster, InlineRow, Segmented, Skeleton, Stack } from '../../components/ui';
 import {
   formatRouteLabel,
   getCategoryMeta,
@@ -33,7 +36,7 @@ import {
   normalizeReviewItem,
 } from '../../lib/format';
 import { safeExternalHref } from '../../lib/url';
-import type { CategoryConfig, InboxEntry, ReviewItem } from '../../types/api';
+import type { CategoryConfig, InboxEntry, ReviewItem, TargetDirMode } from '../../types/api';
 import { CoverArt, SegmentedPath, TypeBadge } from './shared';
 import {
   candidateMatchesNumber,
@@ -102,6 +105,20 @@ const SUFFIX_OPTIONS: readonly { value: SuffixValue; label: string }[] = [
   { value: '-UC', label: '-UC' },
 ];
 
+const PREVIEW_TARGET_DIR_MODE_OPTIONS: readonly { value: TargetDirMode; label: string }[] = [
+  { value: 'direct', label: '直接放入' },
+  { value: 'nested', label: '建子目录' },
+];
+
+function joinPreviewPath(dir: string, ...parts: string[]): string {
+  const cleanDir = dir.trim().replace(/[\\/]+$/, '');
+  const tail = parts.map((p) => p.trim().replace(/^[\\/]+|[\\/]+$/g, '')).filter(Boolean);
+  if (!cleanDir) {
+    return tail.length > 0 ? `/${tail.join('/')}` : '/';
+  }
+  return tail.length > 0 ? `${cleanDir}/${tail.join('/')}` : cleanDir;
+}
+
 function computePreviewTargetPath(
   review: ReviewItem,
   draft: DraftEdit,
@@ -125,12 +142,54 @@ function computePreviewTargetPath(
     : '';
   const draftNum = draft.number.trim();
   const dirty = hasPendingReviewEdits(review, draft, categories);
+  const customDir = (draft.target_dir ?? '').trim();
+  const customMode: TargetDirMode = draft.target_dir_mode === 'nested' ? 'nested' : 'direct';
+  const savedCustomDir = (review.manual_target_dir || '').trim();
+  const savedCustomMode: TargetDirMode =
+    review.manual_target_dir_mode === 'nested' ? 'nested' : 'direct';
 
   if (isNumberScrape && !draftNum && !savedNumber && !hasMovie) {
     return { targetPath: '', dirty };
   }
 
-  if (!baseDir) {
+  let fileDisplay = baseFile;
+  if (isNumberScrape && savedNumber) {
+    const oldToken = `${savedNumber}${savedFullSuffix}`;
+    const newToken = `${draftNum || savedNumber}${draftSuffix}`;
+    if (oldToken && newToken !== oldToken) {
+      fileDisplay = fileDisplay.split(oldToken).join(newToken);
+    }
+  }
+
+  const customMatchesSaved =
+    customDir === savedCustomDir &&
+    (!customDir || customMode === savedCustomMode);
+
+  if (customDir && (!baseDir || !customMatchesSaved)) {
+    if (customMode === 'direct') {
+      const directFile =
+        isNumberScrape && !review.preview_files?.length && !fileDisplay.includes('.')
+          ? `${draftNum || savedNumber || '未识别'}${draftSuffix}.mp4`
+          : fileDisplay;
+      return {
+        targetPath: joinPreviewPath(customDir, directFile),
+        dirty,
+      };
+    }
+    if (isUnclassified) {
+      const folder = draft.title.trim() || stripSourceExt(review.source_name) || review.source_name;
+      return { targetPath: joinPreviewPath(customDir, folder, baseFile), dirty };
+    }
+    if (isNumberScrape) {
+      const codeWithSuf = `${draftNum || savedNumber || '未识别'}${draftSuffix}`;
+      const nestedFile = baseDir ? fileDisplay : `${codeWithSuf}.mp4`;
+      return { targetPath: joinPreviewPath(customDir, codeWithSuf, nestedFile), dirty };
+    }
+    const folder = draft.title.trim() || stripSourceExt(review.source_name) || review.source_name;
+    return { targetPath: joinPreviewPath(customDir, folder, baseFile), dirty };
+  }
+
+  if (!baseDir || (!customDir && savedCustomDir)) {
     if (isUnclassified) {
       const folder = draft.title.trim() || stripSourceExt(review.source_name) || review.source_name;
       return { targetPath: `/待分类/${folder}/${baseFile}`, dirty };
@@ -144,13 +203,11 @@ function computePreviewTargetPath(
   }
 
   let dirDisplay = baseDir.replace(/\/+$/, '');
-  let fileDisplay = baseFile;
   if (isNumberScrape && savedNumber) {
     const oldToken = `${savedNumber}${savedFullSuffix}`;
     const newToken = `${draftNum || savedNumber}${draftSuffix}`;
     if (oldToken && newToken !== oldToken) {
       dirDisplay = dirDisplay.split(oldToken).join(newToken);
-      fileDisplay = fileDisplay.split(oldToken).join(newToken);
     }
   }
   return {
@@ -162,6 +219,7 @@ function computePreviewTargetPath(
 export interface InboxPreviewPanelProps {
   review: ReviewItem;
   draft: DraftEdit;
+  backend?: string;
   busyAction?: string;
   engineRunning: boolean;
   mode?: 'review' | 'browse';
@@ -180,6 +238,7 @@ export interface InboxPreviewPanelProps {
 export function InboxPreviewPanel({
   review,
   draft,
+  backend,
   busyAction,
   engineRunning,
   availableProviders,
@@ -197,10 +256,12 @@ export function InboxPreviewPanel({
   const [showTraces, setShowTraces] = useState(false);
   const [showAllCandidates, setShowAllCandidates] = useState(false);
   const [showFileDetails, setShowFileDetails] = useState(false);
+  const [targetPickerOpen, setTargetPickerOpen] = useState(false);
 
   useEffect(() => {
     setShowAllCandidates(false);
     setShowTraces(false);
+    setTargetPickerOpen(false);
   }, [review.id]);
 
   const norm = normalizeReviewItem(review);
@@ -345,6 +406,31 @@ export function InboxPreviewPanel({
   };
 
   const lockedFieldCount = countLogicalLockedFields(lockedFields);
+  const customTargetDir = (draft.target_dir ?? review.manual_target_dir ?? '').trim();
+  const customTargetDirMode: TargetDirMode =
+    (draft.target_dir_mode ?? review.manual_target_dir_mode) === 'nested' ? 'nested' : 'direct';
+  const targetPickerInitialRef =
+    customTargetDir ||
+    (review.preview_target_dir || '').trim() ||
+    (catMeta.config?.library_dir || '').trim();
+
+  const applyCustomTargetDir = (nextDir: string, nextMode: TargetDirMode) => {
+    const clean = nextDir.trim();
+    onDraftChange({ target_dir: clean, target_dir_mode: nextMode }, draft);
+    if (!isUnclassified) {
+      onRescrape({
+        target_dir: clean,
+        target_dir_mode: clean ? nextMode : '',
+      });
+    }
+  };
+
+  const clearCustomTargetDir = () => {
+    onDraftChange({ target_dir: '', target_dir_mode: 'direct' }, draft);
+    if (!isUnclassified) {
+      onRescrape({ target_dir: '', target_dir_mode: '' });
+    }
+  };
 
   const { primaryCandidates, extraCandidates } = (() => {
     const all = norm.candidates;
@@ -789,14 +875,85 @@ export function InboxPreviewPanel({
 
       {/* 6. Before / After Move Path Diff + 文件保留/保护/清理明细 */}
       <div className="stitch-diff-box" data-testid="review-path-diff">
-        <div className="u-flex u-items-center u-between u-gap-2">
-          <span className="t-label">整理路径预览</span>
-          {dirty ? (
-            <span className="stitch-pill is-warn">修改待重刮更新</span>
-          ) : needsPlanBuild ? (
-            <span className="stitch-pill is-warn">待生成计划（预估路径）</span>
+        <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
+          <div className="u-flex u-items-center u-gap-2 u-wrap">
+            <span className="t-label">整理路径预览</span>
+            {dirty ? (
+              <span className="stitch-pill is-warn">修改待重刮更新</span>
+            ) : needsPlanBuild ? (
+              <span className="stitch-pill is-warn">待生成计划（预估路径）</span>
+            ) : null}
+          </div>
+          {isPending ? (
+            <div className="u-flex u-items-center u-gap-2 u-wrap">
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={isBusy}
+                data-testid="review-target-dir-pick"
+                onClick={() => setTargetPickerOpen(true)}
+              >
+                <FolderInput size={12} aria-hidden="true" />
+                {customTargetDir ? '更换目标' : '指定目标文件夹'}
+              </Button>
+              {customTargetDir ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={isBusy}
+                  data-testid="review-target-dir-reset"
+                  onClick={clearCustomTargetDir}
+                >
+                  恢复默认
+                </Button>
+              ) : null}
+            </div>
           ) : null}
         </div>
+
+        {customTargetDir ? (
+          <div className="stitch-diff-target-bar" data-testid="review-target-dir-bar">
+            <div className="stitch-diff-target-info">
+              <span className="stitch-pill is-brand">自定义目标</span>
+              <span className="mono trunc" title={customTargetDir}>
+                {customTargetDir}
+              </span>
+            </div>
+            {isPending ? (
+              <div className="stitch-diff-target-controls">
+                <Segmented<TargetDirMode>
+                  ariaLabel="自定义目标目录模式"
+                  value={customTargetDirMode}
+                  onChange={(nextMode) => {
+                    if (nextMode === customTargetDirMode || isBusy) return;
+                    applyCustomTargetDir(customTargetDir, nextMode);
+                  }}
+                  options={PREVIEW_TARGET_DIR_MODE_OPTIONS.map((opt) => ({
+                    ...opt,
+                    disabled: isBusy,
+                  }))}
+                />
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={isBusy}
+                  aria-label="清除自定义目标文件夹"
+                  title="清除自定义目标文件夹，恢复按分类默认目标库"
+                  data-testid="review-target-dir-clear"
+                  onClick={clearCustomTargetDir}
+                >
+                  <X size={12} aria-hidden="true" />
+                  清除
+                </Button>
+              </div>
+            ) : (
+              <Badge variant="brand">
+                {customTargetDirMode === 'nested' ? '建子目录' : '直接放入'}
+              </Badge>
+            )}
+          </div>
+        ) : null}
+
         <div className="stitch-diff-row">
           <span className="stitch-diff-tag is-old">原路径</span>
           <span className="stitch-diff-path" title={oldPath}>
@@ -1283,6 +1440,18 @@ export function InboxPreviewPanel({
     <>
       <div className="stitch-review-detail-body">{bodyContent}</div>
       <footer className="stitch-review-detail-foot">{footerActions}</footer>
+      <DirPickerDialog
+        open={targetPickerOpen}
+        title="选择目标文件夹"
+        initialRef={targetPickerInitialRef}
+        backend={backend}
+        onClose={() => setTargetPickerOpen(false)}
+        onSelect={(picked) => {
+          const clean = picked.trim();
+          if (!clean) return;
+          applyCustomTargetDir(clean, customTargetDirMode);
+        }}
+      />
     </>
   );
 }

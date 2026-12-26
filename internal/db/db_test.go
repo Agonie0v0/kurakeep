@@ -2276,3 +2276,150 @@ func TestQueryLogsByFilterBeforeIDAndModule(t *testing.T) {
 		t.Fatalf("unexpected combo result: %+v", combo)
 	}
 }
+
+func TestReviewManualTargetDirMigrationAndUpsert(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "kurakeep.db")
+
+	// 1. Seed a legacy review_queue table WITHOUT manual_target_dir / manual_target_dir_mode and verify auto-migration.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	_, err = rawDB.Exec(`
+		CREATE TABLE review_queue (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			source_key TEXT UNIQUE NOT NULL,
+			source_dir TEXT NOT NULL DEFAULT '',
+			source_id TEXT NOT NULL DEFAULT '',
+			source_name TEXT NOT NULL DEFAULT '',
+			is_dir INTEGER NOT NULL DEFAULT 0,
+			route_hint TEXT NOT NULL DEFAULT '',
+			files_json TEXT NOT NULL DEFAULT '[]',
+			detected_type TEXT NOT NULL DEFAULT '',
+			detected_number TEXT NOT NULL DEFAULT '',
+			jav_suffix TEXT NOT NULL DEFAULT '',
+			reason TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'pending',
+			manual_number TEXT NOT NULL DEFAULT '',
+			manual_type TEXT NOT NULL DEFAULT '',
+			scraped_json TEXT NOT NULL DEFAULT '{}',
+			preview_target_dir TEXT NOT NULL DEFAULT '',
+			preview_files_json TEXT NOT NULL DEFAULT '[]',
+			deleted_files_json TEXT NOT NULL DEFAULT '[]',
+			created_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);
+		INSERT INTO review_queue (source_key, source_id, source_name, status)
+		VALUES ('cd2:cn:/inbox/legacy.mp4', '/inbox/legacy.mp4', 'legacy.mp4', 'pending');
+	`)
+	_ = rawDB.Close()
+	if err != nil {
+		t.Fatalf("seed legacy review_queue: %v", err)
+	}
+
+	database, err := Open(tmpDir)
+	if err != nil {
+		t.Fatalf("Open migrated db: %v", err)
+	}
+	defer database.Close()
+
+	legacy, err := database.GetReviewItemBySourceKey(ctx, "cd2:cn:/inbox/legacy.mp4")
+	if err != nil {
+		t.Fatalf("GetReviewItemBySourceKey(legacy): %v", err)
+	}
+	if legacy.ManualTargetDir != "" || legacy.ManualTargetDirMode != "" {
+		t.Fatalf("migrated defaults = (%q, %q), want empty", legacy.ManualTargetDir, legacy.ManualTargetDirMode)
+	}
+
+	// 2. Upsert sets ManualTargetDir/Mode; subsequent upsert with empty fields preserves them.
+	item := &ReviewItem{
+		SourceKey:           "cd2:cn:/inbox/sample.mp4",
+		SourceDir:           "/inbox",
+		SourceID:            "/inbox/sample.mp4",
+		SourceName:          "sample.mp4",
+		RouteHint:           "cn",
+		Status:              "pending",
+		ManualTargetDir:     "/custom/DirA",
+		ManualTargetDirMode: "direct",
+	}
+	if err := database.UpsertReviewItem(ctx, item); err != nil {
+		t.Fatalf("UpsertReviewItem #1: %v", err)
+	}
+	if item.ManualTargetDir != "/custom/DirA" || item.ManualTargetDirMode != "direct" {
+		t.Fatalf("after upsert #1 = (%q, %q), want (/custom/DirA, direct)", item.ManualTargetDir, item.ManualTargetDirMode)
+	}
+
+	rescan := &ReviewItem{
+		SourceKey:  "cd2:cn:/inbox/sample.mp4",
+		SourceDir:  "/inbox",
+		SourceID:   "/inbox/sample.mp4",
+		SourceName: "sample.mp4",
+		RouteHint:  "cn",
+		Status:     "pending",
+	}
+	if err := database.UpsertReviewItem(ctx, rescan); err != nil {
+		t.Fatalf("UpsertReviewItem #2: %v", err)
+	}
+	if rescan.ManualTargetDir != "/custom/DirA" || rescan.ManualTargetDirMode != "direct" {
+		t.Fatalf("rescan should preserve manual target, got (%q, %q)", rescan.ManualTargetDir, rescan.ManualTargetDirMode)
+	}
+
+	// 3. UpdateReviewItemScrape can overwrite and explicitly clear ManualTargetDir/Mode.
+	if err := database.UpdateReviewItemScrape(ctx, item.ID, ReviewScrapeUpdate{
+		ManualType:          "cn",
+		ManualTargetDir:     "/custom/DirB",
+		ManualTargetDirMode: "nested",
+	}); err != nil {
+		t.Fatalf("UpdateReviewItemScrape(set): %v", err)
+	}
+	got, err := database.GetReviewItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetReviewItem: %v", err)
+	}
+	if got.ManualTargetDir != "/custom/DirB" || got.ManualTargetDirMode != "nested" {
+		t.Fatalf("after scrape update = (%q, %q), want (/custom/DirB, nested)", got.ManualTargetDir, got.ManualTargetDirMode)
+	}
+
+	if err := database.UpdateReviewItemScrape(ctx, item.ID, ReviewScrapeUpdate{
+		ManualType:          "cn",
+		ManualTargetDir:     "",
+		ManualTargetDirMode: "",
+	}); err != nil {
+		t.Fatalf("UpdateReviewItemScrape(clear): %v", err)
+	}
+	gotCleared, err := database.GetReviewItem(ctx, item.ID)
+	if err != nil {
+		t.Fatalf("GetReviewItem(cleared): %v", err)
+	}
+	if gotCleared.ManualTargetDir != "" || gotCleared.ManualTargetDirMode != "" {
+		t.Fatalf("after scrape clear = (%q, %q), want empty", gotCleared.ManualTargetDir, gotCleared.ManualTargetDirMode)
+	}
+
+	// 4. Terminal reset: set manual target, mark approved, then re-upsert as pending -> must reset to empty.
+	if err := database.UpdateReviewItemScrape(ctx, item.ID, ReviewScrapeUpdate{
+		ManualType:          "cn",
+		ManualTargetDir:     "/custom/DirC",
+		ManualTargetDirMode: "direct",
+	}); err != nil {
+		t.Fatalf("UpdateReviewItemScrape(re-set): %v", err)
+	}
+	if err := database.UpdateReviewItemStatus(ctx, item.ID, "approved"); err != nil {
+		t.Fatalf("UpdateReviewItemStatus(approved): %v", err)
+	}
+	reopen := &ReviewItem{
+		SourceKey:  "cd2:cn:/inbox/sample.mp4",
+		SourceDir:  "/inbox",
+		SourceID:   "/inbox/sample.mp4",
+		SourceName: "sample.mp4",
+		RouteHint:  "cn",
+		Status:     "pending",
+	}
+	if err := database.UpsertReviewItem(ctx, reopen); err != nil {
+		t.Fatalf("UpsertReviewItem(reopen): %v", err)
+	}
+	if reopen.ManualTargetDir != "" || reopen.ManualTargetDirMode != "" {
+		t.Fatalf("reopening terminal review should clear manual target, got (%q, %q)", reopen.ManualTargetDir, reopen.ManualTargetDirMode)
+	}
+}

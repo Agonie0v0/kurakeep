@@ -4,9 +4,11 @@ import {
   Check,
   Folder,
   FolderOpen,
+  FolderPlus,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import type { DirEntryItem } from '../types/api';
+import { useToast } from './Toast';
 import { Button, InlineRow, Modal, Skeleton, Stack } from './ui';
 
 export interface DirPickerDialogProps {
@@ -14,6 +16,7 @@ export interface DirPickerDialogProps {
   title?: string;
   initialRef?: string;
   backend?: string;
+  allowCreate?: boolean;
   onClose: () => void;
   onSelect: (ref: string) => void;
 }
@@ -23,23 +26,39 @@ export function DirPickerDialog({
   title = '选择云盘目录',
   initialRef = '',
   backend = 'cd2',
+  allowCreate = true,
   onClose,
   onSelect,
 }: DirPickerDialogProps) {
+  const toast = useToast();
   const [currentRef, setCurrentRef] = useState(initialRef);
   const [manualInput, setManualInput] = useState(initialRef);
   const [historyStack, setHistoryStack] = useState<string[]>([]);
   const [items, setItems] = useState<DirEntryItem[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+
   const reqSeqRef = useRef(0);
+  const createInputRef = useRef<HTMLInputElement>(null);
   const rootRef = backend === '115' ? '0' : '/';
+
+  const resetCreateState = useCallback(() => {
+    setCreateOpen(false);
+    setNewFolderName('');
+    setCreateError('');
+  }, []);
 
   const loadDir = useCallback(
     async (ref: string, stackUpdater?: (prev: string[]) => string[]) => {
       const seq = ++reqSeqRef.current;
       setLoading(true);
       setError('');
+      setCreateError('');
       try {
         const data = await api.listDirs(ref, backend ? { backend } : undefined);
         if (seq !== reqSeqRef.current) return;
@@ -65,23 +84,40 @@ export function DirPickerDialog({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      resetCreateState();
+      setCreating(false);
+      return;
+    }
     const startRef = initialRef.trim() || rootRef;
     setCurrentRef(startRef);
     setManualInput(startRef);
     setItems(null);
     setHistoryStack([]);
     setError('');
+    resetCreateState();
+    setCreating(false);
     void loadDir(startRef);
     return () => {
       reqSeqRef.current += 1;
     };
-  }, [open, initialRef, rootRef, loadDir]);
+  }, [open, initialRef, rootRef, loadDir, resetCreateState]);
+
+  useEffect(() => {
+    if (createOpen) {
+      createInputRef.current?.focus();
+    }
+  }, [createOpen]);
 
   const isAtRoot = !currentRef || currentRef === '/' || currentRef === '0';
   const canGoUp = historyStack.length > 0 || !isAtRoot;
 
+  const trimmedInput = manualInput.trim();
+  const hasUnloadedInput = !loading && trimmedInput !== currentRef;
+
   const handleGoUp = () => {
+    if (loading || creating) return;
+    resetCreateState();
     if (historyStack.length > 0) {
       const prev = historyStack[historyStack.length - 1] ?? rootRef;
       void loadDir(prev, (s) => s.slice(0, -1));
@@ -100,6 +136,8 @@ export function DirPickerDialog({
   };
 
   const handleEnterDir = (entry: DirEntryItem) => {
+    if (loading || creating) return;
+    resetCreateState();
     const nextRef =
       entry.id ||
       (currentRef === '/'
@@ -110,18 +148,57 @@ export function DirPickerDialog({
   };
 
   const handleJump = () => {
+    if (loading || creating) return;
+    resetCreateState();
     const target = manualInput.trim() || rootRef;
     void loadDir(target, target === currentRef ? undefined : () => []);
   };
 
-  const trimmedInput = manualInput.trim();
-  const hasUnloadedInput = !loading && trimmedInput !== currentRef;
+  const handleToggleCreate = () => {
+    if (loading || creating || Boolean(error) || hasUnloadedInput) return;
+    setCreateError('');
+    setCreateOpen((prev) => {
+      if (prev) {
+        setNewFolderName('');
+      }
+      return !prev;
+    });
+  };
+
+  const handleCreateDir = async () => {
+    const trimmedName = newFolderName.trim();
+    if (!trimmedName || creating || loading || Boolean(error) || hasUnloadedInput) {
+      return;
+    }
+    const parentRef = currentRef || rootRef;
+    setCreating(true);
+    setCreateError('');
+    try {
+      const created = await api.createDir(
+        parentRef,
+        trimmedName,
+        backend ? { backend } : undefined,
+      );
+      toast.success('文件夹已创建', created.name || trimmedName);
+      resetCreateState();
+      const fallbackNextPath =
+        parentRef === '/'
+          ? `/${trimmedName}`
+          : `${parentRef.replace(/\/$/, '')}/${trimmedName}`;
+      const nextRef = created.id || fallbackNextPath;
+      await loadDir(nextRef, (prev) => [...prev, parentRef]);
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : '创建文件夹失败');
+    } finally {
+      setCreating(false);
+    }
+  };
 
   return (
     <Modal
       open={open}
       title={title}
-      close={onClose}
+      close={creating ? undefined : onClose}
       heading={
         <InlineRow gap="2">
           <FolderOpen size={17} className="u-accent" aria-hidden="true" />
@@ -135,7 +212,7 @@ export function DirPickerDialog({
             size="xs"
             variant="secondary"
             onClick={handleGoUp}
-            disabled={!canGoUp || loading}
+            disabled={!canGoUp || loading || creating}
           >
             <ArrowLeft size={14} aria-hidden="true" />
             上级
@@ -144,7 +221,7 @@ export function DirPickerDialog({
             type="text"
             value={manualInput}
             aria-label="目录路径或 ID"
-            disabled={loading}
+            disabled={loading || creating}
             onChange={(e) => setManualInput(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -164,10 +241,92 @@ export function DirPickerDialog({
             variant="primary"
             onClick={handleJump}
             loading={loading}
+            disabled={creating}
           >
             {items && currentRef === trimmedInput ? '刷新目录' : '打开目录'}
           </Button>
+          {allowCreate ? (
+            <Button
+              size="xs"
+              variant="secondary"
+              onClick={handleToggleCreate}
+              disabled={loading || creating || Boolean(error) || hasUnloadedInput}
+              data-testid="dir-picker-mkdir-toggle"
+            >
+              <FolderPlus size={14} aria-hidden="true" />
+              新建文件夹
+            </Button>
+          ) : null}
         </div>
+
+        {allowCreate && createOpen ? (
+          <div className="kk-dir-mkdir" data-testid="dir-picker-mkdir-bar">
+            <div className="kk-dir-mkdir-row">
+              <input
+                ref={createInputRef}
+                type="text"
+                value={newFolderName}
+                aria-label="新文件夹名称"
+                disabled={creating}
+                onChange={(e) => {
+                  setNewFolderName(e.target.value);
+                  if (createError) setCreateError('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleCreateDir();
+                  } else if (
+                    e.key === 'Escape' &&
+                    !e.nativeEvent.isComposing &&
+                    !creating
+                  ) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.nativeEvent.stopPropagation();
+                    resetCreateState();
+                  }
+                }}
+                placeholder="输入新文件夹名称，如 BunnyUmi"
+                className="input is-sm kk-mono u-flex-1"
+                data-testid="dir-picker-mkdir-input"
+              />
+              <Button
+                size="xs"
+                variant="primary"
+                loading={creating}
+                disabled={
+                  !newFolderName.trim() ||
+                  loading ||
+                  Boolean(error) ||
+                  hasUnloadedInput
+                }
+                onClick={() => void handleCreateDir()}
+                data-testid="dir-picker-mkdir-submit"
+              >
+                创建
+              </Button>
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={creating}
+                onClick={resetCreateState}
+                data-testid="dir-picker-mkdir-cancel"
+              >
+                取消
+              </Button>
+            </div>
+            {createError ? (
+              <div
+                className="t-meta u-danger"
+                role="alert"
+                data-testid="dir-picker-mkdir-error"
+              >
+                {createError}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         {!error && hasUnloadedInput ? (
           <div
@@ -201,7 +360,10 @@ export function DirPickerDialog({
           </div>
         ) : items.length === 0 ? (
           <div className="t-meta u-center-text u-p-5">
-            当前目录下没有子文件夹
+            <div>当前目录下没有子文件夹</div>
+            {allowCreate ? (
+              <div className="u-mt-1">可点击上方「新建文件夹」直接创建并进入</div>
+            ) : null}
           </div>
         ) : (
           <ul className="kk-dir-list">
@@ -211,6 +373,7 @@ export function DirPickerDialog({
                   type="button"
                   onClick={() => handleEnterDir(entry)}
                   className="kk-dir-row"
+                  disabled={creating}
                 >
                   <InlineRow gap="2" className="u-min-w-0">
                     <Folder
@@ -237,13 +400,24 @@ export function DirPickerDialog({
             </code>
           </div>
           <InlineRow gap="2">
-            <Button size="sm" variant="secondary" onClick={onClose}>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={creating}
+              onClick={onClose}
+            >
               取消
             </Button>
             <Button
               size="sm"
               variant="primary"
-              disabled={loading || Boolean(error) || !currentRef || hasUnloadedInput}
+              disabled={
+                loading ||
+                creating ||
+                Boolean(error) ||
+                !currentRef ||
+                hasUnloadedInput
+              }
               title={
                 hasUnloadedInput ? '请先点击「打开目录」加载已输入的路径' : undefined
               }

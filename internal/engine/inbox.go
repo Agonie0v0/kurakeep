@@ -113,6 +113,8 @@ type InboxTargetItem struct {
 	InboxRef              string `json:"inbox_ref"`
 	RouteHint             string `json:"route_hint"`
 	ForceRoute            bool   `json:"force_route,omitempty"`
+	TargetDir             string `json:"target_dir,omitempty"`
+	TargetDirMode         string `json:"target_dir_mode,omitempty"`
 	IsDir                 bool   `json:"is_dir"`
 	Size                  int64  `json:"size"`
 	Mtime                 int64  `json:"mtime"`
@@ -796,6 +798,10 @@ func (e *Engine) PrepareInboxItems(ctx context.Context, targets []InboxTargetIte
 		cleanMatcher := newCleanTargetMatcher(client, cfg, e.loadTitleAliases(ctx))
 		looseNames := make([]string, 0, len(resolved))
 		for _, t := range resolved {
+			tDir, tMode := normalizeManualTargetDir(t.TargetDir, t.TargetDirMode)
+			if tDir != "" && tMode == targetDirModeDirect {
+				continue
+			}
 			if !t.IsDir && cleaner.IsVideo(t.SourceName) {
 				looseNames = append(looseNames, t.SourceName)
 			}
@@ -920,6 +926,10 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 	cleanMatcher := newCleanTargetMatcher(client, cfg, e.loadTitleAliases(runCtx))
 	looseNames := make([]string, 0, len(targets))
 	for _, t := range targets {
+		tDir, tMode := normalizeManualTargetDir(t.TargetDir, t.TargetDirMode)
+		if tDir != "" && tMode == targetDirModeDirect {
+			continue
+		}
 		if !t.IsDir && cleaner.IsVideo(t.SourceName) {
 			looseNames = append(looseNames, t.SourceName)
 		}
@@ -1003,9 +1013,28 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			e.logf("ERROR", "workbench", runID, "读取整理计划快照失败 (%s): %v", displayName, err)
 			continue
 		}
+		reqTargetDir, reqTargetDirMode := normalizeManualTargetDir(target.TargetDir, target.TargetDirMode)
 		usePrepared := isPreparedPendingReview(existing)
+		targetDirChanged := false
 		if usePrepared && target.ForceRoute && effectiveReviewMediaType(existing) != routeHint {
 			usePrepared = false
+		}
+		if reqTargetDir != "" {
+			if existing != nil && db.IsNonTerminalReviewStatus(existing.Status) {
+				exDir, exMode := normalizeManualTargetDir(existing.ManualTargetDir, existing.ManualTargetDirMode)
+				if normalizeDisplaySlash(exDir) != normalizeDisplaySlash(reqTargetDir) || exMode != reqTargetDirMode {
+					usePrepared = false
+					targetDirChanged = true
+				}
+			} else if latest != nil && target.PlanID == 0 {
+				var latestSnap organizePlanSnapshot
+				if json.Unmarshal([]byte(latest.PlanJSON), &latestSnap) == nil {
+					lDir, lMode := normalizeManualTargetDir(latestSnap.ExplicitTargetDir, latestSnap.ExplicitTargetDirMode)
+					if normalizeDisplaySlash(lDir) != normalizeDisplaySlash(reqTargetDir) || lMode != reqTargetDirMode {
+						targetDirChanged = true
+					}
+				}
+			}
 		}
 		if held[sourceID] != 0 && (!usePrepared || existing.PlanID != held[sourceID]) {
 			execErr = ErrNoValidSnapshot
@@ -1032,7 +1061,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			}
 			hist, execErr = e.approveOneWithDeps(runCtx, existing.ID, dryRun, cfg, client, pacer, runID, reserved, target.PlanID)
 			res.PlanIDs[target.SourceID] = existing.PlanID
-		} else if !dryRun && latest != nil && (target.PlanID != 0 || latest.Status != planStatusApplied) {
+		} else if !dryRun && !targetDirChanged && latest != nil && (target.PlanID != 0 || latest.Status != planStatusApplied) {
 			// A dry run of an unprepared selection has a version, but no review_queue row.
 			// Never re-plan it during approval, even with PreviewBeforeLive disabled.
 			if wasPending {
@@ -1143,7 +1172,7 @@ func (e *Engine) OrganizeInboxItems(ctx context.Context, targets []InboxTargetIt
 			}
 
 			if dryRun {
-				hist, execErr = e.simulatePlannedTargetIngest(runCtx, cfg, client, pacer, entry, rev.SourceDir, plan, reserved)
+				hist, execErr = e.simulatePlannedTargetIngest(runCtx, cfg, client, pacer, entry, rev.SourceDir, rev.ManualTargetDir, plan, reserved)
 				if execErr == nil {
 					execErr = e.persistTargetReviewSnapshot(runCtx, cfg, client, rev, plan, entry)
 					res.PlanIDs[target.SourceID] = rev.PlanID
@@ -1330,6 +1359,7 @@ func (e *Engine) simulatePlannedTargetIngest(
 	pacer *storage.Pacer,
 	entry storage.Entry,
 	sourceDir string,
+	overrideTargetDir string,
 	plan *resourcePlan,
 	reserved map[string]struct{},
 ) (*db.HistoryItem, error) {
@@ -1337,13 +1367,17 @@ func (e *Engine) simulatePlannedTargetIngest(
 	if !catExists {
 		catCfg = synthesizeFallbackCategory(plan.MediaType, cfg)
 	}
-	libRef := categoryLibraryDirFallback(cfg, catCfg)
-	if strings.TrimSpace(libRef) == "" {
+	libRef := strings.TrimSpace(firstNonEmpty(overrideTargetDir, categoryLibraryDirFallback(cfg, catCfg)))
+	if libRef == "" {
 		return nil, fmt.Errorf("目标库 (%s) 未配置", plan.MediaType)
 	}
 	libDirID, err := client.ResolveDir(ctx, libRef)
 	if err != nil {
-		return nil, err
+		if strings.TrimSpace(overrideTargetDir) != "" && isNotFoundError(err) && isPathBasedBackend(effectiveBackendName(cfg, client)) {
+			libDirID = ""
+		} else {
+			return nil, err
+		}
 	}
 	return e.executeIngestWithCover(ctx, cfg, client, pacer, entry, libDirID, joinDisplayPath(sourceDir, entry.Name), entry.Name, plan, 0, true, "工作台预演确认", reserved, 0)
 }
@@ -1463,17 +1497,23 @@ func (e *Engine) persistTargetReviewSnapshot(ctx context.Context, cfg config.App
 	if strings.TrimSpace(rev.FilesJSON) != "" {
 		_ = json.Unmarshal([]byte(rev.FilesJSON), &files)
 	}
+	explicitDir, explicitMode := normalizeManualTargetDir(rev.ManualTargetDir, rev.ManualTargetDirMode)
 	in := planSnapshotInput{
-		Review:      rev,
-		Cfg:         cfg,
-		Backend:     effectiveBackendName(cfg, client),
-		SourceDir:   rev.SourceDir,
-		Entry:       entry,
-		Files:       files,
-		Plan:        plan,
-		SourcePath:  joinDisplayPath(rev.SourceDir, entry.Name),
-		Client:      client,
-		FileParents: plan.FileParents,
+		Review:                rev,
+		Cfg:                   cfg,
+		Backend:               effectiveBackendName(cfg, client),
+		SourceDir:             rev.SourceDir,
+		Entry:                 entry,
+		Files:                 files,
+		Plan:                  plan,
+		SourcePath:            joinDisplayPath(rev.SourceDir, entry.Name),
+		Client:                client,
+		FileParents:           plan.FileParents,
+		ExplicitTargetDir:     explicitDir,
+		ExplicitTargetDirMode: explicitMode,
+	}
+	if explicitDir != "" {
+		in.LibDir = explicitDir
 	}
 	rev.PlanID = e.persistReviewSnapshot(ctx, 0, rev.SourceKey, in)
 	if rev.PlanID == 0 {
@@ -1600,13 +1640,16 @@ func (e *Engine) planTargetReview(
 		}
 	}
 
+	reqTargetDir, reqTargetDirMode := normalizeManualTargetDir(target.TargetDir, target.TargetDirMode)
 	aliases := e.loadTitleAliases(ctx)
 	planOpts := planOptions{
-		Article:        article,
-		LiveScrape:     liveScrape,
-		AllowAI:        true,
-		Aliases:        aliases,
-		TrackAliasHits: trackAliasHits,
+		Article:               article,
+		OverrideTargetDir:     reqTargetDir,
+		OverrideTargetDirMode: reqTargetDirMode,
+		LiveScrape:            liveScrape,
+		AllowAI:               true,
+		Aliases:               aliases,
+		TrackAliasHits:        trackAliasHits,
 		IncrementHit: func(pattern string) {
 			if trackAliasHits && e.db != nil {
 				_ = e.db.IncrementAliasHits(context.Background(), pattern)
@@ -1625,7 +1668,8 @@ func (e *Engine) planTargetReview(
 			existingRev = revFound
 			hasManualOverride := strings.TrimSpace(existingRev.ManualType) != "" ||
 				strings.TrimSpace(existingRev.ManualNumber) != "" ||
-				strings.TrimSpace(existingRev.ManualTitle) != ""
+				strings.TrimSpace(existingRev.ManualTitle) != "" ||
+				strings.TrimSpace(existingRev.ManualTargetDir) != ""
 			if article == nil {
 				preservedManualNum, preservedManualTitle, preservedManualType, manualConflictReason = applyPreservedManualReviewOptions(cfg, existingRev, &planOpts)
 			} else if hasManualOverride {
@@ -1684,7 +1728,8 @@ func (e *Engine) planTargetReview(
 		plan.Junk = filtered
 	}
 
-	if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" && plan.OrganizeMode != config.OrganizeModeInplace {
+	effectiveTargetDir, effectiveTargetDirMode := normalizeManualTargetDir(planOpts.OverrideTargetDir, planOpts.OverrideTargetDirMode)
+	if !plan.NeedsReview && strings.TrimSpace(plan.MediaType) != "" && plan.OrganizeMode != config.OrganizeModeInplace && effectiveTargetDir == "" {
 		cat, ok := cfg.CategoryByID(plan.MediaType)
 		if !ok {
 			cat = synthesizeFallbackCategory(plan.MediaType, cfg)
@@ -1719,6 +1764,10 @@ func (e *Engine) planTargetReview(
 		if rev.ManualTitle == "" {
 			rev.ManualTitle = preservedManualTitle
 		}
+	}
+	if effectiveTargetDir != "" {
+		rev.ManualTargetDir = effectiveTargetDir
+		rev.ManualTargetDirMode = effectiveTargetDirMode
 	}
 	if target.ForceRoute && routeHint != "mixed" {
 		rev.ManualType = routeHint

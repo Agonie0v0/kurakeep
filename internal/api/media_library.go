@@ -296,6 +296,7 @@ func (s *Server) handleListMediaItems(w http.ResponseWriter, r *http.Request) {
 		MinRating:        minRating,
 		HasSubtitle:      hasSub,
 		Sort:             strings.TrimSpace(q.Get("sort")),
+		ExcludeFolders:   parseQueryBool(q.Get("exclude_folders")),
 	})
 	if err != nil {
 		writeLibraryError(w, err)

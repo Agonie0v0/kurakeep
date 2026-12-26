@@ -526,6 +526,7 @@ export function InboxPage({
         (customDraft.type !== defaultDraft.type ||
           customDraft.number.trim() !== defaultDraft.number.trim() ||
           customDraft.title.trim() !== defaultDraft.title.trim() ||
+          (customDraft.target_dir ?? '').trim() !== '' ||
           combineSuffixParts(
             customDraft.suffix ?? defaultDraft.suffix,
             customDraft.extra_suffix ?? defaultDraft.extra_suffix,
@@ -597,6 +598,20 @@ export function InboxPage({
             new Set(rawLockedFields.map((f) => f.trim()).filter(Boolean)),
           )
         : undefined;
+    const targetDir = (
+      override?.target_dir !== undefined
+        ? override.target_dir
+        : (draft.target_dir ?? '')
+    ).trim();
+    const rawTargetDirMode =
+      override?.target_dir_mode !== undefined
+        ? override.target_dir_mode
+        : draft.target_dir_mode;
+    const targetDirMode: 'direct' | 'nested' | '' = targetDir
+      ? rawTargetDirMode === 'nested'
+        ? 'nested'
+        : 'direct'
+      : '';
 
     return {
       catMeta,
@@ -611,6 +626,8 @@ export function InboxPage({
         url: scrapeUrl || undefined,
         providers: providers.length > 0 ? providers : undefined,
         ...(lockedFields !== undefined ? { locked_fields: lockedFields } : {}),
+        target_dir: targetDir,
+        target_dir_mode: targetDirMode,
       },
     };
   };
@@ -638,6 +655,9 @@ export function InboxPage({
         number: customDraft.number.trim(),
         title: customDraft.title.trim(),
         suffix: customDraft.suffix,
+        extra_suffix: customDraft.extra_suffix,
+        target_dir: customDraft.target_dir,
+        target_dir_mode: customDraft.target_dir_mode,
       };
       const { payload } = buildRescrapePayload(
         nextDraft,
@@ -693,15 +713,21 @@ export function InboxPage({
       });
       if (!silentToast) {
         toast.success(
-          payload.url
-            ? '已按指定链接重新刮削'
-            : override?.movie_id
-              ? '已切换刮削候选'
-              : override?.type && isCleanOrArchive
-                ? `已转为「${catMeta.name}」并更新预览`
-                : isCleanOrArchive
-                  ? `已应用${catMeta.name}标题`
-                  : '重新刮削完成',
+          override?.target_dir === ''
+            ? '已恢复默认目标库'
+            : override?.target_dir !== undefined
+              ? '已更新目标文件夹'
+              : override?.target_dir_mode !== undefined
+                ? '已切换目标目录模式'
+                : payload.url
+                  ? '已按指定链接重新刮削'
+                  : override?.movie_id
+                    ? '已切换刮削候选'
+                    : override?.type && isCleanOrArchive
+                      ? `已转为「${catMeta.name}」并更新预览`
+                      : isCleanOrArchive
+                        ? `已应用${catMeta.name}标题`
+                        : '重新刮削完成',
           updated.preview_target_dir || updated.source_name,
         );
       }
@@ -879,6 +905,9 @@ export function InboxPage({
         number: customDraft.number.trim(),
         title: customDraft.title.trim(),
         suffix: customDraft.suffix,
+        extra_suffix: customDraft.extra_suffix,
+        target_dir: customDraft.target_dir,
+        target_dir_mode: customDraft.target_dir_mode,
       };
       const { payload } = buildRescrapePayload(
         nextDraft,
@@ -1423,6 +1452,7 @@ export function InboxPage({
         mode="review"
         review={item}
         draft={getDraftForReview(drafts, item, categories)}
+        backend={status?.backend || browse.inboxData?.backend}
         busyAction={queue.reviewBusyMap[item.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
         availableProviders={scraperProviders}
@@ -1838,6 +1868,7 @@ export function InboxPage({
         mode="browse"
         review={entry.review}
         draft={getDraftForReview(drafts, entry.review, categories)}
+        backend={status?.backend || browse.inboxData?.backend}
         busyAction={browse.entryBusyMap[entry.source_key] || queue.reviewBusyMap[entry.review.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
         availableProviders={scraperProviders}

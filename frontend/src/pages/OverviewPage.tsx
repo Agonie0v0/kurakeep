@@ -131,6 +131,19 @@ function mediaItemToSlide(item: MediaItem): HeroSlide {
   };
 }
 
+const HERO_VIDEO_EXT_RE = /\.(?:mp4|mkv|avi|mov|wmv|ts|m2ts|flv|webm|rmvb|mpg|mpeg|m4v|3gp|strm)$/i;
+
+/** 排除非番号多视频合集/目录型入库记录，避免首页封面轮播随机到文件夹集合 */
+function isSingleWorkHistoryItem(item: HistoryItem): boolean {
+  if ((item.jav_number || '').trim()) return true;
+  const kept = Array.isArray(item.kept_files) ? item.kept_files : [];
+  if (kept.length === 0) return Boolean((item.primary_file_id || '').trim());
+  const videos = kept.filter((name) => HERO_VIDEO_EXT_RE.test((name || '').trim()));
+  if (videos.length > 1) return false;
+  if (videos.some((name) => /[\\/]/.test(name))) return false;
+  return videos.length > 0 || Boolean((item.primary_file_id || '').trim());
+}
+
 function historyItemToSlide(item: HistoryItem): HeroSlide {
   const code = (item.jav_number || '').trim().toUpperCase();
   const title = (
@@ -470,7 +483,12 @@ export function OverviewPage(props: OverviewPageProps) {
     const reqId = ++shuffleReqRef.current;
     if (showSpinner) setShuffling(true);
     try {
-      const mediaRes = await api.listMediaItems({ page: 1, page_size: 9, sort: 'random' });
+      const mediaRes = await api.listMediaItems({
+        page: 1,
+        page_size: 9,
+        sort: 'random',
+        exclude_folders: true,
+      });
       if (reqId !== shuffleReqRef.current) return;
       const mediaList = Array.isArray(mediaRes.items) ? mediaRes.items : [];
       if (mediaList.length > 0) {
@@ -480,14 +498,17 @@ export function OverviewPage(props: OverviewPageProps) {
       }
       const histRes = await api.queryHistory({
         page: 1,
-        page_size: 9,
+        page_size: 27,
         only_live: true,
         action: 'ingested',
         sort: 'random',
       });
       if (reqId !== shuffleReqRef.current) return;
+      const singleHist = (Array.isArray(histRes.items) ? histRes.items : [])
+        .filter(isSingleWorkHistoryItem)
+        .slice(0, 9);
       setRandomMediaItems([]);
-      setRandomHistoryItems(Array.isArray(histRes.items) ? histRes.items : []);
+      setRandomHistoryItems(singleHist);
     } catch {
       // 网络波动时平滑回退到 panel.recent，不清空当前展示
     } finally {
@@ -628,7 +649,7 @@ export function OverviewPage(props: OverviewPageProps) {
     [panel],
   );
 
-  // 首页 3D 封面轮播优先展示随机抽样的媒体库作品，空库或加载前平滑回退随机/最近入库历史
+  // 首页 3D 封面轮播优先展示随机抽样的媒体库单作品（排除多视频文件夹合集），空库或加载前平滑回退
   const heroSlides = useMemo<HeroSlide[]>(() => {
     if (randomMediaItems && randomMediaItems.length > 0) {
       return randomMediaItems.slice(0, 9).map(mediaItemToSlide);
@@ -637,7 +658,7 @@ export function OverviewPage(props: OverviewPageProps) {
       return randomHistoryItems.slice(0, 9).map(historyItemToSlide);
     }
     return (panel?.recent ?? [])
-      .filter((item) => !item.action || item.action === 'ingested')
+      .filter((item) => (!item.action || item.action === 'ingested') && isSingleWorkHistoryItem(item))
       .slice(0, 9)
       .map(historyItemToSlide);
   }, [randomMediaItems, randomHistoryItems, panel]);

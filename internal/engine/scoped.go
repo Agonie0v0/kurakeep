@@ -82,6 +82,18 @@ func isValidOrganizeMode(mode string) bool {
 	}
 }
 
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func resolveScopedTargetLibID(
 	ctx context.Context,
 	client storage.Client,
@@ -90,12 +102,16 @@ func resolveScopedTargetLibID(
 	runID int64,
 	backend string,
 ) (string, error) {
-	id, err := client.ResolveDir(ctx, targetDir)
+	trimmed := strings.TrimSpace(targetDir)
+	isNumericCID := !isPathBasedBackend(backend) && isAllASCIIDigits(trimmed)
+	id, err := client.ResolveDir(ctx, trimmed)
 	if err == nil {
 		if _, listErr := client.ListDir(ctx, id); listErr == nil || !isNotFoundError(listErr) {
 			return id, nil
+		} else if isNumericCID {
+			return "", fmt.Errorf("目标目录 ID (%s) 不存在: %w", trimmed, listErr)
 		}
-	} else if !isNotFoundError(err) {
+	} else if !isNotFoundError(err) || isNumericCID {
 		return "", err
 	}
 	rootID, rootErr := client.ResolveDir(ctx, "/")
@@ -105,7 +121,7 @@ func resolveScopedTargetLibID(
 		}
 		return "", rootErr
 	}
-	ensuredID, _, _, ensErr := ensureTargetDirWithActions(ctx, client, rootID, targetDir, pacer, runID, backend, 1)
+	ensuredID, _, _, ensErr := ensureTargetDirWithActions(ctx, client, rootID, trimmed, pacer, runID, backend, 1)
 	if ensErr != nil {
 		return "", ensErr
 	}

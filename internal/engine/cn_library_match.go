@@ -571,6 +571,100 @@ func (m *cleanTargetMatcher) reserveNextSerialFileNameLocked(ctx context.Context
 	return fallback
 }
 
+// ReserveDirectFileName reserves a collision-free filename directly inside targetDirRef,
+// checking both existing files in targetDirRef (loaded lazily once) and names already planned
+// in the current batch.
+func (m *cleanTargetMatcher) ReserveDirectFileName(ctx context.Context, targetDirRef string, desiredName string) string {
+	desired := strings.TrimSpace(desiredName)
+	if desired == "" {
+		return desired
+	}
+	if m == nil {
+		return desired
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	const directKey = "__direct__"
+	libKey := normalizeMatcherLibKey(targetDirRef)
+	cacheKey := libKey + "\x00" + directKey
+
+	var existing map[string]struct{}
+	if libKey != "" {
+		if !m.folderFilesLoaded[cacheKey] {
+			m.folderFilesLoaded[cacheKey] = true
+			if m.client != nil {
+				if dirID, err := m.client.ResolveDir(ctx, targetDirRef); err == nil && strings.TrimSpace(dirID) != "" {
+					if entries, lErr := m.client.ListDir(ctx, dirID); lErr == nil {
+						files := make(map[string]struct{}, len(entries))
+						for _, ent := range entries {
+							if ent.IsDir {
+								continue
+							}
+							if name := strings.ToLower(strings.TrimSpace(ent.Name)); name != "" {
+								files[name] = struct{}{}
+							}
+						}
+						m.existingFiles[cacheKey] = files
+					}
+				}
+			}
+		}
+		existing = m.existingFiles[cacheKey]
+	}
+
+	batchUsed := m.batchUsedSetLocked(targetDirRef, directKey)
+	occupied := make(map[string]struct{}, len(existing)+len(batchUsed))
+	for k := range existing {
+		occupied[k] = struct{}{}
+	}
+	for k := range batchUsed {
+		occupied[k] = struct{}{}
+	}
+
+	chosen := deduplicateFileName(desired, occupied)
+	batchUsed[strings.ToLower(chosen)] = struct{}{}
+	return chosen
+}
+
+// startsWithDanglingChineseParticle reports whether s begins with a Chinese particle,
+// conjunction, or passive/prepositional marker that would produce a headless fragment
+// if a leading subject/creator prefix were stripped (e.g. "的...", "与...", "和...", "被...").
+// Common lexical words starting with "和" or "向" (e.g. "和服", "和平", "向日葵") are excluded.
+func startsWithDanglingChineseParticle(s string) bool {
+	trimmed := strings.TrimLeftFunc(strings.TrimSpace(s), isPrefixBoundarySepRune)
+	if trimmed == "" {
+		return false
+	}
+	trimmed = cleaner.ToSimplified(norm.NFKC.String(trimmed))
+	runes := []rune(trimmed)
+	if len(runes) == 0 {
+		return false
+	}
+	switch runes[0] {
+	case '的', '与', '跟', '被', '把', '遭', '给', '让', '替', '之':
+		return true
+	case '向':
+		if len(runes) >= 2 {
+			switch runes[1] {
+			case '日', '往', '阳', '导', '上', '前':
+				return false
+			}
+		}
+		return true
+	case '和':
+		if len(runes) >= 2 {
+			switch runes[1] {
+			case '服', '平', '尚', '谐', '睦', '蔼', '风', '气', '善', '声', '畅', '顺', '解', '亲', '弦', '室', '式', '果', '牛', '韵':
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *cleanTargetMatcher) resolveExistingCanonicalDirLocked(ctx context.Context, libRef string, candidateTitle string, normSimp bool) string {
 	nk := normalizeLibraryFolderKey(candidateTitle, normSimp)
 	if nk == "" {
@@ -805,7 +899,17 @@ func (m *cleanTargetMatcher) ResolveCleanSingleFileTarget(
 
 		if subCandidate != "" {
 			cleanedSub := sanitizeCNTitle(cleaner.CleanVideoNameWithOptions(subCandidate, maxLen, m.cfg.Words, cleanOpts), maxLen)
-			if cleanedSub != "" &&
+			if startsWithDanglingChineseParticle(cleanedSub) {
+				fullBase := firstNonEmpty(cleanVideoTitle, probeTitle)
+				fullTitle := sanitizeCNTitle(cleaner.CleanVideoNameWithOptions(fullBase, maxLen, m.cfg.Words, cleanOpts), maxLen)
+				if fullTitle == "" {
+					fullTitle = sanitizeCNTitle(fullBase, maxLen)
+				}
+				if fullTitle != "" && normalizeLibraryFolderKey(fullTitle, normSimp) != folderNormKey {
+					videoName := m.reserveExplicitFileNameLocked(libRef, folderNormKey, fullTitle+ext)
+					return finalFolder, videoName, true
+				}
+			} else if cleanedSub != "" &&
 				cleaner.HasMeaningfulKeyword(cleanedSub, m.cfg.Words, normSimp) &&
 				normalizeLibraryFolderKey(cleanedSub, normSimp) != folderNormKey {
 				videoName := m.reserveExplicitFileNameLocked(libRef, folderNormKey, cleanedSub+ext)

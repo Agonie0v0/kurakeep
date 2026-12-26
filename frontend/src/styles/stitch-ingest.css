@@ -246,7 +246,9 @@
 .prism-browse-scroll::-webkit-scrollbar,
 .stitch-review-queue-scroll::-webkit-scrollbar,
 .stitch-review-detail-body::-webkit-scrollbar,
-.stitch-file-list::-webkit-scrollbar {
+.stitch-file-list::-webkit-scrollbar,
+.stitch-table-wrap::-webkit-scrollbar,
+.prism-offline-list::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
@@ -254,14 +256,18 @@
 .prism-browse-scroll::-webkit-scrollbar-track,
 .stitch-review-queue-scroll::-webkit-scrollbar-track,
 .stitch-review-detail-body::-webkit-scrollbar-track,
-.stitch-file-list::-webkit-scrollbar-track {
+.stitch-file-list::-webkit-scrollbar-track,
+.stitch-table-wrap::-webkit-scrollbar-track,
+.prism-offline-list::-webkit-scrollbar-track {
   background: transparent;
 }
 
 .prism-browse-scroll::-webkit-scrollbar-thumb,
 .stitch-review-queue-scroll::-webkit-scrollbar-thumb,
 .stitch-review-detail-body::-webkit-scrollbar-thumb,
-.stitch-file-list::-webkit-scrollbar-thumb {
+.stitch-file-list::-webkit-scrollbar-thumb,
+.stitch-table-wrap::-webkit-scrollbar-thumb,
+.prism-offline-list::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: color-mix(in srgb, var(--ink-2) 28%, transparent);
 }
@@ -472,9 +478,20 @@
 }
 
 .prism-offline-list {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--sp-3);
   padding: var(--space-card-pad);
+  max-height: max(20rem, calc(100dvh - 21rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
+}
+
+.prism-offline-list > * {
+  flex-shrink: 0;
 }
 
 .prism-offline-row {
@@ -562,23 +579,34 @@
 
 .stitch-table-wrap {
   width: 100%;
+  max-height: max(20rem, calc(100dvh - 21rem));
   overflow-x: auto;
+  overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
 }
 
 .stitch-table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   font-size: 0.8125rem;
   text-align: left;
 }
 
 .stitch-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   padding: var(--sp-3) var(--sp-4);
   font-size: 0.75rem;
   font-weight: 650;
   color: var(--muted);
-  background: var(--prism-lens-soft);
+  background: color-mix(in srgb, var(--surface-solid) 96%, var(--prism-lens-soft));
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
   border-bottom: 1px solid var(--prism-hairline-hi);
   white-space: nowrap;
 }
@@ -1193,6 +1221,86 @@
   font-weight: 560;
 }
 
+/* 目标文件夹选择栏（手动整理选项 & 待确认路径预览） */
+.stitch-target-dir-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-item-gap) var(--sp-3);
+  flex-wrap: wrap;
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--prism-hairline);
+  min-width: 0;
+}
+
+.stitch-target-dir-main {
+  display: flex;
+  align-items: center;
+  gap: var(--space-item-gap);
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 16rem;
+}
+
+.stitch-target-dir-path {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-inline-gap);
+  max-width: min(26rem, 100%);
+  min-width: 0;
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: 999px;
+  border: 1px solid var(--prism-hairline-hi);
+  background: var(--prism-lens-soft);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
+
+.stitch-target-dir-path.is-custom {
+  border-color: color-mix(in srgb, var(--dyn-b) 42%, var(--prism-hairline-hi));
+  background: color-mix(in srgb, var(--dyn-b) 10%, var(--prism-lens-soft));
+}
+
+.stitch-target-dir-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-item-gap);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.stitch-diff-target-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-item-gap);
+  flex-wrap: wrap;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--dyn-b) 36%, var(--prism-hairline));
+  background: color-mix(in srgb, var(--dyn-b) 8%, var(--prism-lens-soft));
+  min-width: 0;
+}
+
+.stitch-diff-target-info {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-item-gap);
+  min-width: 0;
+  flex: 1 1 12rem;
+  font-size: 0.75rem;
+}
+
+.stitch-diff-target-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-item-gap);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
 /* ---- 智能洗版工作台 ---- */
 .gov-replace-grid {
   display: grid;
@@ -1262,7 +1370,9 @@
   .prism-browse-scroll::-webkit-scrollbar-thumb:hover,
   .stitch-review-queue-scroll::-webkit-scrollbar-thumb:hover,
   .stitch-review-detail-body::-webkit-scrollbar-thumb:hover,
-  .stitch-file-list::-webkit-scrollbar-thumb:hover {
+  .stitch-file-list::-webkit-scrollbar-thumb:hover,
+  .stitch-table-wrap::-webkit-scrollbar-thumb:hover,
+  .prism-offline-list::-webkit-scrollbar-thumb:hover {
     background: color-mix(in srgb, var(--ink-2) 48%, transparent);
   }
 
@@ -1533,11 +1643,21 @@ body:has(.stitch-mobile-inspector-backdrop) .modal-backdrop {
   .stitch-provider-chip,
   .stitch-lock-btn,
   .stitch-link-btn,
+  .stitch-target-dir-actions :is(.btn, .seg button),
+  .stitch-diff-target-controls :is(.btn, .seg button),
   .stitch-review-detail-foot :is(.btn, .primary, .secondary, .kk-btn),
   .prism-offline-actions :is(.btn, .primary, .secondary, .kk-btn),
   .stitch-offline-bar :is(.btn, .primary, .secondary, .kk-btn),
   .selection-bar.prism-selection-bar :is(.btn, .primary, .secondary, .kk-btn) {
     min-height: 2.25rem;
+  }
+  .stitch-target-dir-path {
+    max-width: 100%;
+  }
+  .stitch-table-wrap,
+  .prism-offline-list {
+    max-height: min(62dvh, 34rem);
+    scrollbar-gutter: auto;
   }
   .selection-bar.prism-selection-bar {
     left: max(var(--sp-3), var(--safe-left));

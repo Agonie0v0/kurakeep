@@ -605,6 +605,8 @@ func (d *DB) UpdateReviewItemScrapeWithPlan(ctx context.Context, id int64, upd R
 			manual_number = ?,
 			manual_type = ?,
 			manual_title = ?,
+			manual_target_dir = ?,
+			manual_target_dir_mode = ?,
 			jav_suffix = ?,
 			reason = ?,
 			scraped_json = ?,
@@ -614,7 +616,9 @@ func (d *DB) UpdateReviewItemScrapeWithPlan(ctx context.Context, id int64, upd R
 			updated_at = ?
 		WHERE id = ? AND source_key = ? AND `+nonTerminalReviewStatusesSQL,
 		p.ID,
-		upd.ManualNumber, upd.ManualType, upd.ManualTitle, upd.JavSuffix, upd.Reason,
+		upd.ManualNumber, upd.ManualType, upd.ManualTitle,
+		upd.ManualTargetDir, upd.ManualTargetDirMode,
+		upd.JavSuffix, upd.Reason,
 		scraped, upd.PreviewTargetDir, previewFiles, deletedFiles,
 		now, id, p.SourceKey,
 	)
@@ -653,7 +657,7 @@ func (d *DB) ListPendingReviewReservations(ctx context.Context, backend string, 
 	b := strings.ToLower(strings.TrimSpace(backend))
 	query := `SELECT
 		q.id, q.plan_id, q.source_key, q.source_dir, q.source_id, q.is_dir, q.source_name, q.files_json,
-		COALESCE(p.source_path, ''), COALESCE(p.plan_json, '')
+		COALESCE(q.manual_target_dir, ''), COALESCE(p.source_path, ''), COALESCE(p.plan_json, '')
 	FROM review_queue q
 	LEFT JOIN organize_plans p ON p.id = q.plan_id
 	WHERE `+nonTerminalReviewStatusesSQLAliasQ+`
@@ -710,11 +714,12 @@ func (d *DB) ListPendingReviewReservations(ctx context.Context, backend string, 
 			res                       PendingReviewReservation
 			isDirInt                  int
 			sourceName, filesJSON     string
+			manualTargetDir           string
 			planSourcePath, planJSON  string
 		)
 		if err := rows.Scan(
 			&res.ReviewID, &res.PlanID, &res.SourceKey, &res.SourceDir, &res.SourceID,
-			&isDirInt, &sourceName, &filesJSON, &planSourcePath, &planJSON,
+			&isDirInt, &sourceName, &filesJSON, &manualTargetDir, &planSourcePath, &planJSON,
 		); err != nil {
 			return nil, fmt.Errorf("scan pending review reservation: %w", err)
 		}
@@ -724,8 +729,9 @@ func (d *DB) ListPendingReviewReservations(ctx context.Context, backend string, 
 		if strings.TrimSpace(planJSON) != "" && strings.TrimSpace(planJSON) != "{}" {
 			_ = json.Unmarshal([]byte(planJSON), &snap)
 		}
+		isScopedTargetDir := strings.TrimSpace(snap.ExplicitTargetDir) != "" && strings.TrimSpace(manualTargetDir) == ""
 		res.Explicit = strings.TrimSpace(snap.ExplicitMode) != "" ||
-			strings.TrimSpace(snap.ExplicitTargetDir) != "" ||
+			isScopedTargetDir ||
 			strings.TrimSpace(snap.ExplicitCategoryID) != "" ||
 			snap.TaskKind == "replacement" ||
 			snap.TaskKind == "replacement_pending_target"
@@ -843,7 +849,7 @@ func (d *DB) PendingReviewSources(ctx context.Context, backend string, includeAm
 		JOIN organize_plans p ON p.id = q.plan_id
 		WHERE `+nonTerminalReviewStatusesSQLAliasQ+` AND q.source_key LIKE ? AND p.status != 'applied'
 		AND (json_extract(p.plan_json, '$.explicit_mode') IS NOT NULL
-			OR json_extract(p.plan_json, '$.explicit_target_dir') IS NOT NULL
+			OR (json_extract(p.plan_json, '$.explicit_target_dir') IS NOT NULL AND TRIM(COALESCE(q.manual_target_dir, '')) = '')
 			OR json_extract(p.plan_json, '$.explicit_category_id') IS NOT NULL
 			OR json_extract(p.plan_json, '$.task_kind') = 'replacement'
 			OR (? AND json_extract(p.plan_json, '$.task_kind') = 'replacement_pending_target'))`,

@@ -443,3 +443,175 @@ func TestCNMultiVideoFolder_MixedPureEpisodeAndSubtitleKeywords(t *testing.T) {
 		t.Fatalf("V77 subtitle target = %q, want 瑜伽人妻日常.mp4 (all=%v)", gotBySrc["www.98T.la@丝足玩家V77瑜伽人妻日常.mp4"], gotBySrc)
 	}
 }
+
+func TestDanglingChineseParticleGuard_BunnyUmiAndAllowlist(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("particle_classifier", func(t *testing.T) {
+		shouldBlock := []string{
+			"的白虎小穴被 MaximoGarcia 的巨屌撑爆了",
+			"与国外网黄 Danipapiparejo 8.29号的合拍",
+			"與國外網黃合拍",
+			"和 ASIAXXXTOUR 9.17号的合拍",
+			"和闺蜜一起自拍",
+			"跟榜一大哥酒店约会",
+			"被黑人狂操",
+			"把主人伺候得很舒服",
+			"遭强行内射",
+			"给粉丝的福利",
+			"讓主人玩弄",
+			"替闺蜜还债",
+			"向主人求饶",
+			"之夜特别篇",
+		}
+		for _, s := range shouldBlock {
+			if !startsWithDanglingChineseParticle(s) {
+				t.Errorf("startsWithDanglingChineseParticle(%q) = false, want true", s)
+			}
+		}
+
+		shouldAllow := []string{
+			"和服少女写真",
+			"和平精英cos",
+			"和风温泉旅馆",
+			"我的老师第二部",
+			"这一次是大屁屁的猛烈撞击",
+			"糖心Vlog 圣诞特辑",
+			"萌宅卡 圣诞特辑",
+			"卧室自拍",
+			"向日葵女孩",
+			"瑜伽人妻日常 锻炼后换上丝袜让主人玩弄",
+		}
+		for _, s := range shouldAllow {
+			if startsWithDanglingChineseParticle(s) {
+				t.Errorf("startsWithDanglingChineseParticle(%q) = true, want false", s)
+			}
+		}
+	})
+
+	t.Run("loose_batch_precluster_bunnyumi_samples", func(t *testing.T) {
+		now := time.Unix(1737000000, 0)
+		settled := now.Add(-30 * time.Minute).Unix()
+
+		ms := newMockStorage(config.BackendCD2)
+		cnInbox := ms.ensurePath("/inbox/cn")
+		ms.ensurePath("/library/cn")
+
+		rawNames := []string{
+			"www.98T.la@BunnyUmi-与国外网黄【Danipapiparejo】8.29号的合拍.mp4",
+			"www.98T.la@BunnyUmi-和【ASIAXXXTOUR】9.17号的合拍.mp4",
+			"www.98T.la@BunnyUmi-4k的白虎小穴被【MaximoGarcia】的巨屌撑爆了.mp4",
+			"www.98T.la@BunnyUmi-和服少女温泉自拍.mp4",
+		}
+		var targets []InboxTargetItem
+		for i, name := range rawNames {
+			id := ms.addFile(cnInbox, name, int64(120+i)<<20, settled)
+			targets = append(targets, InboxTargetItem{
+				SourceID:   id,
+				SourceName: name,
+				InboxRef:   "/inbox/cn",
+				RouteHint:  "cn",
+				Size:       int64(120+i) << 20,
+				Mtime:      settled,
+			})
+		}
+
+		database := newTestDB(t)
+		saveEngineTestConfig(t, database, ms, func(c *config.AppConfig) {
+			c.Backend = config.BackendCD2
+			c.JavInbox, c.JavLibrary = "", ""
+			c.CnInbox = "/inbox/cn"
+			c.CnLibrary = "/library/cn"
+			c.Cover.Enabled = false
+			c.Engine.DryRun = false
+			c.Engine.MinVideoMB = 10
+			c.Engine.PreviewBeforeLive = false
+		})
+
+		eng := New(database, NewHub(),
+			WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ms, nil }),
+			WithNowFunc(func() time.Time { return now }),
+			WithOpDelayOverride(0, 0),
+		)
+
+		res, err := eng.OrganizeInboxItems(ctx, targets, false, false)
+		if err != nil {
+			t.Fatalf("OrganizeInboxItems error = %v", err)
+		}
+		if !res.OK || res.Approved != 4 || res.Failed != 0 {
+			t.Fatalf("OrganizeInboxItems = (ok=%v approved=%d failed=%d errs=%v), want 4 approved", res.OK, res.Approved, res.Failed, res.Errors)
+		}
+
+		gotFiles := testNames(ms.listChildrenByPath("/library/cn/BunnyUmi"))
+		if len(gotFiles) != 4 {
+			t.Fatalf("/library/cn/BunnyUmi files = %v, want 4 files", gotFiles)
+		}
+		var hasYu, hasHe, hasDe, hasKimono bool
+		for _, f := range gotFiles {
+			switch {
+			case strings.Contains(f, "Danipapiparejo"):
+				if !strings.HasPrefix(f, "BunnyUmi") {
+					t.Fatalf("expected BunnyUmi prefix preserved for 与-particle sample, got %q", f)
+				}
+				hasYu = true
+			case strings.Contains(f, "ASIAXXXTOUR"):
+				if !strings.HasPrefix(f, "BunnyUmi") {
+					t.Fatalf("expected BunnyUmi prefix preserved for 和-particle sample, got %q", f)
+				}
+				hasHe = true
+			case strings.Contains(f, "MaximoGarcia"):
+				if !strings.HasPrefix(f, "BunnyUmi") {
+					t.Fatalf("expected BunnyUmi prefix preserved for 的-particle sample, got %q", f)
+				}
+				hasDe = true
+			case strings.Contains(f, "和服少女"):
+				if strings.HasPrefix(f, "BunnyUmi") {
+					t.Fatalf("expected normal lexical word 和服少女 to strip BunnyUmi prefix, got %q", f)
+				}
+				hasKimono = true
+			}
+		}
+		if !hasYu || !hasHe || !hasDe || !hasKimono {
+			t.Fatalf("missing expected files in /library/cn/BunnyUmi: %v", gotFiles)
+		}
+	})
+
+	t.Run("multi_video_folder_strip_prefix_guard", func(t *testing.T) {
+		cfg := config.DefaultConfig()
+		cfg.CnLibrary = "/library/cn"
+		cfg.Engine.MinVideoMB = 10
+
+		entry := storage.Entry{ID: "/inbox/cn/BunnyUmi", Name: "BunnyUmi", IsDir: true}
+		files := []storage.Entry{
+			{ID: "/inbox/cn/BunnyUmi/1.mp4", Name: "www.98T.la@BunnyUmi-与国外网黄【Danipapiparejo】8.29号的合拍.mp4", Size: 120 << 20},
+			{ID: "/inbox/cn/BunnyUmi/2.mp4", Name: "www.98T.la@BunnyUmi-和【ASIAXXXTOUR】9.17号的合拍.mp4", Size: 121 << 20},
+			{ID: "/inbox/cn/BunnyUmi/3.mp4", Name: "www.98T.la@BunnyUmi-4k的白虎小穴被【MaximoGarcia】的巨屌撑爆了.mp4", Size: 122 << 20},
+			{ID: "/inbox/cn/BunnyUmi/4.mp4", Name: "www.98T.la@BunnyUmi-和服少女温泉自拍.mp4", Size: 123 << 20},
+			{ID: "/inbox/cn/BunnyUmi/5.mp4", Name: "www.98T.la@BunnyUmi-我的老师第二部.mp4", Size: 124 << 20},
+		}
+
+		plan, err := buildResourcePlan(ctx, entry, files, "cn", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan error = %v", err)
+		}
+		if plan.TargetDir != "/library/cn/BunnyUmi" {
+			t.Fatalf("TargetDir = %q, want /library/cn/BunnyUmi", plan.TargetDir)
+		}
+
+		gotByID := make(map[string]string, len(plan.Moves))
+		for _, mv := range plan.Moves {
+			gotByID[mv.Source.ID] = mv.TargetName
+		}
+		for _, id := range []string{"/inbox/cn/BunnyUmi/1.mp4", "/inbox/cn/BunnyUmi/2.mp4", "/inbox/cn/BunnyUmi/3.mp4"} {
+			if !strings.HasPrefix(gotByID[id], "BunnyUmi") {
+				t.Fatalf("file %s target = %q, want BunnyUmi prefix preserved", id, gotByID[id])
+			}
+		}
+		if gotByID["/inbox/cn/BunnyUmi/4.mp4"] != "和服少女温泉自拍.mp4" {
+			t.Fatalf("和服少女 target = %q, want 和服少女温泉自拍.mp4", gotByID["/inbox/cn/BunnyUmi/4.mp4"])
+		}
+		if gotByID["/inbox/cn/BunnyUmi/5.mp4"] != "我的老师第二部.mp4" {
+			t.Fatalf("我的老师第二部 target = %q, want 我的老师第二部.mp4", gotByID["/inbox/cn/BunnyUmi/5.mp4"])
+		}
+	})
+}

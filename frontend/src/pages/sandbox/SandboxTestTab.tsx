@@ -173,7 +173,7 @@ function SandboxInputCard({
         onChange={(e) => onRawInputsChange(e.target.value)}
         placeholder="每行输入一个文件名或路径"
         aria-label="文件名或路径"
-        className="kk-textarea mono stitch-sandbox-textarea prism-code-panel"
+        className="kk-textarea mono stitch-sandbox-textarea"
       />
 
       <Cluster gap="2" aria-label="文件名示例">

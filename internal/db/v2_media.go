@@ -170,6 +170,7 @@ type MediaFilter struct {
 	MinRating         float64  `json:"min_rating"`
 	HasSubtitle       *bool    `json:"has_subtitle"`
 	Sort              string   `json:"sort,omitempty"`
+	ExcludeFolders    bool     `json:"exclude_folders,omitempty"`
 }
 
 // MediaFolderSummary summarizes media items grouped by normalized target_dir.
@@ -1364,6 +1365,30 @@ func buildMediaWhere(f MediaFilter) (string, []any) {
 		} else {
 			clauses = append(clauses, `m.has_subtitle = 0`)
 		}
+	}
+	if f.ExcludeFolders {
+		clauses = append(clauses, `NOT (
+			TRIM(m.number) = ''
+			AND (
+				(SELECT COUNT(*) FROM media_files mf
+				 WHERE mf.media_item_id = m.id
+				   AND LOWER(TRIM(mf.kind)) IN ('video', 'strm')) > 1
+				OR EXISTS (
+					SELECT 1 FROM media_files mf
+					WHERE mf.media_item_id = m.id
+					  AND LOWER(TRIM(mf.kind)) IN ('video', 'strm')
+					  AND INSTR(REPLACE(TRIM(mf.file_name), '\', '/'), '/') > 0
+				)
+				OR (
+					TRIM(m.primary_file_id) = ''
+					AND NOT EXISTS (
+						SELECT 1 FROM media_files mf
+						WHERE mf.media_item_id = m.id
+						  AND LOWER(TRIM(mf.kind)) IN ('video', 'strm')
+					)
+				)
+			)
+		)`)
 	}
 
 	if len(clauses) == 0 {

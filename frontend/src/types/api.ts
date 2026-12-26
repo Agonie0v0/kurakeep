@@ -484,6 +484,8 @@ export interface InboxFileItem {
   mtime?: number;
 }
 
+export type TargetDirMode = 'direct' | 'nested';
+
 export interface ReviewItem {
   id: number;
   plan_id: number;
@@ -508,6 +510,8 @@ export interface ReviewItem {
   manual_number: string;
   manual_type: string;
   manual_title?: string;
+  manual_target_dir?: string;
+  manual_target_dir_mode?: TargetDirMode | string;
   scraped?: ScrapeResultPayload | null;
   scraped_json?: string;
   preview_target_dir: string;
@@ -527,6 +531,8 @@ export interface InboxTargetItem {
   inbox_ref: string;
   route_hint: RouteMode | string;
   force_route?: boolean;
+  target_dir?: string;
+  target_dir_mode?: TargetDirMode;
   is_dir: boolean;
   size?: number;
   mtime?: number;
@@ -1645,6 +1651,13 @@ export interface DirListResponse {
   items: DirEntryItem[];
 }
 
+export interface DirCreateResponse {
+  ok: boolean;
+  id: string;
+  name: string;
+  parent: string;
+}
+
 export interface LocalDirEntry {
   name: string;
   path: string;
@@ -2416,6 +2429,7 @@ export interface MediaItemsQuery {
   has_subtitle?: boolean;
   min_rating?: number;
   sort?: 'random' | '';
+  exclude_folders?: boolean;
 }
 
 export interface MediaItemsResponse {

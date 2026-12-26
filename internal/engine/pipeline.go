@@ -28,9 +28,32 @@ import (
 )
 
 const (
-	mediaTypeJAV = "jav"
-	mediaTypeCN  = "cn"
+	mediaTypeJAV        = "jav"
+	mediaTypeCN         = "cn"
+	targetDirModeDirect = "direct"
+	targetDirModeNested = "nested"
 )
+
+func normalizeManualTargetDir(dir, mode string) (string, string) {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir == "" {
+		return "", ""
+	}
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case targetDirModeNested:
+		return cleanDir, targetDirModeNested
+	default:
+		return cleanDir, targetDirModeDirect
+	}
+}
+
+func resolvePlanTargetRoot(defaultLibDir string, opts planOptions) (baseDir string, direct bool) {
+	overrideDir, overrideMode := normalizeManualTargetDir(opts.OverrideTargetDir, opts.OverrideTargetDirMode)
+	if overrideDir == "" {
+		return defaultLibDir, false
+	}
+	return overrideDir, overrideMode == targetDirModeDirect
+}
 
 type fileMovePlan struct {
 	Source     storage.Entry `json:"source"`
@@ -166,11 +189,13 @@ type scrapedPayload struct {
 }
 
 type planOptions struct {
-	Article        *articleSource
-	OverrideType   string // "", "jav", "cn", or any configured category ID
-	OverrideNumber string
-	OverrideTitle  string
-	LiveScrape     bool
+	Article               *articleSource
+	OverrideType          string // "", "jav", "cn", or any configured category ID
+	OverrideNumber        string
+	OverrideTitle         string
+	OverrideTargetDir     string
+	OverrideTargetDirMode string
+	LiveScrape            bool
 	ExistingMovie  *metadata.Movie
 	ExistingCands  []metadata.SearchCandidate
 	ScraperEngine  *scraper.Engine
@@ -1239,11 +1264,17 @@ func buildScraperPlan(
 		}
 	}
 
-	plan.RelDir = jav.RenderDir(dirTpl, meta, cfg.Jav)
-	if freeTextScrape && number == "" && (plan.RelDir == "" || plan.RelDir == "unknown") && strings.TrimSpace(meta.Title) != "" {
-		plan.RelDir = jav.RenderDir("{title}", meta, cfg.Jav)
+	baseLibDir, directTarget := resolvePlanTargetRoot(categoryLibraryDirFallback(cfg, cat), opts)
+	if directTarget {
+		plan.RelDir = ""
+		plan.TargetDir = baseLibDir
+	} else {
+		plan.RelDir = jav.RenderDir(dirTpl, meta, cfg.Jav)
+		if freeTextScrape && number == "" && (plan.RelDir == "" || plan.RelDir == "unknown") && strings.TrimSpace(meta.Title) != "" {
+			plan.RelDir = jav.RenderDir("{title}", meta, cfg.Jav)
+		}
+		plan.TargetDir = joinDisplayPath(baseLibDir, plan.RelDir)
 	}
-	plan.TargetDir = joinDisplayPath(categoryLibraryDirFallback(cfg, cat), plan.RelDir)
 
 	usedTargetNames := make(map[string]struct{}, len(keptVideos)+len(subs))
 	videoStemsByPart := make(map[int]string, len(keptVideos))
@@ -1404,8 +1435,14 @@ func buildTPDBPlan(
 		fileTpl = "{studio} - {date} - {title}"
 	}
 
-	plan.RelDir = jav.RenderDir(dirTpl, meta, cfg.Jav)
-	plan.TargetDir = joinDisplayPath(categoryLibraryDirFallback(cfg, cat), plan.RelDir)
+	baseLibDir, directTarget := resolvePlanTargetRoot(categoryLibraryDirFallback(cfg, cat), opts)
+	if directTarget {
+		plan.RelDir = ""
+		plan.TargetDir = baseLibDir
+	} else {
+		plan.RelDir = jav.RenderDir(dirTpl, meta, cfg.Jav)
+		plan.TargetDir = joinDisplayPath(baseLibDir, plan.RelDir)
+	}
 
 	usedTargetNames := make(map[string]struct{}, len(keptVideos)+len(subs))
 	videoStemsByPart := make(map[int]string, len(keptVideos))
@@ -1732,13 +1769,13 @@ func stripRedundantFolderPrefix(cleanedVideoStem, folderTitle string) string {
 	}
 	if fullValidChars >= 2 {
 		if rest, ok := matchNormalizedFolderPrefix(stemRunes, tokens, false); ok {
-			if _, afterEp, hasEp := parseLeadingExplicitEpisode(rest); hasEp && isValidStrippedStem(afterEp) {
+			if _, afterEp, hasEp := parseLeadingExplicitEpisode(rest); hasEp && isValidStrippedStem(afterEp) && !startsWithDanglingChineseParticle(afterEp) {
 				return afterEp
 			}
-			if isValidStrippedStem(rest) {
+			if isValidStrippedStem(rest) && !startsWithDanglingChineseParticle(rest) {
 				return rest
 			}
-			// Full folder title matched but remaining stem is unsafe (e.g. "Nana taipei 1"); do not degrade to first-token strip.
+			// Full folder title matched but remaining stem is unsafe (e.g. "Nana taipei 1" or dangling Chinese particle); do not degrade to first-token strip.
 			return cleanedVideoStem
 		}
 	}
@@ -1761,13 +1798,13 @@ func stripRedundantFolderPrefix(cleanedVideoStem, folderTitle string) string {
 			if allASCII {
 				if len(firstRunes) >= 3 {
 					if _, stop := folderPrefixStopWords[strings.ToLower(first)]; !stop {
-						if rest, ok := matchNormalizedFolderPrefix(stemRunes, []string{first}, false); ok && isValidStrippedStem(rest) {
+						if rest, ok := matchNormalizedFolderPrefix(stemRunes, []string{first}, false); ok && isValidStrippedStem(rest) && !startsWithDanglingChineseParticle(rest) {
 							return rest
 						}
 					}
 				}
 			} else if len(firstRunes) >= 2 {
-				if rest, ok := matchNormalizedFolderPrefix(stemRunes, []string{first}, true); ok && isValidStrippedStem(rest) {
+				if rest, ok := matchNormalizedFolderPrefix(stemRunes, []string{first}, true); ok && isValidStrippedStem(rest) && !startsWithDanglingChineseParticle(rest) {
 					return rest
 				}
 			}
@@ -3375,7 +3412,7 @@ func buildCleanPlan(
 ) (*resourcePlan, error) {
 	plan.MediaType = cat.ID
 	plan.BundledImages = cover.FilterBundledCandidates(files)
-	libDir := categoryLibraryDirFallback(cfg, cat)
+	libDir, directTarget := resolvePlanTargetRoot(categoryLibraryDirFallback(cfg, cat), opts)
 
 	maxLen := cfg.Jav.MaxTitleLen
 	if maxLen <= 0 {
@@ -3473,24 +3510,51 @@ func buildCleanPlan(
 	}
 
 	var sharedSingleVideoTarget string
-	if !entry.IsDir && len(qualifyingVideos) == 1 && manualOverride == "" && strings.TrimSpace(opts.GroupFolderTitle) == "" && len(partMap) < 2 && !titleTranslated {
-		matcher := opts.CleanMatcher
-		if matcher == nil {
-			matcher = newCleanTargetMatcher(nil, cfg, opts.Aliases)
+	if directTarget {
+		if !entry.IsDir && len(qualifyingVideos) == 1 {
+			v := qualifyingVideos[0]
+			ext := filepathExtLower(v.Name)
+			var stem string
+			switch {
+			case manualOverride != "" || plan.AiUsed || titleTranslated:
+				stem = folderTitle
+			case cleaner.HasMeaningfulKeyword(v.Name, cfg.Words, cfg.Words.NormalizeSimplified):
+				stem = sanitizeCNTitle(cleanCNVideoNameWithAliases(v.Name, maxLen, cfg.Words, opts.Aliases, opts.TrackAliasHits, opts.IncrementHit), maxLen)
+			default:
+				stem = folderTitle
+			}
+			if stem == "" {
+				stem = "01"
+			}
+			desired := stem + ext
+			if opts.CleanMatcher != nil {
+				desired = opts.CleanMatcher.ReserveDirectFileName(ctx, libDir, desired)
+			}
+			sharedSingleVideoTarget = desired
 		}
-		matchLibRef := libDir
-		if strings.EqualFold(strings.TrimSpace(plan.OrganizeMode), config.OrganizeModeInplace) {
-			matchLibRef = ""
+		plan.CleanTitle = folderTitle
+		plan.RelDir = ""
+		plan.TargetDir = libDir
+	} else {
+		if !entry.IsDir && len(qualifyingVideos) == 1 && manualOverride == "" && strings.TrimSpace(opts.GroupFolderTitle) == "" && len(partMap) < 2 && !titleTranslated {
+			matcher := opts.CleanMatcher
+			if matcher == nil {
+				matcher = newCleanTargetMatcher(nil, cfg, opts.Aliases)
+			}
+			matchLibRef := libDir
+			if strings.EqualFold(strings.TrimSpace(plan.OrganizeMode), config.OrganizeModeInplace) {
+				matchLibRef = ""
+			}
+			if matchedDir, matchedFile, ok := matcher.ResolveCleanSingleFileTarget(ctx, matchLibRef, entry.Name, folderTitle, maxLen); ok && matchedDir != "" && matchedFile != "" {
+				folderTitle = matchedDir
+				sharedSingleVideoTarget = matchedFile
+			}
 		}
-		if matchedDir, matchedFile, ok := matcher.ResolveCleanSingleFileTarget(ctx, matchLibRef, entry.Name, folderTitle, maxLen); ok && matchedDir != "" && matchedFile != "" {
-			folderTitle = matchedDir
-			sharedSingleVideoTarget = matchedFile
-		}
-	}
 
-	plan.CleanTitle = folderTitle
-	plan.RelDir = folderTitle
-	plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
+		plan.CleanTitle = folderTitle
+		plan.RelDir = folderTitle
+		plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
+	}
 
 	qualIDs := make(map[string]struct{}, len(qualifyingVideos))
 	treeVideos := make([]cleanTreeVideoInput, len(qualifyingVideos))
@@ -3536,6 +3600,39 @@ func buildCleanPlan(
 		trackAliasHits:        opts.TrackAliasHits,
 		incrementHit:          opts.IncrementHit,
 	})
+
+	if directTarget && opts.CleanMatcher != nil && (entry.IsDir || len(qualifyingVideos) > 1) {
+		renamedStems := make(map[string]string)
+		for i := range vidTargets {
+			if cleanMoveSubDir(vidTargets[i].subDir) != "" {
+				continue
+			}
+			origName := vidTargets[i].targetName
+			reservedName := opts.CleanMatcher.ReserveDirectFileName(ctx, libDir, origName)
+			if reservedName != origName {
+				ext := filepathExtLower(origName)
+				oldStem := strings.TrimSuffix(origName, ext)
+				newStem := strings.TrimSuffix(reservedName, filepathExtLower(reservedName))
+				if oldStem != "" && newStem != "" {
+					renamedStems[oldStem] = newStem
+				}
+				vidTargets[i].targetName = reservedName
+				vidTargets[i].targetStem = newStem
+			}
+		}
+		for i := range subTargets {
+			if subTargets[i].superseded || cleanMoveSubDir(subTargets[i].subDir) != "" {
+				continue
+			}
+			for oldStem, newStem := range renamedStems {
+				if strings.HasPrefix(subTargets[i].targetName, oldStem+".") {
+					subTargets[i].targetName = newStem + subTargets[i].targetName[len(oldStem):]
+					break
+				}
+			}
+			subTargets[i].targetName = opts.CleanMatcher.ReserveDirectFileName(ctx, libDir, subTargets[i].targetName)
+		}
+	}
 
 	keptIDs := make(map[string]struct{}, len(vidTargets)+len(subTargets))
 	plan.Moves = make([]fileMovePlan, 0, len(vidTargets)+len(subTargets))
@@ -3592,7 +3689,7 @@ func buildArchivePlan(
 ) (*resourcePlan, error) {
 	plan.MediaType = cat.ID
 	plan.BundledImages = cover.FilterBundledCandidates(files)
-	libDir := categoryLibraryDirFallback(cfg, cat)
+	libDir, directTarget := resolvePlanTargetRoot(categoryLibraryDirFallback(cfg, cat), opts)
 
 	maxLen := cfg.Jav.MaxTitleLen
 	if maxLen <= 0 {
@@ -3618,8 +3715,13 @@ func buildArchivePlan(
 	}
 
 	plan.CleanTitle = archiveTitle
-	plan.RelDir = archiveTitle
-	plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
+	if directTarget {
+		plan.RelDir = ""
+		plan.TargetDir = libDir
+	} else {
+		plan.RelDir = archiveTitle
+		plan.TargetDir = joinDisplayPath(libDir, plan.RelDir)
+	}
 
 	usedNames := make(map[string]struct{}, len(qualifyingVideos)+4)
 	keptIDs := make(map[string]struct{}, len(qualifyingVideos)+4)

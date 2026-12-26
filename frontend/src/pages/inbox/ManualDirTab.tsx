@@ -6,12 +6,14 @@ import {
   FileText,
   Film,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderSearch,
   Play,
   RefreshCw,
   SlidersHorizontal,
   TestTube2,
+  X,
 } from 'lucide-react';
 import { DirPickerDialog } from '../../components/DirPickerDialog';
 import { InlineTaskProgress, useBgTask } from '../../components/InlineTaskProgress';
@@ -42,6 +44,7 @@ import type {
   LogEntry,
   NavPage,
   SystemStatus,
+  TargetDirMode,
 } from '../../types/api';
 import { SegmentedPath, TypeBadge } from './shared';
 
@@ -66,6 +69,18 @@ type ManualExecResult =
 interface DirCrumb {
   ref: string;
   label: string;
+}
+
+const TARGET_DIR_MODE_OPTIONS: readonly { value: TargetDirMode; label: string }[] = [
+  { value: 'direct', label: '直接放入此目录' },
+  { value: 'nested', label: '按规则建子目录' },
+];
+
+function getLastPathSegment(raw: string): string {
+  const trimmed = raw.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return raw.trim();
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1]! : trimmed;
 }
 
 function entryKindBadge(entry: ExplorerEntry) {
@@ -113,6 +128,9 @@ export function ManualDirTab({
   const [listError, setListError] = useState('');
 
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [customTargetDir, setCustomTargetDir] = useState('');
+  const [customTargetDirMode, setCustomTargetDirMode] = useState<TargetDirMode>('direct');
+  const [targetPickerOpen, setTargetPickerOpen] = useState(false);
   const [routeStrategy, setRouteStrategy] = useState<string>('auto');
   const [scrapeEnabled, setScrapeEnabled] = useState(true);
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
@@ -368,6 +386,32 @@ export function ManualDirTab({
     }
   };
 
+  const trimmedTargetDir = customTargetDir.trim();
+  const targetDirModeLabel =
+    customTargetDirMode === 'nested' ? '按规则建子目录' : '直接放入此目录';
+  const targetDirLeaf = trimmedTargetDir ? getLastPathSegment(trimmedTargetDir) : '';
+  const targetPickerInitialRef = useMemo(() => {
+    if (trimmedTargetDir) return trimmedTargetDir;
+    if (routeStrategy !== 'auto') {
+      const catLib = getMeta(routeStrategy).config?.library_dir?.trim();
+      if (catLib) return catLib;
+    }
+    const firstLib = categories.find((c) => c.enabled && c.library_dir?.trim())?.library_dir?.trim();
+    return firstLib || '';
+  }, [trimmedTargetDir, routeStrategy, getMeta, categories]);
+
+  const updateCustomTargetDir = (nextDir: string) => {
+    setCustomTargetDir(nextDir);
+    setExecResult(null);
+    dryPlanIdsRef.current = {};
+  };
+
+  const updateCustomTargetDirMode = (nextMode: TargetDirMode) => {
+    setCustomTargetDirMode(nextMode);
+    setExecResult(null);
+    dryPlanIdsRef.current = {};
+  };
+
   const buildTargets = (): InboxTargetItem[] => {
     const isAuto = routeStrategy === 'auto';
     const inboxRef = resolvedCurrent || currentRef;
@@ -383,6 +427,12 @@ export function ManualDirTab({
       inbox_ref: inboxRef,
       route_hint: isAuto ? 'mixed' : routeStrategy,
       force_route: !isAuto,
+      ...(trimmedTargetDir
+        ? {
+            target_dir: trimmedTargetDir,
+            target_dir_mode: customTargetDirMode,
+          }
+        : {}),
       is_dir: entry.is_dir,
       size: entry.size,
       mtime: entry.mtime,
@@ -633,62 +683,128 @@ export function ManualDirTab({
       {/* 本次手动整理参数栏 */}
       {listData && items.length > 0 ? (
       <section className="stitch-card crystal-lens stitch-card-pad" aria-label="整理选项" inert={Boolean(busyAction)}>
-        <div className="u-flex u-items-center u-between u-gap-3 u-wrap">
-          <div className="u-flex u-items-center u-gap-3 u-wrap">
-            <label className="u-inline-flex u-items-center u-gap-2">
-              <span className="t-label u-nowrap">目标分类</span>
-              <select
-                className="input is-sm u-ctl-md"
-                value={routeStrategy}
-                aria-label="目标分类"
-                data-testid="manual-route-select"
-                onChange={(e) => {
-                  setRouteStrategy(e.target.value);
-                  setExecResult(null);
-                }}
-              >
-                <option value="auto">自动识别</option>
-                {categories.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
-                    {cat.enabled ? '' : ' (已停用)'}
-                  </option>
-                ))}
-              </select>
-            </label>
+        <div className="u-grid u-gap-3">
+          <div className="u-flex u-items-center u-between u-gap-3 u-wrap">
+            <div className="u-flex u-items-center u-gap-3 u-wrap">
+              <label className="u-inline-flex u-items-center u-gap-2">
+                <span className="t-label u-nowrap">目标分类</span>
+                <select
+                  className="input is-sm u-ctl-md"
+                  value={routeStrategy}
+                  aria-label="目标分类"
+                  data-testid="manual-route-select"
+                  onChange={(e) => {
+                    setRouteStrategy(e.target.value);
+                    setExecResult(null);
+                    dryPlanIdsRef.current = {};
+                  }}
+                >
+                  <option value="auto">自动识别</option>
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name}
+                      {cat.enabled ? '' : ' (已停用)'}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-            <Toggle
-              checked={scrapeEnabled}
-              onChange={(next) => {
-                setScrapeEnabled(next);
-                setExecResult(null);
-              }}
-              disabled={busyAction !== null}
-              ariaLabel="在线刮削"
-              label="在线刮削"
-            />
+              <Toggle
+                checked={scrapeEnabled}
+                onChange={(next) => {
+                  setScrapeEnabled(next);
+                  setExecResult(null);
+                  dryPlanIdsRef.current = {};
+                }}
+                disabled={busyAction !== null}
+                ariaLabel="在线刮削"
+                label="在线刮削"
+              />
+            </div>
+
+            <div className="u-flex u-items-center u-gap-2 u-wrap">
+              <Segmented<KindFilter>
+                ariaLabel="按条目类型筛选"
+                value={kindFilter}
+                onChange={setKindFilter}
+                options={[
+                  { value: 'all', label: `全部 ${counts.all}` },
+                  { value: 'dir', label: `目录 ${counts.dirs}` },
+                  { value: 'video', label: `视频 ${counts.videos}` },
+                ]}
+              />
+              <SearchInput
+                size="sm"
+                className="u-ctl-md"
+                inputClassName="u-w-full"
+                value={query}
+                onChange={setQuery}
+                placeholder="搜索文件名…"
+                aria-label="搜索当前目录文件"
+              />
+            </div>
           </div>
 
-          <div className="u-flex u-items-center u-gap-2 u-wrap">
-            <Segmented<KindFilter>
-              ariaLabel="按条目类型筛选"
-              value={kindFilter}
-              onChange={setKindFilter}
-              options={[
-                { value: 'all', label: `全部 ${counts.all}` },
-                { value: 'dir', label: `目录 ${counts.dirs}` },
-                { value: 'video', label: `视频 ${counts.videos}` },
-              ]}
-            />
-            <SearchInput
-              size="sm"
-              className="u-ctl-md"
-              inputClassName="u-w-full"
-              value={query}
-              onChange={setQuery}
-              placeholder="搜索文件名…"
-              aria-label="搜索当前目录文件"
-            />
+          <div className="stitch-target-dir-bar" data-testid="manual-target-dir-bar">
+            <div className="stitch-target-dir-main">
+              <span className="t-label u-nowrap">目标文件夹</span>
+              {trimmedTargetDir ? (
+                <span
+                  className="stitch-target-dir-path is-custom"
+                  title={`${trimmedTargetDir}（${targetDirModeLabel}）`}
+                  data-testid="manual-target-dir-value"
+                >
+                  <FolderInput size={13} aria-hidden="true" className="u-accent u-shrink-0" />
+                  <span className="trunc">{trimmedTargetDir}</span>
+                </span>
+              ) : (
+                <span className="t-meta">按分类默认目标库</span>
+              )}
+            </div>
+
+            <div className="stitch-target-dir-actions">
+              {trimmedTargetDir ? (
+                <>
+                  <Segmented<TargetDirMode>
+                    ariaLabel="目标文件夹整理方式"
+                    value={customTargetDirMode}
+                    onChange={updateCustomTargetDirMode}
+                    options={TARGET_DIR_MODE_OPTIONS}
+                  />
+                  <Button
+                    size="sm"
+                    disabled={busyAction !== null}
+                    data-testid="manual-target-dir-change"
+                    onClick={() => setTargetPickerOpen(true)}
+                  >
+                    <FolderInput size={13} aria-hidden="true" />
+                    更换
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busyAction !== null}
+                    aria-label="恢复按分类默认目标库"
+                    title="恢复按分类默认目标库"
+                    data-testid="manual-target-dir-clear"
+                    onClick={() => updateCustomTargetDir('')}
+                  >
+                    <X size={13} aria-hidden="true" />
+                    恢复默认
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  disabled={busyAction !== null}
+                  data-testid="manual-target-dir-pick"
+                  onClick={() => setTargetPickerOpen(true)}
+                >
+                  <FolderInput size={13} aria-hidden="true" />
+                  选择目标文件夹
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       </section>
@@ -711,6 +827,15 @@ export function ManualDirTab({
             ) : null}
             {routeStrategy !== 'auto' ? (
               <span className="stitch-pill is-warn">{selectedStrategyLabel}</span>
+            ) : null}
+            {trimmedTargetDir ? (
+              <span
+                className="stitch-pill is-brand"
+                title={`${trimmedTargetDir}（${targetDirModeLabel}）`}
+                data-testid="manual-target-dir-pill"
+              >
+                目标: {targetDirLeaf}
+              </span>
             ) : null}
           </div>
 
@@ -1120,6 +1245,19 @@ export function ManualDirTab({
         }}
       />
 
+      <DirPickerDialog
+        open={targetPickerOpen}
+        title="选择目标文件夹"
+        initialRef={targetPickerInitialRef}
+        backend={effectiveBackend}
+        onClose={() => setTargetPickerOpen(false)}
+        onSelect={(picked) => {
+          const clean = picked.trim();
+          if (!clean) return;
+          updateCustomTargetDir(clean);
+        }}
+      />
+
       <ConfirmDialog
         open={confirmLiveOpen}
         title="确认整理"
@@ -1128,7 +1266,11 @@ export function ManualDirTab({
         busyLabel="正在入库…"
         busy={busyAction === 'live'}
         error={confirmLiveError}
-        description={`确定将选中的 ${selectedEntries.length} 项按「${selectedStrategyLabel}」（${scrapeEnabled ? '开启在线刮削' : '关闭在线刮削'}）正式整理入库吗？`}
+        description={
+          trimmedTargetDir
+            ? `确定将选中的 ${selectedEntries.length} 项按「${selectedStrategyLabel}」（${scrapeEnabled ? '开启在线刮削' : '关闭在线刮削'}）整理至目标文件夹「${trimmedTargetDir}」（${targetDirModeLabel}）吗？`
+            : `确定将选中的 ${selectedEntries.length} 项按「${selectedStrategyLabel}」（${scrapeEnabled ? '开启在线刮削' : '关闭在线刮削'}）正式整理入库吗？`
+        }
         onCancel={() => {
           if (busyAction !== 'live') {
             setConfirmLiveOpen(false);

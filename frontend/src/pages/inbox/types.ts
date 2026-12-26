@@ -10,6 +10,7 @@ import type {
   InboxTargetItem,
   ProviderTrace,
   ReviewItem,
+  TargetDirMode,
 } from '../../types/api';
 
 export type InboxTab = 'browse' | 'queue';
@@ -28,6 +29,8 @@ export interface DraftEdit {
   url?: string;
   providers?: string[];
   locked_fields?: string[];
+  target_dir?: string;
+  target_dir_mode?: TargetDirMode;
 }
 
 export interface RescrapeOverride {
@@ -39,6 +42,8 @@ export interface RescrapeOverride {
   providers?: string[];
   locked_fields?: string[];
   title?: string;
+  target_dir?: string;
+  target_dir_mode?: TargetDirMode | '';
 }
 
 export type ReviewFieldTrace = FieldTrace;
@@ -396,6 +401,8 @@ export function getDefaultDraftForReview(
     url: '',
     providers: [],
     locked_fields: extras.lockedFields,
+    target_dir: (item.manual_target_dir || '').trim(),
+    target_dir_mode: item.manual_target_dir_mode === 'nested' ? 'nested' : 'direct',
   };
 }
 
@@ -454,6 +461,16 @@ export function hasPendingReviewEdits(
     normalizeLockedFields(baseline.locked_fields).join('\u0000')
   ) {
     return true;
+  }
+  const draftTargetDir = (draft.target_dir ?? baseline.target_dir ?? '').trim();
+  const baseTargetDir = (baseline.target_dir ?? '').trim();
+  if (draftTargetDir !== baseTargetDir) return true;
+  if (draftTargetDir !== '') {
+    const draftTargetDirMode: TargetDirMode =
+      (draft.target_dir_mode ?? baseline.target_dir_mode) === 'nested' ? 'nested' : 'direct';
+    const baseTargetDirMode: TargetDirMode =
+      baseline.target_dir_mode === 'nested' ? 'nested' : 'direct';
+    if (draftTargetDirMode !== baseTargetDirMode) return true;
   }
   if (isNumberScrape) {
     return (
