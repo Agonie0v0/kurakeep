@@ -718,6 +718,15 @@ function embyStatusBadge(status?: string) {
                   setEmbySummary(next);
                   if (next.serverUrl) setEmbyServerUrl(next.serverUrl);
                 }}
+                onItemMutated={(updated) => {
+                  setDrawerEmbyItem((prev) =>
+                    prev?.id === updated.id ? { ...prev, ...updated } : prev,
+                  );
+                }}
+                onItemDeleted={(deletedId) => {
+                  setDrawerEmbyItem((prev) => (prev?.id === deletedId ? null : prev));
+                  setIndexRefreshNonce((n) => n + 1);
+                }}
               />
             </Suspense>
           </>

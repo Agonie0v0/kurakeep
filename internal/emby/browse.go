@@ -649,7 +649,7 @@ func (c *Client) BrowseItems(ctx context.Context, query BrowseQuery) (BrowseResu
 		params.Set("SortOrder", resolveBrowseSortOrder(query.SortOrder, "Ascending"))
 	} else {
 		params.Set("Recursive", "true")
-		params.Set("IncludeItemTypes", "Movie,Video")
+		params.Set("IncludeItemTypes", "Movie,Video,Series")
 		params.Set("SortBy", resolveBrowseSortBy(query.SortBy, false))
 		params.Set("SortOrder", resolveBrowseSortOrder(query.SortOrder, "Descending"))
 		if pid != "" {

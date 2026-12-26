@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDownWideNarrow,
   ArrowLeft,
@@ -15,15 +16,21 @@ import {
   ChevronLeft,
   ChevronRight,
   Clapperboard,
+  Eye,
+  EyeOff,
   Film,
   Folder,
+  FolderOpen,
   Heart,
+  Info,
   Library,
+  MoreVertical,
   Play,
   RefreshCw,
   ScanLine,
   Settings as SettingsIcon,
   Star,
+  Trash2,
   Tv,
   Users,
   X,
@@ -45,6 +52,14 @@ import {
 } from '../../components/ui';
 import { api, buildEmbyImageUrl } from '../../lib/api';
 import { formatBytes } from '../../lib/format';
+import {
+  EmbyDeleteItemModal,
+  EmbyRefreshMetadataModal,
+  embyDeleteActionLabel,
+  embyItemKindLabel,
+  isEmbyContainerItem,
+  isEmbyDeletableItem,
+} from './EmbyActionModals';
 import { LIBRARY_PAGE_SIZE, LibraryPager } from './LibraryPager';
 import { useLibraryRequest } from './useLibraryRequest';
 import type {
@@ -113,25 +128,12 @@ const ALPHA_KEYS: readonly string[] = [
   'Z',
 ];
 
-const FOLDER_TYPES = new Set([
-  'Folder',
-  'CollectionFolder',
-  'BoxSet',
-  'UserView',
-  'Series',
-  'Season',
-]);
-
 const MEDIA_EXT_RE = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|m2ts|rmvb|iso|strm)$/i;
 
 export function embyEffectiveRating(item: EmbyBrowseItem): number {
   if ((item.user_rating ?? 0) > 0) return item.user_rating!;
   if ((item.community_rating ?? 0) > 0) return Number(item.community_rating!.toFixed(1));
   return 0;
-}
-
-function isEmbyFolder(item: EmbyBrowseItem): boolean {
-  return Boolean(item.is_folder) || (item.type ? FOLDER_TYPES.has(item.type) : false);
 }
 
 function cleanDisplayTitle(raw: string | undefined, fallback: string): string {
@@ -398,12 +400,16 @@ function LibraryViewCard({
   view,
   index,
   section,
+  menuOpen = false,
   onSelect,
+  onOpenMenu,
 }: {
   view: EmbyLibraryView;
   index: number;
   section?: EmbyHomeSection;
+  menuOpen?: boolean;
   onSelect: (viewId: string) => void;
+  onOpenMenu?: (item: EmbyBrowseItem, triggerEl: HTMLElement) => void;
 }) {
   const coverUrl = useMemo(() => {
     if (view.has_primary) return api.buildEmbyImageUrl(view.id, 'Primary', 600);
@@ -455,70 +461,102 @@ function LibraryViewCard({
         ? Film
         : Library;
 
+  const viewAsBrowseItem = useMemo<EmbyBrowseItem>(
+    () => ({
+      id: view.id,
+      name: view.name,
+      type: 'CollectionFolder',
+      is_folder: true,
+      child_count: itemCount,
+      has_primary: view.has_primary,
+      has_backdrop: view.has_backdrop,
+    }),
+    [view.id, view.name, view.has_primary, view.has_backdrop, itemCount],
+  );
+
   return (
-    <button
-      type="button"
-      className="emby-view-card poster-card"
-      data-testid={`emby-home-view-${view.id}`}
-      aria-label={`进入媒体库 ${view.name}${itemCount > 0 ? `（${itemCount} 项）` : ''}`}
-      onClick={() => onSelect(view.id)}
-    >
-      <div className={`emby-view-card-frame emby-view-tone-${toneIdx}${imgLoaded ? ' has-photo' : ''}`}>
-        {showPhoto ? (
-          <OpticVeil mini className="prism-cover-veil">
-            <img
-              ref={imgRef}
-              src={coverUrl}
-              alt={view.name}
-              loading="lazy"
-              decoding="async"
-              referrerPolicy="no-referrer"
-              className={`emby-view-card-img${imgLoaded ? ' is-loaded' : ''}`}
-              onLoad={() => setImgLoaded(true)}
-              onError={() => {
-                setImgLoaded(false);
-                setImgFailed(true);
-              }}
-            />
-          </OpticVeil>
-        ) : null}
-
-        {!imgLoaded ? (
-          collageUrls.length > 0 ? (
-            <div className="emby-view-collage" aria-hidden="true">
-              {collageUrls.map((u, i) => (
-                <div key={u} className={`emby-view-collage-tile tile-${i + 1}`}>
-                  <OpticVeil mini className="prism-cover-veil">
-                    <img src={u} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
-                  </OpticVeil>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="emby-view-glyph" aria-hidden="true">
-              <TypeIcon size={44} strokeWidth={1.35} />
-            </div>
-          )
-        ) : null}
-
-        <div className="emby-view-card-scrim" aria-hidden="true" />
-        <div className="emby-view-card-copy">
-          <div className="emby-view-card-heading">{view.name}</div>
-          <div className="emby-view-card-tag">
-            <span className="emby-view-card-accent" aria-hidden="true" />
-            <span>{collectionTypeBadge(view.collection_type)}</span>
-          </div>
-          {itemCount > 0 ? (
-            <span className="emby-view-card-count tnum">{itemCount} 项</span>
+    <div className="emby-view-card-host">
+      <button
+        type="button"
+        className="emby-view-card poster-card"
+        data-testid={`emby-home-view-${view.id}`}
+        aria-label={`进入媒体库 ${view.name}${itemCount > 0 ? `（${itemCount} 项）` : ''}`}
+        onClick={() => onSelect(view.id)}
+      >
+        <div className={`emby-view-card-frame emby-view-tone-${toneIdx}${imgLoaded ? ' has-photo' : ''}`}>
+          {showPhoto ? (
+            <OpticVeil mini className="prism-cover-veil">
+              <img
+                ref={imgRef}
+                src={coverUrl}
+                alt={view.name}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                className={`emby-view-card-img${imgLoaded ? ' is-loaded' : ''}`}
+                onLoad={() => setImgLoaded(true)}
+                onError={() => {
+                  setImgLoaded(false);
+                  setImgFailed(true);
+                }}
+              />
+            </OpticVeil>
           ) : null}
-        </div>
-      </div>
 
-      <div className="emby-view-card-footer">
-        <span className="emby-view-card-name">{view.name}</span>
-        {itemCount > 0 ? <span className="emby-view-card-sub tnum">{itemCount} 项</span> : null}
-      </div>
-    </button>
+          {!imgLoaded ? (
+            collageUrls.length > 0 ? (
+              <div className="emby-view-collage" aria-hidden="true">
+                {collageUrls.map((u, i) => (
+                  <div key={u} className={`emby-view-collage-tile tile-${i + 1}`}>
+                    <OpticVeil mini className="prism-cover-veil">
+                      <img src={u} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+                    </OpticVeil>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="emby-view-glyph" aria-hidden="true">
+                <TypeIcon size={44} strokeWidth={1.35} />
+              </div>
+            )
+          ) : null}
+
+          <div className="emby-view-card-scrim" aria-hidden="true" />
+          <div className="emby-view-card-copy">
+            <div className="emby-view-card-heading">{view.name}</div>
+            <div className="emby-view-card-tag">
+              <span className="emby-view-card-accent" aria-hidden="true" />
+              <span>{collectionTypeBadge(view.collection_type)}</span>
+            </div>
+            {itemCount > 0 ? (
+              <span className="emby-view-card-count tnum">{itemCount} 项</span>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="emby-view-card-footer">
+          <span className="emby-view-card-name">{view.name}</span>
+          {itemCount > 0 ? <span className="emby-view-card-sub tnum">{itemCount} 项</span> : null}
+        </div>
+      </button>
+
+      {onOpenMenu ? (
+        <button
+          type="button"
+          className="emby-tile-menu-trigger"
+          aria-label={`更多操作：${view.name}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          data-testid={`emby-view-menu-${view.id}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenMenu(viewAsBrowseItem, e.currentTarget);
+          }}
+        >
+          <MoreVertical size={15} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -526,11 +564,15 @@ function LibraryViewCard({
 function ResumeCard({
   item,
   selected,
+  menuOpen = false,
   onOpen,
+  onOpenMenu,
 }: {
   item: EmbyBrowseItem;
   selected: boolean;
+  menuOpen?: boolean;
   onOpen: () => void;
+  onOpenMenu?: (item: EmbyBrowseItem, triggerEl: HTMLElement) => void;
 }) {
   const title = cleanDisplayTitle(item.name || item.original_title, item.id);
   const subLine = buildResumeSubLine(item);
@@ -540,61 +582,346 @@ function ResumeCard({
       : 0;
 
   return (
-    <button
-      type="button"
-      className={`emby-resume-card poster-card${selected ? ' is-selected' : ''}`}
-      data-testid={`emby-resume-card-${item.id}`}
-      aria-label={`继续观看 ${title}`}
-      onClick={onOpen}
-    >
-      <div className="emby-resume-frame">
-        <EmbyMediaCover
-          sources={buildItemCoverSources(item, 'backdrop', 540)}
-          alt={title}
-          seed={item.id}
-          title={title}
-          variant="backdrop"
-          isSeries={Boolean(item.series_name || item.type === 'Episode')}
-        />
-        {item.quality_tier ? (
-          <div className="emby-corner-marks-left">
-            <span className="chip-on-art">{item.quality_tier}</span>
+    <div className={`emby-resume-card-host${onOpenMenu ? ' has-tile-menu' : ''}`}>
+      <button
+        type="button"
+        className={`emby-resume-card poster-card${selected ? ' is-selected' : ''}`}
+        data-testid={`emby-resume-card-${item.id}`}
+        aria-label={`继续观看 ${title}`}
+        onClick={onOpen}
+      >
+        <div className="emby-resume-frame">
+          <EmbyMediaCover
+            sources={buildItemCoverSources(item, 'backdrop', 540)}
+            alt={title}
+            seed={item.id}
+            title={title}
+            variant="backdrop"
+            isSeries={Boolean(item.series_name || item.type === 'Episode')}
+          />
+          {item.quality_tier ? (
+            <div className="emby-corner-marks-left">
+              <span className="chip-on-art">{item.quality_tier}</span>
+            </div>
+          ) : null}
+          <div className="emby-poster-overlay" aria-hidden="true">
+            <span className="emby-poster-play">
+              <Play size={18} fill="currentColor" />
+            </span>
           </div>
-        ) : null}
-        <div className="emby-poster-overlay" aria-hidden="true">
-          <span className="emby-poster-play">
-            <Play size={18} fill="currentColor" />
-          </span>
+          {pct > 0 ? (
+            <div
+              className="emby-resume-progress"
+              role="progressbar"
+              aria-valuenow={pct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={`播放进度 ${pct}%`}
+            >
+              <span className="emby-resume-progress-fill" style={{ width: `${pct}%` }} />
+            </div>
+          ) : null}
         </div>
-        {pct > 0 ? (
-          <div
-            className="emby-resume-progress"
-            role="progressbar"
-            aria-valuenow={pct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-label={`播放进度 ${pct}%`}
-          >
-            <span className="emby-resume-progress-fill" style={{ width: `${pct}%` }} />
+
+        <div className="emby-poster-info">
+          <div className="emby-backdrop-title" title={title}>
+            {title}
           </div>
-        ) : null}
+          <div className="emby-backdrop-sub tnum" title={subLine}>
+            {subLine}
+          </div>
+        </div>
+      </button>
+
+      {onOpenMenu ? (
+        <button
+          type="button"
+          className="emby-tile-menu-trigger"
+          aria-label={`更多操作：${title}`}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          data-testid={`emby-tile-menu-${item.id}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenMenu(item, e.currentTarget);
+          }}
+        >
+          <MoreVertical size={15} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+interface ActionMenuState {
+  item: EmbyBrowseItem;
+  anchorRect: DOMRect;
+  triggerEl: HTMLElement | null;
+  isLibraryView?: boolean;
+}
+
+/** 渲染至 document.body 的 Emby 卡片/表格快捷操作玻璃菜单，避免被横向滚动架 overflow 裁切。 */
+function EmbyActionMenuPortal({
+  menu,
+  busy,
+  onClose,
+  onEnter,
+  onInspect,
+  onScanLibrary,
+  onTogglePlayed,
+  onToggleFavorite,
+  onOpenRefresh,
+  onOpenDelete,
+}: {
+  menu: ActionMenuState;
+  busy: boolean;
+  onClose: () => void;
+  onEnter: (item: EmbyBrowseItem, isLibraryView?: boolean) => void;
+  onInspect: (item: EmbyBrowseItem) => void;
+  onScanLibrary: (libraryId: string, name: string) => void;
+  onTogglePlayed: (item: EmbyBrowseItem) => void;
+  onToggleFavorite: (item: EmbyBrowseItem) => void;
+  onOpenRefresh: (item: EmbyBrowseItem) => void;
+  onOpenDelete: (item: EmbyBrowseItem) => void;
+}) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
+    top: menu.anchorRect.bottom + 6,
+    left: menu.anchorRect.right - 200,
+    ready: false,
+  });
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const margin = 8;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let left = menu.anchorRect.right - rect.width;
+    if (left + rect.width > vw - margin) {
+      left = vw - rect.width - margin;
+    }
+    if (left < margin) left = margin;
+
+    let top = menu.anchorRect.bottom + 6;
+    if (top + rect.height > vh - margin) {
+      const above = menu.anchorRect.top - 6 - rect.height;
+      top = above >= margin ? above : Math.max(margin, vh - rect.height - margin);
+    }
+    setCoords({ top, left, ready: true });
+  }, [menu]);
+
+  useEffect(() => {
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (menuRef.current?.contains(target)) return;
+      if (menu.triggerEl?.contains(target)) return;
+      onClose();
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        if (menu.triggerEl && menu.triggerEl.isConnected) {
+          menu.triggerEl.focus();
+        }
+      }
+    };
+    const handleViewportChange = () => {
+      onClose();
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('scroll', handleViewportChange, true);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', handleViewportChange);
+      window.removeEventListener('scroll', handleViewportChange, true);
+    };
+  }, [menu.triggerEl, onClose]);
+
+  if (typeof document === 'undefined' || !document.body) return null;
+
+  const { item, isLibraryView } = menu;
+  const title = cleanDisplayTitle(item.name || item.original_title, item.id);
+  const kindLabel = embyItemKindLabel(item);
+  const isCollection =
+    Boolean(isLibraryView) ||
+    item.type === 'CollectionFolder' ||
+    item.type === 'UserView';
+  const isContainer = isEmbyContainerItem(item);
+  const deletable = isEmbyDeletableItem(item);
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={`${title} 快捷操作`}
+      data-testid="emby-action-menu"
+      className="emby-action-menu"
+      style={{
+        top: `${coords.top}px`,
+        left: `${coords.left}px`,
+        visibility: coords.ready ? 'visible' : 'hidden',
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="emby-action-menu-header">
+        <span className="emby-action-menu-kind">{kindLabel}</span>
+        <span className="emby-action-menu-title" title={title}>
+          {title}
+        </span>
       </div>
 
-      <div className="emby-poster-info">
-        <div className="emby-backdrop-title" title={title}>
-          {title}
-        </div>
-        <div className="emby-backdrop-sub tnum" title={subLine}>
-          {subLine}
-        </div>
-      </div>
-    </button>
+      {isCollection ? (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="emby-action-menu-item"
+            onClick={() => {
+              onClose();
+              onEnter(item, isLibraryView);
+            }}
+          >
+            <FolderOpen size={15} aria-hidden="true" />
+            <span>进入此分库</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="emby-action-menu-item"
+            disabled={busy}
+            onClick={() => {
+              onClose();
+              onScanLibrary(item.id, title);
+            }}
+          >
+            <ScanLine size={15} aria-hidden="true" />
+            <span>扫描刷新此分库</span>
+          </button>
+        </>
+      ) : (
+        <>
+          {isContainer ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="emby-action-menu-item"
+              data-testid="emby-menu-enter"
+              onClick={() => {
+                onClose();
+                onEnter(item, false);
+              }}
+            >
+              <FolderOpen size={15} aria-hidden="true" />
+              <span>进入查看</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            role="menuitem"
+            className="emby-action-menu-item"
+            data-testid="emby-menu-detail"
+            onClick={() => {
+              onClose();
+              onInspect(item);
+            }}
+          >
+            <Info size={15} aria-hidden="true" />
+            <span>查看详情</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="emby-action-menu-item"
+            disabled={busy}
+            data-testid="emby-menu-toggle-played"
+            onClick={() => {
+              onClose();
+              onTogglePlayed(item);
+            }}
+          >
+            {item.watched ? (
+              <EyeOff size={15} aria-hidden="true" />
+            ) : (
+              <Eye size={15} aria-hidden="true" />
+            )}
+            <span>{item.watched ? '取消已看' : '标为已看'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="emby-action-menu-item"
+            disabled={busy}
+            data-testid="emby-menu-toggle-favorite"
+            onClick={() => {
+              onClose();
+              onToggleFavorite(item);
+            }}
+          >
+            <Heart
+              size={15}
+              fill={item.is_favorite ? 'currentColor' : 'none'}
+              aria-hidden="true"
+            />
+            <span>{item.is_favorite ? '取消收藏' : '添加收藏'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            className="emby-action-menu-item"
+            disabled={busy}
+            data-testid="emby-menu-refresh"
+            onClick={() => {
+              onClose();
+              onOpenRefresh(item);
+            }}
+          >
+            <RefreshCw size={15} aria-hidden="true" />
+            <span>刷新元数据</span>
+          </button>
+
+          {deletable ? (
+            <>
+              <div className="emby-action-menu-sep" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="emby-action-menu-item is-danger"
+                disabled={busy}
+                data-testid="emby-menu-delete"
+                onClick={() => {
+                  onClose();
+                  onOpenDelete(item);
+                }}
+              >
+                <Trash2 size={15} aria-hidden="true" />
+                <span>{embyDeleteActionLabel(item, 'full')}</span>
+              </button>
+            </>
+          ) : null}
+        </>
+      )}
+    </div>,
+    document.body,
   );
 }
 
 interface FolderCrumb {
   id: string;
   name: string;
+  type?: string;
+  item?: EmbyBrowseItem;
 }
 
 export interface EmbySummaryState {
@@ -615,6 +942,8 @@ export interface EmbyBrowserViewProps {
   onNavigate?: (page: NavPage, subTab?: string) => void;
   refreshNonce?: number;
   onSummaryChange?: (summary: EmbySummaryState) => void;
+  onItemMutated?: (updated: EmbyBrowseItem) => void;
+  onItemDeleted?: (itemId: string) => void;
 }
 
 export function EmbyBrowserView({
@@ -627,6 +956,8 @@ export function EmbyBrowserView({
   onNavigate,
   refreshNonce = 0,
   onSummaryChange,
+  onItemMutated,
+  onItemDeleted,
 }: EmbyBrowserViewProps) {
   const [mode, setMode] = useState<EmbyTabMode>(() =>
     query || actorFilter ? 'movies' : 'home',
@@ -646,9 +977,23 @@ export function EmbyBrowserView({
   const [serverUrl, setServerUrl] = useState<string>('');
   const [views, setViews] = useState<EmbyLibraryView[]>([]);
   const [scanningEmby, setScanningEmby] = useState<boolean>(false);
+  const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
+  const [actionMenu, setActionMenu] = useState<ActionMenuState | null>(null);
+  const [refreshModalItem, setRefreshModalItem] = useState<EmbyBrowseItem | null>(null);
+  const [deleteModalItem, setDeleteModalItem] = useState<EmbyBrowseItem | null>(null);
   const [selection, setSelection] = useState({ query, actorFilter });
+  const refreshTimerRef = useRef<number | null>(null);
   const onSummaryRef = useRef(onSummaryChange);
   onSummaryRef.current = onSummaryChange;
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // 外部搜索或在详情抽屉选择演员时，自动切至影片视图并重置页码。
   if (query !== selection.query || actorFilter !== selection.actorFilter) {
@@ -797,31 +1142,171 @@ export function EmbyBrowserView({
     return views.find((v) => v.id === parentId)?.name ?? '';
   }, [views, parentId]);
 
-  const handleScanEmbyLibrary = useCallback(async () => {
-    if (scanningEmby) return;
-    const targetLibraryId = parentId.trim();
-    setScanningEmby(true);
-    try {
-      const res = await api.refreshEmbyLibrary(targetLibraryId || undefined);
-      if (targetLibraryId) {
-        toast.success(
-          '已触发 Emby 分库扫描刷新',
-          selectedViewName
-            ? `分库：${selectedViewName}`
-            : res.message || undefined,
-        );
-      } else {
-        toast.success('已触发 Emby 全库扫描刷新', res.message || undefined);
-      }
-    } catch (err) {
-      toast.error(
-        '触发 Emby 扫描失败',
-        err instanceof Error ? err.message : undefined,
-      );
-    } finally {
-      setScanningEmby(false);
+  const isHomeModeRef = useRef(isHomeMode);
+  isHomeModeRef.current = isHomeMode;
+  const homeReloadRef = useRef(homeReq.reload);
+  homeReloadRef.current = homeReq.reload;
+  const browseReloadRef = useRef(browseReq.reload);
+  browseReloadRef.current = browseReq.reload;
+
+  const reloadActiveView = useCallback(() => {
+    if (isHomeModeRef.current) {
+      homeReloadRef.current();
+    } else {
+      browseReloadRef.current();
     }
-  }, [scanningEmby, parentId, selectedViewName, toast]);
+  }, []);
+
+  const handleScanSingleLibrary = useCallback(
+    async (libraryId: string, libraryName?: string) => {
+      if (scanningEmby) return;
+      const targetId = libraryId.trim();
+      setScanningEmby(true);
+      try {
+        const res = await api.refreshEmbyLibrary(targetId || undefined);
+        if (targetId) {
+          toast.success(
+            '已触发 Emby 分库扫描刷新',
+            libraryName ? `分库：${libraryName}` : res.message || undefined,
+          );
+        } else {
+          toast.success('已触发 Emby 全库扫描刷新', res.message || undefined);
+        }
+      } catch (err) {
+        toast.error(
+          '触发 Emby 扫描失败',
+          err instanceof Error ? err.message : undefined,
+        );
+      } finally {
+        setScanningEmby(false);
+      }
+    },
+    [scanningEmby, toast],
+  );
+
+  const handleScanEmbyLibrary = useCallback(async () => {
+    await handleScanSingleLibrary(parentId, selectedViewName);
+  }, [handleScanSingleLibrary, parentId, selectedViewName]);
+
+  const closeActionMenu = useCallback(() => {
+    setActionMenu(null);
+  }, []);
+
+  const openActionMenu = useCallback(
+    (item: EmbyBrowseItem, triggerEl: HTMLElement, isLibraryView = false) => {
+      setActionMenu((prev) => {
+        if (prev && prev.item.id === item.id && prev.triggerEl === triggerEl) {
+          return null;
+        }
+        return {
+          item,
+          anchorRect: triggerEl.getBoundingClientRect(),
+          triggerEl,
+          isLibraryView,
+        };
+      });
+    },
+    [],
+  );
+
+  const handleQuickTogglePlayed = useCallback(
+    async (item: EmbyBrowseItem) => {
+      if (quickBusyId !== null) return;
+      const nextWatched = !item.watched;
+      setQuickBusyId(item.id);
+      try {
+        const res = await api.setEmbyItemPlayed(item.id, nextWatched);
+        const confirmed = typeof res.played === 'boolean' ? res.played : nextWatched;
+        const updated: EmbyBrowseItem = {
+          ...item,
+          watched: confirmed,
+          ...(confirmed ? { playback_pct: 0 } : {}),
+        };
+        setFolderPath((prev) =>
+          prev.map((crumb) =>
+            crumb.id === item.id
+              ? { ...crumb, item: crumb.item ? { ...crumb.item, ...updated } : updated }
+              : crumb,
+          ),
+        );
+        toast.success(confirmed ? '已标为已看' : '已取消已看');
+        reloadActiveView();
+        onItemMutated?.(updated);
+      } catch (err) {
+        toast.error(
+          nextWatched ? '标为已看失败' : '取消已看失败',
+          err instanceof Error ? err.message : undefined,
+        );
+      } finally {
+        setQuickBusyId(null);
+      }
+    },
+    [quickBusyId, toast, reloadActiveView, onItemMutated],
+  );
+
+  const handleQuickToggleFavorite = useCallback(
+    async (item: EmbyBrowseItem) => {
+      if (quickBusyId !== null) return;
+      const nextFavorite = !item.is_favorite;
+      setQuickBusyId(item.id);
+      try {
+        const res = await api.setEmbyItemFavorite(item.id, nextFavorite);
+        const confirmed =
+          typeof res.favorite === 'boolean' ? res.favorite : nextFavorite;
+        const updated: EmbyBrowseItem = {
+          ...item,
+          is_favorite: confirmed,
+        };
+        setFolderPath((prev) =>
+          prev.map((crumb) =>
+            crumb.id === item.id
+              ? { ...crumb, item: crumb.item ? { ...crumb.item, ...updated } : updated }
+              : crumb,
+          ),
+        );
+        toast.success(confirmed ? '已添加到 Emby 收藏' : '已取消 Emby 收藏');
+        reloadActiveView();
+        onItemMutated?.(updated);
+      } catch (err) {
+        toast.error(
+          nextFavorite ? '收藏失败' : '取消收藏失败',
+          err instanceof Error ? err.message : undefined,
+        );
+      } finally {
+        setQuickBusyId(null);
+      }
+    },
+    [quickBusyId, toast, reloadActiveView, onItemMutated],
+  );
+
+  const handleModalRefreshed = useCallback(
+    (refreshedItem: EmbyBrowseItem) => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null;
+        reloadActiveView();
+        onItemMutated?.(refreshedItem);
+      }, 1500);
+    },
+    [reloadActiveView, onItemMutated],
+  );
+
+  const handleModalDeleted = useCallback(
+    (deletedId: string) => {
+      setActionMenu((prev) => (prev?.item.id === deletedId ? null : prev));
+      const crumbIdx = folderPath.findIndex((c) => c.id === deletedId);
+      if (crumbIdx !== -1) {
+        setFolderPath((prev) => prev.slice(0, crumbIdx));
+        setPage(1);
+      } else {
+        reloadActiveView();
+      }
+      onItemDeleted?.(deletedId);
+    },
+    [folderPath, reloadActiveView, onItemDeleted],
+  );
 
   const sectionByViewId = useMemo(() => {
     const map = new Map<string, EmbyHomeSection>();
@@ -875,8 +1360,12 @@ export function EmbyBrowserView({
   };
 
   const handleOpenItem = (item: EmbyBrowseItem) => {
-    if (isEmbyFolder(item) && item.type !== 'Series') {
-      setFolderPath((prev) => [...prev, { id: item.id, name: item.name || item.id }]);
+    if (isEmbyContainerItem(item)) {
+      const displayName = cleanDisplayTitle(item.name || item.original_title, item.id);
+      setFolderPath((prev) => [
+        ...prev,
+        { id: item.id, name: displayName, type: item.type, item },
+      ]);
       setMode((cur) => (cur === 'table' ? 'table' : 'folders'));
       setPage(1);
       return;
@@ -889,25 +1378,31 @@ export function EmbyBrowserView({
     forcedVariant?: EmbyAspectMode,
     options?: { inShelf?: boolean },
   ) => {
-    const folder = isEmbyFolder(item) && item.type !== 'Series';
+    const container = isEmbyContainerItem(item);
+    const isSeries = item.type === 'Series';
     const tileVariant: 'poster' | 'backdrop' =
-      forcedVariant === 'backdrops' || (!options?.inShelf && mode === 'folders' && folderPath.length === 0)
+      forcedVariant === 'backdrops' ||
+      (!options?.inShelf && mode === 'folders' && folderPath.length === 0)
         ? 'backdrop'
         : 'poster';
     const title = cleanDisplayTitle(item.name || item.original_title, item.id);
-    const subLine = folder
+    const kindLabel = embyItemKindLabel(item);
+    const subLine = container
       ? [
-          item.type === 'CollectionFolder' ? '我的媒体' : '文件夹',
-          typeof item.child_count === 'number' ? `${item.child_count} 项` : '',
+          kindLabel,
+          item.production_year ? String(item.production_year) : '',
+          typeof item.child_count === 'number' && item.child_count > 0
+            ? `${item.child_count} 项`
+            : '',
         ]
           .filter(Boolean)
           .join(' · ')
       : buildPosterSubLine(item, tileVariant);
 
-    const leftBadge = folder
-      ? typeof item.child_count === 'number'
+    const leftBadge = container
+      ? typeof item.child_count === 'number' && item.child_count > 0
         ? `${item.child_count} 项`
-        : '文件夹'
+        : kindLabel
       : item.quality_tier || '';
 
     const corners = (
@@ -934,24 +1429,41 @@ export function EmbyBrowserView({
       </>
     );
 
+    const menuTrigger = (
+      <button
+        type="button"
+        className="emby-tile-menu-trigger"
+        aria-label={`更多操作：${title}`}
+        aria-haspopup="menu"
+        aria-expanded={!actionMenu?.isLibraryView && actionMenu?.item.id === item.id}
+        data-testid={`emby-tile-menu-${item.id}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          openActionMenu(item, e.currentTarget, false);
+        }}
+      >
+        <MoreVertical size={15} aria-hidden="true" />
+      </button>
+    );
+
     return (
       <MediaTile
         key={item.id}
         variant={tileVariant}
         selected={activeDetailId === item.id}
-        isFolder={folder}
+        isFolder={container}
         glowSeed={item.id}
         testId={
-          folder
+          container
             ? `emby-folder-card-${item.id}`
             : tileVariant === 'poster'
               ? `emby-poster-card-${item.id}`
               : `emby-backdrop-card-${item.id}`
         }
         ariaLabel={
-          folder
-            ? `打开 Emby 文件夹 ${title}`
-            : `查看 Emby 影片 ${title} ${tileVariant === 'poster' ? '详情' : '剧照与详情'}`
+          container
+            ? `进入 Emby ${kindLabel} ${title}`
+            : `查看 Emby ${kindLabel} ${title} ${tileVariant === 'poster' ? '详情' : '剧照与详情'}`
         }
         onOpen={() => handleOpenItem(item)}
         cover={
@@ -961,13 +1473,14 @@ export function EmbyBrowserView({
             seed={item.id}
             title={title}
             variant={tileVariant}
-            isFolder={folder}
-            isSeries={item.type === 'Series'}
+            isFolder={container && !isSeries}
+            isSeries={isSeries}
           />
         }
         cornerMarks={corners}
+        overlayActions={menuTrigger}
         rating={embyEffectiveRating(item)}
-        playbackPct={folder ? undefined : item.playback_pct}
+        playbackPct={container ? undefined : item.playback_pct}
         title={title}
         subLine={subLine}
       />
@@ -1147,7 +1660,9 @@ export function EmbyBrowserView({
                       view={v}
                       index={idx}
                       section={sectionByViewId.get(v.id)}
+                      menuOpen={Boolean(actionMenu?.isLibraryView && actionMenu.item.id === v.id)}
                       onSelect={enterLibraryView}
+                      onOpenMenu={(viewItem, el) => openActionMenu(viewItem, el, true)}
                     />
                   ))}
                 </HorizontalShelf>
@@ -1171,7 +1686,9 @@ export function EmbyBrowserView({
                       key={item.id}
                       item={item}
                       selected={activeDetailId === item.id}
+                      menuOpen={!actionMenu?.isLibraryView && actionMenu?.item.id === item.id}
                       onOpen={() => onOpenDetail(item, serverUrl)}
+                      onOpenMenu={(target, el) => openActionMenu(target, el, false)}
                     />
                   ))}
                 </HorizontalShelf>
@@ -1328,12 +1845,15 @@ export function EmbyBrowserView({
               <th>状态</th>
               <th>评分</th>
               <th>路径</th>
+              <th className="emby-table-actions-col">操作</th>
             </tr>
           </thead>
           <tbody>
             {items.map((item) => {
               const title = cleanDisplayTitle(item.name || item.original_title, item.id);
-              const folder = isEmbyFolder(item) && item.type !== 'Series';
+              const container = isEmbyContainerItem(item);
+              const isSeries = item.type === 'Series';
+              const kindLabel = embyItemKindLabel(item);
               const names = Array.isArray(item.actors) ? item.actors : [];
               const rating = embyEffectiveRating(item);
               return (
@@ -1342,7 +1862,11 @@ export function EmbyBrowserView({
                   role="button"
                   tabIndex={0}
                   className={activeDetailId === item.id ? 'is-selected' : undefined}
-                  aria-label={folder ? `打开文件夹 ${title}` : `查看 Emby 影片 ${title} 详情`}
+                  aria-label={
+                    container
+                      ? `进入 ${kindLabel} ${title}`
+                      : `查看 Emby ${kindLabel} ${title} 详情`
+                  }
                   onClick={() => handleOpenItem(item)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -1353,7 +1877,11 @@ export function EmbyBrowserView({
                 >
                   <td>
                     <InlineRow gap="2" className="u-min-w-0">
-                      {folder ? <Folder size={14} aria-hidden="true" /> : null}
+                      {isSeries ? (
+                        <Tv size={14} aria-hidden="true" />
+                      ) : container ? (
+                        <Folder size={14} aria-hidden="true" />
+                      ) : null}
                       <span className="t-item trunc u-max-w-cell-md">{title}</span>
                       {item.original_title && item.original_title !== title ? (
                         <span className="t-meta mono trunc">{item.original_title}</span>
@@ -1370,7 +1898,7 @@ export function EmbyBrowserView({
                       <span className="t-meta">
                         {item.size
                           ? formatBytes(item.size)
-                          : folder && item.child_count
+                          : container && item.child_count
                             ? `${item.child_count} 项`
                             : '—'}
                       </span>
@@ -1380,8 +1908,8 @@ export function EmbyBrowserView({
                     <InlineRow gap="1">
                       {item.watched ? (
                         <span className="badge b-ok">已观看</span>
-                      ) : folder ? (
-                        <span className="badge">目录</span>
+                      ) : container ? (
+                        <span className="badge">{kindLabel}</span>
                       ) : (
                         <span className="badge">未观看</span>
                       )}
@@ -1400,6 +1928,26 @@ export function EmbyBrowserView({
                   </td>
                   <td className="mono t-meta trunc u-max-w-cell-sm" title={item.path || ''}>
                     {item.path || '—'}
+                  </td>
+                  <td
+                    className="emby-table-actions-cell"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      className="emby-table-menu-trigger"
+                      aria-label={`更多操作：${title}`}
+                      aria-haspopup="menu"
+                      aria-expanded={!actionMenu?.isLibraryView && actionMenu?.item.id === item.id}
+                      data-testid={`emby-table-menu-${item.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openActionMenu(item, e.currentTarget, false);
+                      }}
+                    >
+                      <MoreVertical size={15} aria-hidden="true" />
+                    </button>
                   </td>
                 </tr>
               );
@@ -1732,21 +2280,81 @@ export function EmbyBrowserView({
               </span>
             );
           })}
-          {mode === 'table' && inFolderContext ? (
-            <button
-              type="button"
-              className="emby-actor-active-chip u-ml-auto"
-              aria-label="退出当前文件夹"
-              data-testid="emby-exit-folder"
-              onClick={() => {
-                setFolderPath([]);
-                setPage(1);
-              }}
-            >
-              <span>退出目录</span>
-              <X size={12} aria-hidden="true" />
-            </button>
-          ) : null}
+          {folderPath.length > 0 ? (() => {
+            const currentCrumb = folderPath[folderPath.length - 1]!;
+            const currentCrumbItem: EmbyBrowseItem = currentCrumb.item ?? {
+              id: currentCrumb.id,
+              name: currentCrumb.name,
+              type: currentCrumb.type,
+              is_folder: true,
+            };
+            const isCollectionCrumb =
+              currentCrumb.type === 'CollectionFolder' ||
+              currentCrumb.type === 'UserView';
+            return (
+              <div className="emby-crumb-actions" data-testid="emby-crumb-actions">
+                {isCollectionCrumb ? (
+                  <Button
+                    size="sm"
+                    loading={scanningEmby}
+                    disabled={scanningEmby}
+                    data-testid="emby-crumb-scan-btn"
+                    onClick={() =>
+                      void handleScanSingleLibrary(currentCrumb.id, currentCrumb.name)
+                    }
+                  >
+                    {!scanningEmby ? <ScanLine size={13} aria-hidden="true" /> : null}
+                    扫描刷新此分库
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      size="sm"
+                      data-testid="emby-crumb-refresh-btn"
+                      onClick={() => setRefreshModalItem(currentCrumbItem)}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      刷新元数据
+                    </Button>
+                    <Button
+                      size="sm"
+                      data-testid="emby-crumb-detail-btn"
+                      onClick={() => onOpenDetail(currentCrumbItem, serverUrl)}
+                    >
+                      <Info size={13} aria-hidden="true" />
+                      详情
+                    </Button>
+                    {isEmbyDeletableItem(currentCrumbItem) ? (
+                      <Button
+                        size="sm"
+                        className="btn-danger"
+                        data-testid="emby-crumb-delete-btn"
+                        onClick={() => setDeleteModalItem(currentCrumbItem)}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                        {embyDeleteActionLabel(currentCrumbItem, 'crumb')}
+                      </Button>
+                    ) : null}
+                  </>
+                )}
+                {mode === 'table' && inFolderContext ? (
+                  <button
+                    type="button"
+                    className="emby-actor-active-chip"
+                    aria-label="退出当前文件夹"
+                    data-testid="emby-exit-folder"
+                    onClick={() => {
+                      setFolderPath([]);
+                      setPage(1);
+                    }}
+                  >
+                    <span>退出目录</span>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            );
+          })() : null}
         </nav>
       ) : null}
 
@@ -1781,6 +2389,38 @@ export function EmbyBrowserView({
 
       <div aria-busy={activeLoading}>{body}</div>
       {!isHomeMode ? <LibraryPager page={page} total={browseTotal} onChange={setPage} /> : null}
+
+      {actionMenu ? (
+        <EmbyActionMenuPortal
+          menu={actionMenu}
+          busy={quickBusyId === actionMenu.item.id || scanningEmby}
+          onClose={closeActionMenu}
+          onEnter={(target, isView) => {
+            if (isView) enterLibraryView(target.id);
+            else handleOpenItem(target);
+          }}
+          onInspect={(target) => onOpenDetail(target, serverUrl)}
+          onScanLibrary={(libId, libName) => void handleScanSingleLibrary(libId, libName)}
+          onTogglePlayed={(target) => void handleQuickTogglePlayed(target)}
+          onToggleFavorite={(target) => void handleQuickToggleFavorite(target)}
+          onOpenRefresh={(target) => setRefreshModalItem(target)}
+          onOpenDelete={(target) => setDeleteModalItem(target)}
+        />
+      ) : null}
+
+      <EmbyRefreshMetadataModal
+        open={refreshModalItem !== null}
+        item={refreshModalItem}
+        onClose={() => setRefreshModalItem(null)}
+        onRefreshed={handleModalRefreshed}
+      />
+
+      <EmbyDeleteItemModal
+        open={deleteModalItem !== null}
+        item={deleteModalItem}
+        onClose={() => setDeleteModalItem(null)}
+        onDeleted={handleModalDeleted}
+      />
     </>
   );
 }

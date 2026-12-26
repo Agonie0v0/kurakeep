@@ -90,6 +90,7 @@ import type {
   MediaBatchResult,
   MediaDetail,
   MediaFolderSummary,
+  MediaFolderTreeResponse,
   MediaItemMetaUpdate,
   MediaItemsQuery,
   MediaItemsResponse,
@@ -1147,6 +1148,19 @@ export const api = {
       { signal },
     );
   },
+  listMediaFolderTree: (
+    params?: { parent?: string; category_id?: string; root_id?: number },
+    signal?: AbortSignal,
+  ) => {
+    const sp = new URLSearchParams();
+    sp.set('mode', 'tree');
+    if (params?.parent) sp.set('parent', params.parent);
+    if (params?.category_id) sp.set('category_id', params.category_id);
+    if (params?.root_id !== undefined && params.root_id > 0) {
+      sp.set('root_id', String(params.root_id));
+    }
+    return request<MediaFolderTreeResponse>(`/api/media/folders?${sp.toString()}`, { signal });
+  },
   listMediaItems: (params: MediaItemsQuery = {}, signal?: AbortSignal) => {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));
@@ -1154,6 +1168,7 @@ export const api = {
     if (params.root_id !== undefined && params.root_id > 0) sp.set('root_id', String(params.root_id));
     if (params.category_id) sp.set('category_id', params.category_id);
     if (params.folder) sp.set('folder', params.folder);
+    if (params.folder_recursive) sp.set('folder_recursive', 'true');
     if (params.q) sp.set('q', params.q);
     if (params.actor) sp.set('actor', params.actor);
     if (params.tag) sp.set('tag', params.tag);

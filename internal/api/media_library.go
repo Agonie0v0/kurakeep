@@ -285,6 +285,7 @@ func (s *Server) handleListMediaItems(w http.ResponseWriter, r *http.Request) {
 		RootID:           rootID,
 		CategoryID:       strings.TrimSpace(q.Get("category_id")),
 		Folder:           strings.TrimSpace(q.Get("folder")),
+		FolderRecursive:  parseQueryBool(q.Get("folder_recursive")),
 		Query:            strings.TrimSpace(q.Get("q")),
 		Actor:            strings.TrimSpace(q.Get("actor")),
 		Tag:              strings.TrimSpace(q.Get("tag")),
@@ -309,6 +310,60 @@ func (s *Server) handleListMediaItems(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) collectFolderTreeAnchorDirs(ctx context.Context, catID string, rootID int64) []string {
+	var anchors []string
+	seen := make(map[string]struct{})
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		key := strings.ToLower(cleanSlashPath(trimmed))
+		if key == "" {
+			return
+		}
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		anchors = append(anchors, trimmed)
+	}
+
+	normCat := strings.ToLower(strings.TrimSpace(catID))
+	if rootID > 0 {
+		if root, err := s.db.GetLibraryRoot(ctx, rootID); err == nil && root != nil {
+			add(root.RootPath)
+		}
+	}
+
+	if cfg, err := s.db.LoadConfig(ctx); err == nil {
+		if normCat != "" {
+			add(cfg.CategoryLibraryDir(normCat))
+			switch normCat {
+			case "jav":
+				add(cfg.JavLibrary)
+			case "cn":
+				add(cfg.CnLibrary)
+			}
+		} else if rootID == 0 {
+			for _, cat := range cfg.EnabledCategories() {
+				add(cat.LibraryDir)
+			}
+			add(cfg.JavLibrary)
+			add(cfg.CnLibrary)
+		}
+	}
+
+	if rootID == 0 {
+		if roots, err := s.db.ListLibraryRoots(ctx, normCat, ""); err == nil {
+			for _, rt := range roots {
+				add(rt.RootPath)
+			}
+		}
+	}
+	return anchors
+}
+
 func (s *Server) handleListMediaFolders(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	var rootID int64
@@ -320,15 +375,34 @@ func (s *Server) handleListMediaFolders(w http.ResponseWriter, r *http.Request) 
 		}
 		rootID = v
 	}
-	folders, err := s.db.ListMediaFolders(r.Context(), strings.TrimSpace(q.Get("category_id")), rootID)
+	catID := strings.TrimSpace(q.Get("category_id"))
+	mode := strings.ToLower(strings.TrimSpace(q.Get("mode")))
+	if mode != "tree" {
+		folders, err := s.db.ListMediaFolders(r.Context(), catID, rootID)
+		if err != nil {
+			writeLibraryError(w, err)
+			return
+		}
+		if folders == nil {
+			folders = []db.MediaFolderSummary{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"items": folders})
+		return
+	}
+
+	anchorDirs := s.collectFolderTreeAnchorDirs(r.Context(), catID, rootID)
+	res, err := s.db.ListMediaFolderTree(r.Context(), catID, rootID, strings.TrimSpace(q.Get("parent")), anchorDirs)
 	if err != nil {
 		writeLibraryError(w, err)
 		return
 	}
-	if folders == nil {
-		folders = []db.MediaFolderSummary{}
+	if res.Items == nil {
+		res.Items = []db.MediaFolderNode{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": folders})
+	if res.Breadcrumbs == nil {
+		res.Breadcrumbs = []db.MediaFolderBreadcrumb{}
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleGetMediaItem(w http.ResponseWriter, r *http.Request) {

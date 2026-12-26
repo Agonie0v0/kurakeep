@@ -167,6 +167,15 @@ func TestBrowseItemsParsingAndQualityTiers(t *testing.T) {
 					"Width":  640,
 					"Height": 480,
 				},
+				{
+					"Id":             "item-series",
+					"ServerId":       "srv-1",
+					"Name":           "精选系列合集",
+					"Type":           "Series",
+					"ChildCount":     12,
+					"ProductionYear": 2025,
+					"ImageTags":      map[string]string{"Primary": "ser1"},
+				},
 			},
 		})
 	}))
@@ -186,10 +195,10 @@ func TestBrowseItemsParsingAndQualityTiers(t *testing.T) {
 		!strings.Contains(gotQuery, "SearchTerm=SSIS") ||
 		!strings.Contains(gotQuery, "Limit=24") ||
 		!strings.Contains(gotQuery, "StartIndex=10") ||
-		!strings.Contains(gotQuery, "IncludeItemTypes=Movie%2CVideo") {
+		!strings.Contains(gotQuery, "IncludeItemTypes=Movie%2CVideo%2CSeries") {
 		t.Fatalf("unexpected Emby query params: %s", gotQuery)
 	}
-	if res.Total != 42 || len(res.Items) != 4 {
+	if res.Total != 42 || len(res.Items) != 5 {
 		t.Fatalf("res = %+v", res)
 	}
 
@@ -217,6 +226,10 @@ func TestBrowseItemsParsingAndQualityTiers(t *testing.T) {
 	}
 	if res.Items[1].Actors == nil || res.Items[1].Tags == nil {
 		t.Fatalf("Actors/Tags slices must be non-nil: %+v", res.Items[1])
+	}
+	series := res.Items[4]
+	if series.ID != "item-series" || series.Type != "Series" || !series.IsFolder || series.ChildCount != 12 || !series.HasPrimary {
+		t.Fatalf("series item mismatch: %+v", series)
 	}
 }
 
@@ -396,7 +409,8 @@ func TestBrowseFoldersAndRichMetadataFilters(t *testing.T) {
 		t.Fatalf("BrowseItems(movies filtered) error: %v", err)
 	}
 	q1 := seenQueries[1]
-	if !strings.Contains(q1, "Filters=IsFavorite") ||
+	if !strings.Contains(q1, "IncludeItemTypes=Movie%2CVideo%2CSeries") ||
+		!strings.Contains(q1, "Filters=IsFavorite") ||
 		!strings.Contains(q1, "Genres=Drama") ||
 		!strings.Contains(q1, "Person=Jane+Doe") ||
 		!strings.Contains(q1, "NameLessThan=A") ||

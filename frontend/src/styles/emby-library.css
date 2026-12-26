@@ -322,9 +322,12 @@
 
 .emby-poster-card {
   display: grid;
+  grid-template-rows: auto 1fr;
   gap: 0.4375rem;
   align-content: start;
   text-align: left;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   color: inherit;
 }
@@ -493,6 +496,7 @@
 
 .emby-poster-info {
   display: grid;
+  align-content: start;
   gap: 0.125rem;
   min-width: 0;
 }
@@ -501,6 +505,7 @@
   font-size: 0.8125rem;
   font-weight: 600;
   line-height: 1.38;
+  min-height: 2.76em;
   color: var(--ink);
   min-width: 0;
   display: -webkit-box;
@@ -530,9 +535,12 @@
 
 .emby-backdrop-card {
   display: grid;
+  grid-template-rows: auto 1fr;
   gap: 0.4375rem;
   align-content: start;
   text-align: left;
+  width: 100%;
+  height: 100%;
   min-width: 0;
   color: inherit;
 }
@@ -1631,7 +1639,7 @@
 
 .emby-shelf-track {
   display: flex;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 1rem;
   overflow-x: auto;
   overflow-y: visible;
@@ -1686,11 +1694,22 @@
 }
 
 /* ---- 第一层：媒体库横向入口卡片（16:9，参考 SenPlayer/VidHub） ---- */
-.emby-view-card {
+.emby-view-card-host {
+  position: relative;
   flex: 0 0 14.75rem;
   width: 14.75rem;
   scroll-snap-align: start;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.emby-view-card {
+  flex: 1 1 auto;
+  width: 100%;
   display: grid;
+  grid-template-rows: auto 1fr;
+  align-content: start;
   gap: 0.4375rem;
   text-align: left;
   color: inherit;
@@ -1924,11 +1943,22 @@
 }
 
 /* ---- 第二层：继续观看 16:9 剧照行 ---- */
-.emby-resume-card {
+.emby-resume-card-host {
+  position: relative;
   flex: 0 0 17rem;
   width: 17rem;
   scroll-snap-align: start;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.emby-resume-card {
+  flex: 1 1 auto;
+  width: 100%;
   display: grid;
+  grid-template-rows: auto 1fr;
+  align-content: start;
   gap: 0.4375rem;
   text-align: left;
   color: inherit;
@@ -1996,6 +2026,16 @@
   width: 10.25rem;
   scroll-snap-align: start;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.emby-shelf-poster-slot > .emby-tile-host,
+.emby-shelf-poster-slot > .emby-poster-card,
+.emby-shelf-poster-slot > .emby-backdrop-card {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
 }
 
 /* ---- 优雅重构的无封面占位海报卡（明暗模式高对比、柔和渐变、无丑陋黑框文件名） ---- */
@@ -2145,12 +2185,12 @@
     padding-inline: 1rem;
   }
 
-  .emby-view-card {
+  .emby-view-card-host {
     flex-basis: 13rem;
     width: 13rem;
   }
 
-  .emby-resume-card {
+  .emby-resume-card-host {
     flex-basis: 15.25rem;
     width: 15.25rem;
   }
@@ -2174,12 +2214,12 @@
     display: none;
   }
 
-  .emby-view-card {
+  .emby-view-card-host {
     flex-basis: 11.75rem;
     width: 11.75rem;
   }
 
-  .emby-resume-card {
+  .emby-resume-card-host {
     flex-basis: 14rem;
     width: 14rem;
   }
@@ -2615,11 +2655,19 @@
 
 .emby-modal-target {
   display: grid;
-  gap: 0.25rem;
+  gap: 0.3125rem;
   padding: 0.6875rem 0.875rem;
   border-radius: var(--r-ctl);
   background: var(--surface-2);
   border: 1px solid var(--line-soft);
+  min-width: 0;
+}
+
+.emby-modal-target-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.5rem;
   min-width: 0;
 }
 
@@ -2732,5 +2780,266 @@
   .emby-meta-section,
   .emby-spec-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---- Emby 卡片右上角快捷操作按钮、Portal 玻璃操作菜单与面包屑容器操作组 ---- */
+.emby-tile-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.emby-tile-host > .emby-poster-card,
+.emby-tile-host > .emby-backdrop-card {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+}
+
+/* 当卡片挂载了右上角 ⋮ 快捷操作按钮时，已看/收藏角标自动向左让位避免重叠 */
+.emby-tile-host.has-tile-menu .emby-corner-marks,
+.emby-resume-card-host.has-tile-menu .emby-corner-marks {
+  right: 2.5rem;
+}
+
+.emby-tile-menu-trigger {
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
+  z-index: 9;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: oklch(0.14 0.02 260 / 0.62);
+  backdrop-filter: blur(10px) saturate(160%);
+  -webkit-backdrop-filter: blur(10px) saturate(160%);
+  border: 1px solid oklch(1 0 0 / 0.24);
+  color: #ffffff;
+  box-shadow: 0 4px 12px oklch(0 0 0 / 0.28);
+  opacity: 0;
+  transition:
+    opacity 150ms var(--ease),
+    background 140ms var(--ease),
+    border-color 140ms var(--ease),
+    transform 150ms var(--ease);
+}
+
+.emby-tile-host:hover .emby-tile-menu-trigger,
+.emby-tile-host:focus-within .emby-tile-menu-trigger,
+.emby-view-card-host:hover .emby-tile-menu-trigger,
+.emby-view-card-host:focus-within .emby-tile-menu-trigger,
+.emby-resume-card-host:hover .emby-tile-menu-trigger,
+.emby-resume-card-host:focus-within .emby-tile-menu-trigger,
+.emby-tile-menu-trigger[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.emby-tile-menu-trigger:hover,
+.emby-tile-menu-trigger[aria-expanded="true"] {
+  background: oklch(0.16 0.03 260 / 0.86);
+  border-color: color-mix(in oklch, var(--accent) 70%, #ffffff);
+  transform: scale(1.05);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .emby-tile-menu-trigger {
+    opacity: 0.86;
+  }
+}
+
+/* 表格模式行末操作按钮 */
+.emby-table-actions-col,
+.emby-table-actions-cell {
+  width: 3.25rem;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.emby-table-menu-trigger {
+  display: inline-grid;
+  place-items: center;
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  transition: background 130ms var(--ease), color 130ms var(--ease), border-color 130ms var(--ease);
+}
+
+.emby-table-menu-trigger:hover,
+.emby-table-menu-trigger[aria-expanded="true"] {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+/* Portal 悬浮玻璃操作菜单（渲染至 document.body，永不被横向架 overflow 裁切） */
+.emby-action-menu {
+  position: fixed;
+  z-index: 160;
+  min-width: 11.75rem;
+  max-width: min(16.5rem, calc(100vw - 1rem));
+  padding: 0.375rem;
+  border-radius: 0.9375rem;
+  background: var(--prism-lens-strong, var(--surface-solid));
+  backdrop-filter: blur(26px) saturate(190%);
+  -webkit-backdrop-filter: blur(26px) saturate(190%);
+  border: 1px solid var(--prism-border, var(--line));
+  box-shadow:
+    0 18px 44px oklch(0.1 0.02 260 / 0.22),
+    0 4px 12px oklch(0.1 0.02 260 / 0.1),
+    0 0 0 1px var(--prism-hairline, var(--line-soft));
+  display: grid;
+  gap: 0.125rem;
+  animation: emby-menu-in 130ms var(--ease) both;
+}
+
+:root[data-theme="dark"] .emby-action-menu {
+  box-shadow:
+    0 22px 52px oklch(0 0 0 / 0.56),
+    0 0 0 1px var(--prism-hairline-hi, var(--line));
+}
+
+@keyframes emby-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.emby-action-menu-header {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3125rem 0.5625rem 0.375rem;
+  margin-bottom: 0.125rem;
+  border-bottom: 1px solid var(--line-soft);
+  min-width: 0;
+}
+
+.emby-action-menu-kind {
+  flex-shrink: 0;
+  font-size: 0.6875rem;
+  font-weight: 650;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink, var(--accent));
+}
+
+.emby-action-menu-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.emby-action-menu-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.5625rem;
+  min-height: 2.125rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: 0.625rem;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.8125rem;
+  font-weight: 550;
+  text-align: left;
+  transition: background 120ms var(--ease), color 120ms var(--ease);
+}
+
+.emby-action-menu-item svg {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: color 120ms var(--ease);
+}
+
+.emby-action-menu-item:hover:not(:disabled),
+.emby-action-menu-item:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent-ink, var(--accent));
+}
+
+.emby-action-menu-item:hover:not(:disabled) svg,
+.emby-action-menu-item:focus-visible svg {
+  color: var(--accent-ink, var(--accent));
+}
+
+.emby-action-menu-item:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.emby-action-menu-item.is-danger {
+  color: var(--danger);
+}
+
+.emby-action-menu-item.is-danger svg {
+  color: var(--danger);
+}
+
+.emby-action-menu-item.is-danger:hover:not(:disabled),
+.emby-action-menu-item.is-danger:focus-visible {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.emby-action-menu-sep {
+  height: 1px;
+  margin: 0.25rem 0.375rem;
+  background: var(--line-soft);
+}
+
+/* 面包屑栏当前容器操作组 */
+.emby-crumb-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+}
+
+.emby-crumb-actions .btn.btn-danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in oklch, var(--danger) 30%, transparent);
+}
+
+.emby-crumb-actions .btn.btn-danger:hover:not(:disabled) {
+  color: var(--danger);
+  background: color-mix(in oklch, var(--danger) 16%, transparent);
+  border-color: var(--danger);
+}
+
+@media (max-width: 680px) {
+  .emby-crumb-actions {
+    width: 100%;
+    margin-left: 0;
+    padding-top: 0.375rem;
+    border-top: 1px solid var(--line-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .emby-tile-menu-trigger,
+  .emby-action-menu {
+    transition: none;
+    animation: none;
   }
 }

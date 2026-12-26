@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
 	"github.com/go-chi/chi/v5"
@@ -849,5 +850,496 @@ func TestEmbyNativeActionHandlers(t *testing.T) {
 		if !slices.Contains(recorded, want) {
 			t.Fatalf("expected Emby call %q in %v", want, recorded)
 		}
+	}
+}
+
+func TestEmbyDeleteContainersGuardrailsAndSharedDirSafety(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+	actionTS := mountEmbyActionTestRouter(t, env.srv)
+
+	const embyTok = "emby-container-del-token"
+	strmRoot := t.TempDir()
+
+	var deletedEmbyIDs []string
+	itemDetails := map[string]map[string]any{
+		"view-root-cn": {
+			"Id":       "view-root-cn",
+			"Name":     "国产",
+			"Type":     "CollectionFolder",
+			"IsFolder": true,
+			"Path":     "/emby/国产",
+		},
+		"user-view-all": {
+			"Id":       "user-view-all",
+			"Name":     "全部电影",
+			"Type":     "UserView",
+			"IsFolder": true,
+			"Path":     "/emby",
+		},
+		"fld-91tims": {
+			"Id":       "fld-91tims",
+			"Name":     "91Tims原版福利",
+			"Type":     "Folder",
+			"IsFolder": true,
+			"Path":     "/emby/国产/91Tims原版福利",
+		},
+		"series-s1": {
+			"Id":       "series-s1",
+			"Name":     "某合集剧集",
+			"Type":     "Series",
+			"IsFolder": false, // verify isEmbyContainerType detects Series even when IsFolder is false
+			"Path":     "/emby/国产/某合集剧集",
+		},
+		"fld-cat-root": {
+			"Id":       "fld-cat-root",
+			"Name":     "国产分类根",
+			"Type":     "Folder",
+			"IsFolder": true,
+			"Path":     "/emby/国产",
+		},
+		"fld-local-strm-root": {
+			"Id":       "fld-local-strm-root",
+			"Name":     "STRM根目录",
+			"Type":     "Folder",
+			"IsFolder": true,
+			"Path":     strmRoot,
+		},
+		"fld-local-cat-root": {
+			"Id":       "fld-local-cat-root",
+			"Name":     "本地国产根",
+			"Type":     "Folder",
+			"IsFolder": true,
+			"Path":     filepath.Join(strmRoot, "国产"),
+		},
+		"ep-shared-1": {
+			"Id":       "ep-shared-1",
+			"Name":     "EP01",
+			"Type":     "Episode",
+			"IsFolder": false,
+			"Path":     "/emby/国产/共享剧集S01/EP01.strm",
+		},
+	}
+
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != embyTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/Items":
+			id := r.URL.Query().Get("Ids")
+			w.Header().Set("Content-Type", "application/json")
+			if dto, ok := itemDetails[id]; ok {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 1,
+					"Items":            []any{dto},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"TotalRecordCount": 0, "Items": []any{}})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/Items/"):
+			id := strings.TrimPrefix(r.URL.Path, "/Items/")
+			deletedEmbyIDs = append(deletedEmbyIDs, id)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(embySrv.Close)
+
+	if resp, raw := doTestRequest(t, env.client, http.MethodPut, env.httpTS.URL+"/api/config", map[string]any{
+		"cn_library": "/115open/kurakeep/media/国产",
+		"emby": map[string]any{
+			"enabled":  true,
+			"base_url": embySrv.URL,
+			"api_key":  embyTok,
+			"path_mappings": []map[string]string{
+				{"cloud_prefix": "/115open/kurakeep/media/国产", "emby_prefix": "/emby/国产"},
+			},
+		},
+		"strm": map[string]any{
+			"enabled":     true,
+			"output_root": strmRoot,
+			"layout_mode": "preserve_category",
+		},
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 1. Deleting CollectionFolder or UserView is blocked with HTTP 400 and NEVER calls Emby DELETE.
+	for _, viewID := range []string{"view-root-cn", "user-view-all"} {
+		resp, raw := doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/"+viewID, map[string]any{
+			"clean_kurakeep":      true,
+			"delete_cloud_source": true,
+		})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("DELETE %s status=%d body=%s, want 400", viewID, resp.StatusCode, raw)
+		}
+		if !strings.Contains(string(raw), "顶层媒体分库") {
+			t.Fatalf("DELETE %s expected top-level library guard message, body=%s", viewID, raw)
+		}
+	}
+	if len(deletedEmbyIDs) != 0 {
+		t.Fatalf("Emby DELETE must not be called for CollectionFolder/UserView, got %v", deletedEmbyIDs)
+	}
+
+	// 2. Deleting a Folder (91Tims原版福利 with nested 288VIP) cascades KuraKeep DB, local STRM subtree, and cloud dir,
+	//    while leaving sibling 91Tims原版福利2 completely untouched!
+	ctx := context.Background()
+	cnRoot := "/115open/kurakeep/media/国产"
+	dirParent := env.ms.ensurePath(cnRoot + "/91Tims原版福利")
+	dirChild := env.ms.ensurePath(cnRoot + "/91Tims原版福利/288VIP")
+	dirSibling := env.ms.ensurePath(cnRoot + "/91Tims原版福利2")
+	env.ms.addFile(dirParent, "root_clip.mp4", 1024, 1700000000)
+	env.ms.addFile(dirChild, "vip_clip.mp4", 2048, 1700000001)
+	env.ms.addFile(dirSibling, "sibling_clip.mp4", 3072, 1700000002)
+
+	hParent := &db.HistoryItem{
+		Ts: 1700001001, MediaType: "cn", Action: "ingested",
+		OriginalName: "root_clip.mp4", TargetDir: cnRoot + "/91Tims原版福利", TargetDirID: dirParent,
+		KeptFiles: []string{"root_clip.mp4"},
+	}
+	hChild := &db.HistoryItem{
+		Ts: 1700001002, MediaType: "cn", Action: "ingested",
+		OriginalName: "vip_clip.mp4", TargetDir: cnRoot + "/91Tims原版福利/288VIP", TargetDirID: dirChild,
+		KeptFiles: []string{"vip_clip.mp4"},
+	}
+	hSibling := &db.HistoryItem{
+		Ts: 1700001003, MediaType: "cn", Action: "ingested",
+		OriginalName: "sibling_clip.mp4", TargetDir: cnRoot + "/91Tims原版福利2", TargetDirID: dirSibling,
+		KeptFiles: []string{"sibling_clip.mp4"},
+	}
+	for _, h := range []*db.HistoryItem{hParent, hChild, hSibling} {
+		if err := env.db.InsertHistory(ctx, h); err != nil {
+			t.Fatalf("InsertHistory(%s): %v", h.OriginalName, err)
+		}
+	}
+
+	resolveMediaItemForDir := func(targetDir, fallbackKey, title, dirID string, histID int64, embyID string) int64 {
+		t.Helper()
+		if existing, err := env.db.FindMediaItemsByTargetDir(ctx, targetDir); err == nil {
+			for _, it := range existing {
+				if (histID > 0 && it.HistoryID == histID) || (embyID != "" && it.EmbyItemID == embyID) {
+					return it.ID
+				}
+			}
+			if len(existing) == 1 && embyID == "" {
+				return existing[0].ID
+			}
+		}
+		mi := &db.MediaItem{
+			ItemKey:     fallbackKey,
+			CategoryID:  "cn",
+			Title:       title,
+			TargetDir:   targetDir,
+			TargetDirID: dirID,
+			HistoryID:   histID,
+			EmbyItemID:  embyID,
+		}
+		if err := env.db.UpsertMediaItem(ctx, mi); err != nil {
+			t.Fatalf("UpsertMediaItem(%s): %v", mi.ItemKey, err)
+		}
+		return mi.ID
+	}
+
+	miParentID := resolveMediaItemForDir(cnRoot+"/91Tims原版福利", "cn:91tims:root", "root_clip", dirParent, hParent.ID, "")
+	miChildID := resolveMediaItemForDir(cnRoot+"/91Tims原版福利/288VIP", "cn:91tims:vip", "vip_clip", dirChild, hChild.ID, "")
+	miSiblingID := resolveMediaItemForDir(cnRoot+"/91Tims原版福利2", "cn:91tims2:sib", "sibling_clip", dirSibling, hSibling.ID, "")
+
+	// Build local STRM tree under strmRoot/国产/...
+	strmParentDir := filepath.Join(strmRoot, "国产", "91Tims原版福利")
+	strmChildDir := filepath.Join(strmParentDir, "288VIP")
+	strmSiblingDir := filepath.Join(strmRoot, "国产", "91Tims原版福利2")
+	for _, d := range []string{strmChildDir, strmSiblingDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatalf("MkdirAll %s: %v", d, err)
+		}
+	}
+	for _, f := range []string{
+		filepath.Join(strmParentDir, "root_clip.strm"),
+		filepath.Join(strmParentDir, "poster.jpg"),
+		filepath.Join(strmChildDir, "vip_clip.strm"),
+		filepath.Join(strmChildDir, "vip_clip.nfo"),
+		filepath.Join(strmSiblingDir, "sibling_clip.strm"),
+	} {
+		if err := os.WriteFile(f, []byte("test"), 0o644); err != nil {
+			t.Fatalf("WriteFile %s: %v", f, err)
+		}
+	}
+
+	resp, raw := doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/fld-91tims", map[string]any{
+		"clean_kurakeep":      true,
+		"delete_cloud_source": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE fld-91tims status=%d body=%s", resp.StatusCode, raw)
+	}
+	var delResp struct {
+		OK              bool     `json:"ok"`
+		EmbyDeleted     bool     `json:"emby_deleted"`
+		KuraKeepCleaned int      `json:"kurakeep_cleaned"`
+		CloudDeleted    bool     `json:"cloud_deleted"`
+		Warnings        []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(raw, &delResp); err != nil {
+		t.Fatalf("decode fld-91tims resp: %v", err)
+	}
+	if !delResp.OK || !delResp.EmbyDeleted || !delResp.CloudDeleted || delResp.KuraKeepCleaned < 4 || len(delResp.Warnings) != 0 {
+		t.Fatalf("unexpected fld-91tims delete response: %+v", delResp)
+	}
+
+	// Verify parent + child KuraKeep records cleaned; sibling untouched.
+	for _, hid := range []int64{hParent.ID, hChild.ID} {
+		h, err := env.db.GetHistory(ctx, hid)
+		if err != nil || h.Action != "deleted_emby" {
+			t.Fatalf("expected history #%d deleted_emby, got %+v err=%v", hid, h, err)
+		}
+	}
+	if hSib, err := env.db.GetHistory(ctx, hSibling.ID); err != nil || hSib.Action != "ingested" {
+		t.Fatalf("sibling history must stay ingested, got %+v err=%v", hSib, err)
+	}
+	for _, mid := range []int64{miParentID, miChildID} {
+		if _, err := env.db.GetMediaItem(ctx, mid); err == nil {
+			t.Fatalf("expected media_item #%d to be deleted", mid)
+		}
+	}
+	if _, err := env.db.GetMediaItem(ctx, miSiblingID); err != nil {
+		t.Fatalf("sibling media_item must remain intact, err=%v", err)
+	}
+
+	// Verify local STRM subtree removed completely; sibling and category root intact.
+	if _, err := os.Stat(strmParentDir); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to be removed, stat err=%v", strmParentDir, err)
+	}
+	if _, err := os.Stat(filepath.Join(strmSiblingDir, "sibling_clip.strm")); err != nil {
+		t.Fatalf("sibling local strm must remain intact, err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(strmRoot, "国产")); err != nil {
+		t.Fatalf("category root local strm dir must remain intact, err=%v", err)
+	}
+
+	// Verify cloud parent folder removed cleanly (no empty shell left); sibling cloud folder untouched.
+	cloudEntries, err := env.ms.ListDir(ctx, cnRoot)
+	if err != nil {
+		t.Fatalf("ListDir %s: %v", cnRoot, err)
+	}
+	if len(cloudEntries) != 1 || cloudEntries[0].Name != "91Tims原版福利2" {
+		t.Fatalf("expected only sibling cloud dir remaining, got %+v", cloudEntries)
+	}
+
+	// 3. Deleting a Series container (even if IsFolder=false) cascades Season/nested records, STRM, and cloud dir.
+	seriesDir := env.ms.ensurePath(cnRoot + "/某合集剧集")
+	season1Dir := env.ms.ensurePath(cnRoot + "/某合集剧集/Season 01")
+	env.ms.addFile(season1Dir, "S01E01.mp4", 2048, 1700000010)
+	hSeries := &db.HistoryItem{
+		Ts: 1700002001, MediaType: "cn", Action: "ingested",
+		OriginalName: "S01E01.mp4", TargetDir: cnRoot + "/某合集剧集/Season 01", TargetDirID: season1Dir,
+		KeptFiles: []string{"S01E01.mp4"},
+	}
+	if err := env.db.InsertHistory(ctx, hSeries); err != nil {
+		t.Fatalf("InsertHistory series: %v", err)
+	}
+	miSeriesID := resolveMediaItemForDir(cnRoot+"/某合集剧集/Season 01", "cn:series:s01e01", "S01E01", season1Dir, hSeries.ID, "")
+	strmSeriesDir := filepath.Join(strmRoot, "国产", "某合集剧集")
+	if err := os.MkdirAll(filepath.Join(strmSeriesDir, "Season 01"), 0o755); err != nil {
+		t.Fatalf("MkdirAll series strm: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(strmSeriesDir, "Season 01", "S01E01.strm"), []byte("play"), 0o644); err != nil {
+		t.Fatalf("WriteFile series strm: %v", err)
+	}
+	_ = seriesDir
+
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/series-s1", map[string]any{
+		"clean_kurakeep":      true,
+		"delete_cloud_source": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE series-s1 status=%d body=%s", resp.StatusCode, raw)
+	}
+	if err := json.Unmarshal(raw, &delResp); err != nil || !delResp.OK || !delResp.CloudDeleted || delResp.KuraKeepCleaned < 2 {
+		t.Fatalf("unexpected series-s1 delete resp: %+v err=%v", delResp, err)
+	}
+	if _, err := os.Stat(strmSeriesDir); !os.IsNotExist(err) {
+		t.Fatalf("expected series local strm dir %s removed, stat err=%v", strmSeriesDir, err)
+	}
+	if _, err := env.db.GetMediaItem(ctx, miSeriesID); err == nil {
+		t.Fatalf("expected series media_item deleted")
+	}
+	if entries, err := env.ms.ListDir(ctx, cnRoot); err != nil || len(entries) != 1 || entries[0].Name != "91Tims原版福利2" {
+		t.Fatalf("expected cloud series dir %s to be deleted, remaining=%+v err=%v", cnRoot+"/某合集剧集", entries, err)
+	}
+
+	// 4. Protected category roots & STRM OutputRoot cannot be deleted on either local STRM or cloud storage.
+	for _, tc := range []struct {
+		itemID      string
+		deleteCloud bool
+	}{
+		{itemID: "fld-cat-root", deleteCloud: true},
+		{itemID: "fld-local-strm-root", deleteCloud: false},
+		{itemID: "fld-local-cat-root", deleteCloud: false},
+	} {
+		resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/"+tc.itemID, map[string]any{
+			"clean_kurakeep":      true,
+			"delete_cloud_source": tc.deleteCloud,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("DELETE %s status=%d body=%s", tc.itemID, resp.StatusCode, raw)
+		}
+		delResp = struct {
+			OK              bool     `json:"ok"`
+			EmbyDeleted     bool     `json:"emby_deleted"`
+			KuraKeepCleaned int      `json:"kurakeep_cleaned"`
+			CloudDeleted    bool     `json:"cloud_deleted"`
+			Warnings        []string `json:"warnings"`
+		}{}
+		if err := json.Unmarshal(raw, &delResp); err != nil {
+			t.Fatalf("decode %s resp: %v", tc.itemID, err)
+		}
+		if delResp.CloudDeleted || !strings.Contains(strings.Join(delResp.Warnings, ";"), "安全防护") {
+			t.Fatalf("expected %s to be blocked by safety guardrail, got %+v", tc.itemID, delResp)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(strmSiblingDir, "sibling_clip.strm")); err != nil {
+		t.Fatalf("protected root guard failed: sibling strm missing, err=%v", err)
+	}
+	if entries, err := env.ms.ListDir(ctx, cnRoot); err != nil || len(entries) != 1 || entries[0].Name != "91Tims原版福利2" {
+		t.Fatalf("protected cloud root guard failed: entries=%+v err=%v", entries, err)
+	}
+
+	// 5. Deleting a single Episode in a multi-episode shared directory removes ONLY that episode across DB/STRM/cloud.
+	sharedCloudDir := env.ms.ensurePath(cnRoot + "/共享剧集S01")
+	env.ms.addFile(sharedCloudDir, "EP01.mp4", 1024, 1700000100)
+	env.ms.addFile(sharedCloudDir, "EP02.mp4", 2048, 1700000101)
+
+	hEp1 := &db.HistoryItem{
+		Ts: 1700003001, MediaType: "cn", Action: "ingested",
+		OriginalName: "EP01.mp4", TargetDir: cnRoot + "/共享剧集S01", TargetDirID: sharedCloudDir,
+		KeptFiles: []string{"EP01.mp4"}, EmbyItemID: "ep-shared-1",
+	}
+	hEp2 := &db.HistoryItem{
+		Ts: 1700003002, MediaType: "cn", Action: "ingested",
+		OriginalName: "EP02.mp4", TargetDir: cnRoot + "/共享剧集S01", TargetDirID: sharedCloudDir,
+		KeptFiles: []string{"EP02.mp4"}, EmbyItemID: "ep-shared-2",
+	}
+	for _, h := range []*db.HistoryItem{hEp1, hEp2} {
+		if err := env.db.InsertHistory(ctx, h); err != nil {
+			t.Fatalf("InsertHistory(%s): %v", h.OriginalName, err)
+		}
+	}
+	miEp1ID := resolveMediaItemForDir(cnRoot+"/共享剧集S01", "cn:shared:ep01", "EP01", sharedCloudDir, hEp1.ID, "ep-shared-1")
+	miEp2ID := resolveMediaItemForDir(cnRoot+"/共享剧集S01", "cn:shared:ep02", "EP02", sharedCloudDir, hEp2.ID, "ep-shared-2")
+	if err := env.db.UpsertMediaFile(ctx, &db.MediaFile{MediaItemID: miEp1ID, Kind: "video", FileName: "EP01.mp4", FilePath: cnRoot + "/共享剧集S01/EP01.mp4"}); err != nil {
+		t.Fatalf("UpsertMediaFile ep1: %v", err)
+	}
+	if err := env.db.UpsertMediaFile(ctx, &db.MediaFile{MediaItemID: miEp2ID, Kind: "video", FileName: "EP02.mp4", FilePath: cnRoot + "/共享剧集S01/EP02.mp4"}); err != nil {
+		t.Fatalf("UpsertMediaFile ep2: %v", err)
+	}
+
+	sharedStrmDir := filepath.Join(strmRoot, "国产", "共享剧集S01")
+	if err := os.MkdirAll(sharedStrmDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll sharedStrmDir: %v", err)
+	}
+	ep1Strm := filepath.Join(sharedStrmDir, "EP01.strm")
+	ep2Strm := filepath.Join(sharedStrmDir, "EP02.strm")
+	if err := os.WriteFile(ep1Strm, []byte("ep1"), 0o644); err != nil {
+		t.Fatalf("WriteFile ep1Strm: %v", err)
+	}
+	if err := os.WriteFile(ep2Strm, []byte("ep2"), 0o644); err != nil {
+		t.Fatalf("WriteFile ep2Strm: %v", err)
+	}
+
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/ep-shared-1", map[string]any{
+		"clean_kurakeep":      true,
+		"delete_cloud_source": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE ep-shared-1 status=%d body=%s", resp.StatusCode, raw)
+	}
+	if err := json.Unmarshal(raw, &delResp); err != nil || !delResp.OK || !delResp.CloudDeleted {
+		t.Fatalf("unexpected ep-shared-1 delete resp: %+v err=%v", delResp, err)
+	}
+
+	// EP01 removed across DB, STRM, and cloud; EP02 completely intact across DB, STRM, and cloud!
+	if _, err := env.db.GetMediaItem(ctx, miEp1ID); err == nil {
+		t.Fatalf("expected miEp1 deleted")
+	}
+	if _, err := env.db.GetMediaItem(ctx, miEp2ID); err != nil {
+		t.Fatalf("expected miEp2 intact, err=%v", err)
+	}
+	if gotH1, err := env.db.GetHistory(ctx, hEp1.ID); err != nil || gotH1.Action != "deleted_emby" {
+		t.Fatalf("expected hEp1 deleted_emby, got %+v err=%v", gotH1, err)
+	}
+	if gotH2, err := env.db.GetHistory(ctx, hEp2.ID); err != nil || gotH2.Action != "ingested" {
+		t.Fatalf("expected hEp2 still ingested, got %+v err=%v", gotH2, err)
+	}
+	if _, err := os.Stat(ep1Strm); !os.IsNotExist(err) {
+		t.Fatalf("expected ep1Strm deleted, stat err=%v", err)
+	}
+	if _, err := os.Stat(ep2Strm); err != nil {
+		t.Fatalf("expected ep2Strm intact, err=%v", err)
+	}
+	remShared, err := env.ms.ListDir(ctx, sharedCloudDir)
+	if err != nil {
+		t.Fatalf("ListDir sharedCloudDir: %v", err)
+	}
+	if len(remShared) != 1 || remShared[0].Name != "EP02.mp4" {
+		t.Fatalf("expected only EP02.mp4 remaining in shared cloud dir, got %+v", remShared)
+	}
+}
+
+func TestIsProtectedLocalStrmDir(t *testing.T) {
+	root := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.JavLibrary = "/115/日区"
+	cfg.CnLibrary = "/115/国产"
+	cfg.Strm.OutputRoot = root
+	cfg.Strm.LayoutMode = config.StrmLayoutPreserveCategory
+	cfg.Strm.ExtraSyncDirs = []config.StrmExtraSyncDir{
+		{ID: "e1", Name: "Extra", CloudDir: "/115/extra", LocalSubdir: "special/extra", Enabled: true},
+	}
+	cfg.Strm.PrefixRules = []config.StrmPrefixRule{
+		{CloudPrefix: "/115/vip", LocalSubdir: "vip_root"},
+	}
+	cfg.Normalize()
+
+	// Protected: output root itself, outside paths, category roots, top-level depth<2, extra/prefix roots & ancestors.
+	for _, p := range []string{
+		root,
+		filepath.Dir(root),
+		filepath.Join(root, "国产"),
+		filepath.Join(root, "日区"),
+		filepath.Join(root, "jav"),
+		filepath.Join(root, "cn"),
+		filepath.Join(root, "unconfigured_top_level"),
+		filepath.Join(root, "special"),
+		filepath.Join(root, "special", "extra"),
+		filepath.Join(root, "vip_root"),
+	} {
+		if !isProtectedLocalStrmDir(cfg, root, p) {
+			t.Fatalf("expected %q to be protected under %q", p, root)
+		}
+	}
+
+	// Allowed: concrete collection/series subdirs at depth >= 2 outside protected roots.
+	for _, p := range []string{
+		filepath.Join(root, "国产", "91Tims原版福利"),
+		filepath.Join(root, "国产", "91Tims原版福利", "288VIP"),
+		filepath.Join(root, "special", "extra", "CollectionA"),
+		filepath.Join(root, "vip_root", "SeriesB"),
+	} {
+		if isProtectedLocalStrmDir(cfg, root, p) {
+			t.Fatalf("expected %q NOT to be protected under %q", p, root)
+		}
+	}
+
+	// flat_legacy still blocks configured category roots while allowing non-root leaf dirs.
+	flatCfg := cfg.Clone()
+	flatCfg.Strm.LayoutMode = config.StrmLayoutFlatLegacy
+	if !isProtectedLocalStrmDir(flatCfg, root, filepath.Join(root, "国产")) {
+		t.Fatalf("expected category root to remain protected in flat_legacy")
+	}
+	if isProtectedLocalStrmDir(flatCfg, root, filepath.Join(root, "91Tims原版福利")) {
+		t.Fatalf("expected concrete folder to be allowed in flat_legacy")
 	}
 }

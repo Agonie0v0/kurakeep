@@ -550,6 +550,407 @@
   cursor: pointer;
 }
 
+/* ---- 媒体库工具栏：索引目录选择框宽度限制 ---- */
+.input.emby-filter-select.media-root-select {
+  max-width: 14rem;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+/* ---- 层级文件夹视图：面包屑导航与上下文工具 ---- */
+.media-folder-breadcrumbs {
+  justify-content: space-between;
+  row-gap: 0.5rem;
+  column-gap: 0.75rem;
+}
+
+.media-folder-crumbs-left {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.media-folder-crumb-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.media-folder-crumb-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 18rem;
+}
+
+.media-folder-crumbs-right {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.media-folder-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 1.75rem;
+  padding: 0 0.625rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: var(--fs-meta);
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.media-folder-scope-btn:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.media-folder-scope-btn.is-recursive {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-ink, var(--accent));
+}
+
+.media-folder-expand-btn {
+  color: var(--accent-ink, var(--accent));
+  font-weight: 600;
+}
+
+/* ---- 层级文件夹视图：小节标题 ---- */
+.media-folder-section-head {
+  display: flex;
+  align-items: center;
+  gap: 0.4375rem;
+  padding: 1rem 1.25rem 0;
+  color: var(--ink);
+  font-size: 0.875rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.media-folder-section-head svg {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.media-folder-section-head.is-movies {
+  border-top: 1px solid var(--prism-hairline, var(--line-soft));
+  padding-top: 1.125rem;
+}
+
+.media-folder-section-head + .media-folder-grid,
+.media-folder-section-head + .emby-poster-grid {
+  padding-top: 0.75rem;
+}
+
+/* ---- Emby 风格 16:9 文件夹卡片网格 ---- */
+.media-folder-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: 1.125rem;
+  padding: 1.25rem;
+}
+
+.media-folder-card {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  align-content: start;
+  text-align: left;
+  min-width: 0;
+  color: inherit;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--prism-lens, var(--content-bg));
+  border: 1px solid var(--prism-border, var(--content-border));
+  box-shadow: var(--prism-shadow, var(--shadow-sm));
+  transition:
+    transform 220ms var(--prism-ease, var(--ease)),
+    box-shadow 240ms var(--prism-ease, var(--ease)),
+    border-color 180ms var(--ease);
+}
+
+:root[data-theme="dark"] .media-folder-card {
+  border-color: var(--prism-hairline-hi, var(--content-border));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .media-folder-card:hover {
+    transform: translateY(-3px);
+    border-color: var(--accent-line);
+    box-shadow:
+      0 18px 40px rgba(15, 23, 42, 0.16),
+      0 0 0 1px var(--accent-soft);
+  }
+}
+
+.media-folder-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.media-folder-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* 8 套柔和渐变底色（明暗主题均保持高对比质感） */
+.media-folder-tone-1 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.66 0.12 178 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.5 0.11 182), oklch(0.32 0.07 195));
+}
+
+.media-folder-tone-2 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.76 0.14 96 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.6 0.13 94), oklch(0.38 0.08 82));
+}
+
+.media-folder-tone-3 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.68 0.14 142 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.52 0.12 140), oklch(0.32 0.07 152));
+}
+
+.media-folder-tone-4 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.68 0.15 36 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.54 0.14 34), oklch(0.33 0.08 24));
+}
+
+.media-folder-tone-5 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.66 0.15 268 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.5 0.14 268), oklch(0.31 0.08 278));
+}
+
+.media-folder-tone-6 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.66 0.14 338 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.5 0.13 336), oklch(0.31 0.08 320));
+}
+
+.media-folder-tone-7 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.66 0.13 232 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.5 0.12 234), oklch(0.3 0.07 245));
+}
+
+.media-folder-tone-8 {
+  background: radial-gradient(circle at 22% 20%, oklch(0.7 0.12 162 / 0.85), transparent 62%),
+    linear-gradient(135deg, oklch(0.52 0.11 164), oklch(0.32 0.06 178));
+}
+
+.media-folder-glyph {
+  position: absolute;
+  right: 1rem;
+  bottom: 0.75rem;
+  z-index: 0;
+  color: oklch(1 0 0 / 0.22);
+  pointer-events: none;
+  transform: rotate(-8deg);
+}
+
+/* 右侧斜向微缩海报拼贴（最多 4 张，受全站 OpticVeil 隐私遮罩保护） */
+.media-folder-collage {
+  position: absolute;
+  top: -0.75rem;
+  right: -0.625rem;
+  bottom: -0.75rem;
+  z-index: 1;
+  width: 56%;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 0.375rem;
+  transform: rotate(-12deg);
+  transform-origin: center;
+  pointer-events: none;
+  opacity: 0.94;
+  transition: transform 280ms var(--prism-ease, var(--ease));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .media-folder-card:hover .media-folder-collage {
+    transform: rotate(-10deg) scale(1.03);
+  }
+}
+
+.media-folder-collage-tile {
+  position: relative;
+  border-radius: 0.4375rem;
+  overflow: hidden;
+  background: oklch(0.16 0.02 260 / 0.28);
+  box-shadow: 0 5px 12px oklch(0 0 0 / 0.34);
+  aspect-ratio: 2 / 3;
+  opacity: 0;
+  transition: opacity 200ms var(--ease);
+}
+
+.media-folder-collage-tile.is-loaded {
+  opacity: 1;
+}
+
+.media-folder-collage-tile.tile-2,
+.media-folder-collage-tile.tile-4 {
+  transform: translateY(0.5rem);
+}
+
+.media-folder-collage-tile img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0;
+  transition:
+    opacity 200ms var(--ease),
+    filter 260ms var(--prism-ease, var(--ease)),
+    transform 300ms var(--prism-ease, var(--ease));
+}
+
+.media-folder-collage-tile img.is-loaded {
+  opacity: 1;
+}
+
+.media-folder-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: linear-gradient(
+    96deg,
+    oklch(0.11 0.02 260 / 0.72) 0%,
+    oklch(0.11 0.02 260 / 0.4) 52%,
+    oklch(0.11 0.02 260 / 0.06) 86%
+  );
+}
+
+.media-folder-copy {
+  position: relative;
+  z-index: 3;
+  height: 100%;
+  padding: 0.875rem 1rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 0.375rem;
+  max-width: 72%;
+  color: #ffffff;
+}
+
+.media-folder-icon-badge {
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.5rem;
+  display: grid;
+  place-items: center;
+  background: oklch(1 0 0 / 0.16);
+  border: 1px solid oklch(1 0 0 / 0.24);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.media-folder-heading {
+  font-size: 1.0625rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  text-shadow: 0 1px 6px oklch(0 0 0 / 0.38);
+  max-width: 100%;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.media-folder-badges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3125rem;
+  margin-top: 0.125rem;
+}
+
+.media-folder-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  background: oklch(0.12 0.02 260 / 0.48);
+  border: 1px solid oklch(1 0 0 / 0.2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: oklch(1 0 0 / 0.94);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.media-folder-pill.is-sub {
+  background: oklch(1 0 0 / 0.16);
+  border-color: oklch(1 0 0 / 0.24);
+}
+
+.media-folder-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.625rem 0.75rem 0.75rem;
+  background: var(--prism-lens-strong, var(--content-bg));
+  border-top: 1px solid var(--prism-hairline, var(--line-soft));
+  min-width: 0;
+}
+
+.media-folder-name {
+  font-size: 0.84375rem;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.media-folder-sub {
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@container (min-width: 112rem) {
+  .media-folder-grid {
+    grid-template-columns: repeat(auto-fill, minmax(19.5rem, 1fr));
+    gap: 1.25rem;
+  }
+}
+
+@media (max-width: 900px) {
+  .media-folder-grid {
+    grid-template-columns: repeat(auto-fill, minmax(14.5rem, 1fr));
+    gap: 0.875rem;
+    padding: 1rem;
+  }
+
+  .media-folder-section-head {
+    padding-inline: 1rem;
+  }
+}
+
 @media (max-width: 700px) {
   .media-field-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -572,5 +973,63 @@
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 215px), 1fr));
     gap: 0.75rem;
     padding: 0.875rem;
+  }
+
+  .input.emby-filter-select.media-root-select {
+    max-width: 100%;
+  }
+
+  .media-folder-crumb-text {
+    max-width: 12rem;
+  }
+}
+
+@media (max-width: 600px) {
+  .media-folder-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    padding: 0.875rem;
+  }
+
+  .media-folder-section-head {
+    padding-inline: 0.875rem;
+  }
+
+  .media-folder-copy {
+    padding: 0.625rem 0.75rem;
+    gap: 0.25rem;
+    max-width: 84%;
+  }
+
+  .media-folder-icon-badge {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+
+  .media-folder-heading {
+    font-size: 0.9375rem;
+  }
+
+  .media-folder-crumbs-right {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 440px) {
+  .media-folder-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media-folder-card,
+  .media-folder-collage,
+  .media-folder-collage-tile,
+  .media-folder-collage-tile img {
+    transition: none;
+  }
+
+  .media-folder-card:hover .media-folder-collage {
+    transform: rotate(-12deg);
   }
 }

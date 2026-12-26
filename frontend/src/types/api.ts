@@ -2342,12 +2342,47 @@ export interface MediaFolderSummary {
   count: number;
 }
 
+export interface MediaFolderPreviewItem {
+  id: number;
+  history_id?: number;
+  emby_item_id?: string;
+}
+
+export interface MediaFolderNode {
+  path: string;
+  name: string;
+  category_id?: string;
+  /** 该目录及其子目录下的递归影片总数 */
+  count: number;
+  /** 直接位于当前目录下的影片数 */
+  direct_count: number;
+  /** 直接子文件夹数 */
+  child_folder_count: number;
+  /** 是否存在下级子文件夹 */
+  has_children: boolean;
+  /** 用于文件夹卡片封面拼贴的代表影片（最多 4 项） */
+  preview_items?: MediaFolderPreviewItem[];
+}
+
+export interface MediaFolderBreadcrumb {
+  path: string;
+  name: string;
+}
+
+export interface MediaFolderTreeResponse {
+  items: MediaFolderNode[];
+  parent: string;
+  breadcrumbs: MediaFolderBreadcrumb[];
+  direct_item_count: number;
+}
+
 export interface MediaItemsQuery {
   page?: number;
   page_size?: number;
   root_id?: number;
   category_id?: string;
   folder?: string;
+  folder_recursive?: boolean;
   q?: string;
   actor?: string;
   tag?: string;

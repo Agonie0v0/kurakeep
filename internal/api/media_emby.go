@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -563,20 +564,30 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// a) Best-effort fetch item detail before deleting so we have path/name for KuraKeep & cloud matching.
+	// a) Best-effort fetch item detail before deleting so we have path/name/type for guardrails & matching.
 	var (
 		embyPath string
 		itemName string
+		itemType string
 		isFolder bool
 	)
 	if detail, dErr := cli.GetItemDetail(ctx, itemID); dErr == nil {
 		embyPath = strings.TrimSpace(detail.Item.Path)
 		itemName = strings.TrimSpace(detail.Item.Name)
+		itemType = strings.TrimSpace(detail.Item.Type)
 		isFolder = detail.Item.IsFolder
 	} else if errors.Is(dErr, emby.ErrInvalidImageParam) {
 		writeError(w, http.StatusBadRequest, dErr.Error())
 		return
 	}
+
+	// Block deleting top-level Emby library views (CollectionFolder / UserView) before touching Emby.
+	if strings.EqualFold(itemType, "CollectionFolder") || strings.EqualFold(itemType, "UserView") {
+		writeError(w, http.StatusBadRequest, "不支持直接删除 Emby 顶层媒体分库，请在 Emby 后台管理分库设置")
+		return
+	}
+
+	isContainer := isFolder || isEmbyContainerType(itemType)
 
 	// b) Native Emby deletion.
 	if err := cli.DeleteItem(ctx, itemID); err != nil {
@@ -597,7 +608,7 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 			reverseCloudPath = mapped
 		}
 	}
-	rawCandidateDirs := buildEmbyDeleteCandidateDirs(reverseCloudPath, isFolder)
+	rawCandidateDirs := buildEmbyDeleteCandidateDirs(reverseCloudPath, isContainer)
 	candidateDirs := make([]string, 0, len(rawCandidateDirs))
 	for _, dir := range rawCandidateDirs {
 		if !isProtectedCloudDeletePath(cfg, roots, dir) {
@@ -610,9 +621,35 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 		matchedMediaItems []db.MediaItem
 		matchedMediaFiles = make(map[int64][]db.MediaFile)
 		matchedHistories  []db.HistoryItem
+		sharedCloudDirs   = make(map[string]bool)
 	)
 	if cleanKuraKeep || deleteCloudSource {
-		matchedMediaItems, matchedMediaFiles, matchedHistories = s.findKuraKeepRecordsForEmbyDelete(ctx, itemID, candidateDirs)
+		matchedMediaItems, matchedMediaFiles, matchedHistories = s.findKuraKeepRecordsForEmbyDelete(
+			ctx, itemID, embyPath, reverseCloudPath, candidateDirs, isContainer,
+		)
+	}
+
+	// Pre-check whether any matched target_dir is shared by other KuraKeep records BEFORE deleting matchedMediaItems.
+	if deleteCloudSource && !isContainer {
+		markShared := func(dir string) {
+			norm := strings.ToLower(cleanSlashPath(dir))
+			if norm != "" && norm != "/" {
+				sharedCloudDirs[norm] = true
+			}
+		}
+		for _, m := range matchedMediaItems {
+			if cnt, cErr := s.db.CountOtherMediaItemsInDir(ctx, m.ID, m.TargetDir, m.TargetDirID); cErr == nil && cnt > 0 {
+				markShared(m.TargetDir)
+			}
+			if countDistinctVideoNames(collectMediaFileNames(matchedMediaFiles[m.ID])) > 1 {
+				markShared(m.TargetDir)
+			}
+		}
+		for _, h := range matchedHistories {
+			if countDistinctVideoNames(h.KeptFiles) > 1 {
+				markShared(h.TargetDir)
+			}
+		}
 	}
 
 	// c) Clean KuraKeep history, media_items, and local .strm files.
@@ -638,15 +675,21 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 				kurakeepCleaned++
 			}
 		}
-		if cfg.Strm.Enabled && strings.TrimSpace(cfg.Strm.OutputRoot) != "" {
-			strmWarnings := cleanLocalStrmForEmbyDelete(cfg, embyPath, reverseCloudPath, matchedMediaItems, matchedMediaFiles, matchedHistories)
+		if cfg.Strm.Enabled && strings.TrimSpace(cfg.EffectiveStrmOutputRoot()) != "" {
+			strmWarnings := cleanLocalStrmForEmbyDelete(
+				cfg, embyPath, reverseCloudPath, isContainer,
+				matchedMediaItems, matchedMediaFiles, matchedHistories,
+			)
 			warnings = append(warnings, strmWarnings...)
 		}
 	}
 
 	// d) Optionally delete cloud storage source file or directory.
 	if deleteCloudSource {
-		deleted, cloudWarnings := s.deleteCloudSourceForEmbyItem(ctx, cfg, roots, reverseCloudPath, isFolder, matchedMediaItems, matchedHistories)
+		deleted, cloudWarnings := s.deleteCloudSourceForEmbyItem(
+			ctx, cfg, roots, embyPath, reverseCloudPath, isContainer,
+			sharedCloudDirs, matchedMediaItems, matchedMediaFiles, matchedHistories,
+		)
 		cloudDeleted = deleted
 		warnings = append(warnings, cloudWarnings...)
 	}
@@ -661,7 +704,16 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func buildEmbyDeleteCandidateDirs(reverseCloudPath string, isFolder bool) []string {
+func isEmbyContainerType(itemType string) bool {
+	switch strings.ToLower(strings.TrimSpace(itemType)) {
+	case "folder", "series", "season", "boxset":
+		return true
+	default:
+		return false
+	}
+}
+
+func buildEmbyDeleteCandidateDirs(reverseCloudPath string, isContainer bool) []string {
 	raw := strings.TrimSpace(reverseCloudPath)
 	if raw == "" {
 		return nil
@@ -684,7 +736,7 @@ func buildEmbyDeleteCandidateDirs(reverseCloudPath string, isFolder bool) []stri
 		seen[k] = struct{}{}
 		dirs = append(dirs, c)
 	}
-	if isFolder {
+	if isContainer {
 		add(norm)
 	} else {
 		parent := path.Dir(norm)
@@ -696,15 +748,82 @@ func buildEmbyDeleteCandidateDirs(reverseCloudPath string, isFolder bool) []stri
 	return dirs
 }
 
+func embyDeleteHintStem(embyPath, reverseCloudPath string) string {
+	for _, raw := range []string{reverseCloudPath, embyPath} {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		base := path.Base(strings.ReplaceAll(trimmed, `\`, "/"))
+		if base != "" && base != "." && base != "/" {
+			if stem := stripFileExtLower(base); stem != "" {
+				return stem
+			}
+		}
+	}
+	return ""
+}
+
+func mediaItemMatchesEmbyHint(m db.MediaItem, files []db.MediaFile, embyItemID, wantStem string) bool {
+	if embyItemID != "" && strings.EqualFold(strings.TrimSpace(m.EmbyItemID), embyItemID) {
+		return true
+	}
+	if wantStem == "" {
+		return false
+	}
+	for _, f := range files {
+		if strings.TrimSpace(f.FileName) != "" && stripFileExtLower(f.FileName) == wantStem {
+			return true
+		}
+		if strings.TrimSpace(f.FilePath) != "" && stripFileExtLower(f.FilePath) == wantStem {
+			return true
+		}
+	}
+	if num := strings.TrimSpace(m.Number); num != "" && strings.EqualFold(num, wantStem) {
+		return true
+	}
+	if title := strings.TrimSpace(m.Title); title != "" && stripFileExtLower(title) == wantStem {
+		return true
+	}
+	return false
+}
+
+func historyMatchesEmbyHint(h db.HistoryItem, matchedHistIDs map[int64]struct{}, embyItemID, wantStem string) bool {
+	if _, ok := matchedHistIDs[h.ID]; ok {
+		return true
+	}
+	if embyItemID != "" && strings.EqualFold(strings.TrimSpace(h.EmbyItemID), embyItemID) {
+		return true
+	}
+	if wantStem == "" {
+		return false
+	}
+	for _, kf := range h.KeptFiles {
+		if strings.TrimSpace(kf) != "" && stripFileExtLower(kf) == wantStem {
+			return true
+		}
+	}
+	if strings.TrimSpace(h.OriginalName) != "" && stripFileExtLower(h.OriginalName) == wantStem {
+		return true
+	}
+	if num := strings.TrimSpace(h.JavNumber); num != "" && strings.EqualFold(num, wantStem) {
+		return true
+	}
+	return false
+}
+
 func (s *Server) findKuraKeepRecordsForEmbyDelete(
 	ctx context.Context,
 	embyItemID string,
+	embyPath string,
+	reverseCloudPath string,
 	candidateDirs []string,
+	isContainer bool,
 ) ([]db.MediaItem, map[int64][]db.MediaFile, []db.HistoryItem) {
 	mediaSeen := make(map[int64]struct{})
 	mediaItems := make([]db.MediaItem, 0)
 	mediaFiles := make(map[int64][]db.MediaFile)
-	addMedia := func(it db.MediaItem) {
+	addMediaWithFiles := func(it db.MediaItem, files []db.MediaFile) {
 		if it.ID <= 0 {
 			return
 		}
@@ -713,18 +832,58 @@ func (s *Server) findKuraKeepRecordsForEmbyDelete(
 		}
 		mediaSeen[it.ID] = struct{}{}
 		mediaItems = append(mediaItems, it)
-		if files, err := s.db.ListMediaFiles(ctx, it.ID); err == nil && len(files) > 0 {
+		if files == nil {
+			if loaded, err := s.db.ListMediaFiles(ctx, it.ID); err == nil && len(loaded) > 0 {
+				files = loaded
+			}
+		}
+		if len(files) > 0 {
 			mediaFiles[it.ID] = files
 		}
 	}
 
-	if item, err := s.db.FindMediaItemByEmbyItemID(ctx, embyItemID); err == nil && item != nil {
-		addMedia(*item)
+	wantStem := ""
+	if !isContainer {
+		wantStem = embyDeleteHintStem(embyPath, reverseCloudPath)
 	}
+
+	if item, err := s.db.FindMediaItemByEmbyItemID(ctx, embyItemID); err == nil && item != nil {
+		addMediaWithFiles(*item, nil)
+	}
+
+	sharedDirLookup := make(map[string]bool)
 	for _, dir := range candidateDirs {
-		if items, err := s.db.FindMediaItemsByTargetDir(ctx, dir); err == nil {
-			for _, it := range items {
-				addMedia(it)
+		if isContainer {
+			if items, err := s.db.FindMediaItemsUnderTargetDir(ctx, dir); err == nil {
+				for _, it := range items {
+					addMediaWithFiles(it, nil)
+				}
+			}
+			continue
+		}
+		items, err := s.db.FindMediaItemsByTargetDir(ctx, dir)
+		if err != nil || len(items) == 0 {
+			continue
+		}
+		if len(items) == 1 {
+			it := items[0]
+			itEmbyID := strings.TrimSpace(it.EmbyItemID)
+			if itEmbyID == "" || strings.EqualFold(itEmbyID, embyItemID) {
+				addMediaWithFiles(it, nil)
+			} else {
+				files, _ := s.db.ListMediaFiles(ctx, it.ID)
+				if mediaItemMatchesEmbyHint(it, files, embyItemID, wantStem) {
+					addMediaWithFiles(it, files)
+				}
+			}
+			continue
+		}
+		// Multiple media_items share this directory: match only the deleted item to avoid removing siblings.
+		sharedDirLookup[strings.ToLower(cleanSlashPath(dir))] = true
+		for _, it := range items {
+			files, _ := s.db.ListMediaFiles(ctx, it.ID)
+			if mediaItemMatchesEmbyHint(it, files, embyItemID, wantStem) {
+				addMediaWithFiles(it, files)
 			}
 		}
 	}
@@ -742,24 +901,64 @@ func (s *Server) findKuraKeepRecordsForEmbyDelete(
 		histories = append(histories, h)
 	}
 
+	matchedHistIDs := make(map[int64]struct{}, len(mediaItems))
 	for _, m := range mediaItems {
 		if m.HistoryID > 0 {
+			matchedHistIDs[m.HistoryID] = struct{}{}
 			if h, err := s.db.GetHistory(ctx, m.HistoryID); err == nil && h != nil {
 				addHist(*h)
 			}
 		}
+	}
+
+	addFilteredHistoriesForDir := func(dir string, hs []db.HistoryItem) {
+		if len(hs) == 0 {
+			return
+		}
+		if isContainer {
+			for _, h := range hs {
+				addHist(h)
+			}
+			return
+		}
+		normKey := strings.ToLower(cleanSlashPath(dir))
+		isShared := sharedDirLookup[normKey] || len(hs) > 1
+		if !isShared && len(hs) == 1 {
+			hEmbyID := strings.TrimSpace(hs[0].EmbyItemID)
+			if hEmbyID == "" || strings.EqualFold(hEmbyID, embyItemID) {
+				addHist(hs[0])
+				return
+			}
+		}
+		for _, h := range hs {
+			if historyMatchesEmbyHint(h, matchedHistIDs, embyItemID, wantStem) {
+				addHist(h)
+			}
+		}
+	}
+
+	for _, m := range mediaItems {
 		if strings.TrimSpace(m.TargetDir) != "" {
-			if hs, err := s.db.FindHistoryByTargetDir(ctx, m.TargetDir); err == nil {
-				for _, h := range hs {
-					addHist(h)
+			if !isContainer {
+				if cnt, cErr := s.db.CountOtherMediaItemsInDir(ctx, m.ID, m.TargetDir, m.TargetDirID); cErr == nil && cnt > 0 {
+					sharedDirLookup[strings.ToLower(cleanSlashPath(m.TargetDir))] = true
 				}
+			}
+			if hs, err := s.db.FindHistoryByTargetDir(ctx, m.TargetDir); err == nil {
+				addFilteredHistoriesForDir(m.TargetDir, hs)
 			}
 		}
 	}
 	for _, dir := range candidateDirs {
-		if hs, err := s.db.FindHistoryByTargetDir(ctx, dir); err == nil {
-			for _, h := range hs {
-				addHist(h)
+		if isContainer {
+			if hs, err := s.db.FindHistoryUnderTargetDir(ctx, dir); err == nil {
+				for _, h := range hs {
+					addHist(h)
+				}
+			}
+		} else {
+			if hs, err := s.db.FindHistoryByTargetDir(ctx, dir); err == nil {
+				addFilteredHistoriesForDir(dir, hs)
 			}
 		}
 	}
@@ -773,9 +972,108 @@ func (s *Server) findKuraKeepRecordsForEmbyDelete(
 	return mediaItems, mediaFiles, histories
 }
 
+// isProtectedLocalStrmDir guards against deleting OutputRoot itself, outside paths, symlink escapes,
+// configured category/extra/prefix root folders, or top-level (depth < 2) library folders in non-flat layouts.
+func isProtectedLocalStrmDir(cfg config.AppConfig, absRoot, targetAbs string) bool {
+	cleanRoot := filepath.Clean(strings.TrimSpace(absRoot))
+	cleanTarget := filepath.Clean(strings.TrimSpace(targetAbs))
+	if cleanRoot == "" || cleanTarget == "" {
+		return true
+	}
+
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return true
+	}
+	relSlash := strings.Trim(filepath.ToSlash(rel), "/")
+	if relSlash == "" || relSlash == "." {
+		return true
+	}
+	if _, sErr := strm.SafeJoinUnderRoot(cleanRoot, relSlash); sErr != nil {
+		return true
+	}
+
+	protectedRels := make(map[string]struct{})
+	addProtectedRel := func(raw string) {
+		trimmed := strings.Trim(strings.ReplaceAll(strings.TrimSpace(raw), `\`, "/"), "/")
+		if trimmed == "" || trimmed == "." {
+			return
+		}
+		cleaned := strings.Trim(path.Clean("/"+trimmed), "/")
+		if cleaned == "" || cleaned == "." {
+			return
+		}
+		protectedRels[strings.ToLower(cleaned)] = struct{}{}
+	}
+
+	for _, cat := range cfg.Categories {
+		addProtectedRel(cat.ID)
+		addProtectedRel(cat.Name)
+		addProtectedRel(strm.CategorySubdirName(cfg, cat.ID))
+		if lib := strings.TrimSpace(cat.LibraryDir); lib != "" {
+			normLib := cleanSlashPath(lib)
+			if base := path.Base(normLib); base != "" && base != "/" && base != "." {
+				addProtectedRel(base)
+			}
+			if rDir, rErr := strm.ResolveCloudTargetRelDir(cfg, cat.ID, normLib, ""); rErr == nil {
+				addProtectedRel(rDir)
+			}
+		}
+	}
+	if lib := strings.TrimSpace(cfg.JavLibrary); lib != "" {
+		normLib := cleanSlashPath(lib)
+		if base := path.Base(normLib); base != "" && base != "/" && base != "." {
+			addProtectedRel(base)
+		}
+		if rDir, rErr := strm.ResolveCloudTargetRelDir(cfg, "jav", normLib, ""); rErr == nil {
+			addProtectedRel(rDir)
+		}
+	}
+	if lib := strings.TrimSpace(cfg.CnLibrary); lib != "" {
+		normLib := cleanSlashPath(lib)
+		if base := path.Base(normLib); base != "" && base != "/" && base != "." {
+			addProtectedRel(base)
+		}
+		if rDir, rErr := strm.ResolveCloudTargetRelDir(cfg, "cn", normLib, ""); rErr == nil {
+			addProtectedRel(rDir)
+		}
+	}
+	for _, extra := range cfg.Strm.ExtraSyncDirs {
+		addProtectedRel(extra.LocalSubdir)
+		if extraDir := strings.TrimSpace(extra.CloudDir); extraDir != "" {
+			normExtra := cleanSlashPath(extraDir)
+			if base := path.Base(normExtra); base != "" && base != "/" && base != "." {
+				addProtectedRel(base)
+			}
+			if rDir, rErr := strm.ResolveCloudTargetRelDir(cfg, "", normExtra, ""); rErr == nil {
+				addProtectedRel(rDir)
+			}
+		}
+	}
+	for _, rule := range cfg.Strm.PrefixRules {
+		addProtectedRel(rule.LocalSubdir)
+	}
+
+	lowerRel := strings.ToLower(relSlash)
+	for p := range protectedRels {
+		if lowerRel == p || strings.HasPrefix(p, lowerRel+"/") {
+			return true
+		}
+	}
+
+	segs := strings.Split(relSlash, "/")
+	layoutMode := strings.ToLower(strings.TrimSpace(cfg.Strm.LayoutMode))
+	if layoutMode != config.StrmLayoutFlatLegacy && len(segs) < 2 {
+		return true
+	}
+
+	return false
+}
+
 func cleanLocalStrmForEmbyDelete(
 	cfg config.AppConfig,
 	embyPath, reverseCloudPath string,
+	isContainer bool,
 	mediaItems []db.MediaItem,
 	mediaFiles map[int64][]db.MediaFile,
 	histories []db.HistoryItem,
@@ -818,13 +1116,13 @@ func cleanLocalStrmForEmbyDelete(
 	}
 
 	// 1. Direct match when embyPath itself points to a .strm file inside outputRoot.
-	if embyPath != "" && strings.EqualFold(filepath.Ext(embyPath), ".strm") {
+	if !isContainer && embyPath != "" && strings.EqualFold(filepath.Ext(embyPath), ".strm") {
 		if candAbs, aErr := filepath.Abs(embyPath); aErr == nil {
 			removeStrmFile(filepath.Clean(candAbs))
 		}
 	}
 
-	// 2. Match via STRM layout mapping for matched media_items, histories, and reverseCloudPath.
+	// 2. Match via STRM layout mapping for matched media_items, histories, and (for non-containers) reverseCloudPath.
 	cleanForTarget := func(categoryID, targetDir string, videoNames []string) {
 		if strings.TrimSpace(targetDir) == "" || len(videoNames) == 0 {
 			return
@@ -853,7 +1151,7 @@ func cleanLocalStrmForEmbyDelete(
 				names = append(names, f.FileName)
 			}
 		}
-		if len(names) == 0 && embyPath != "" {
+		if !isContainer && len(names) == 0 && embyPath != "" {
 			names = append(names, path.Base(strings.ReplaceAll(embyPath, `\`, "/")))
 		}
 		cleanForTarget(m.CategoryID, m.TargetDir, names)
@@ -861,12 +1159,12 @@ func cleanLocalStrmForEmbyDelete(
 	for _, h := range histories {
 		names := make([]string, 0, len(h.KeptFiles)+1)
 		names = append(names, h.KeptFiles...)
-		if len(names) == 0 && embyPath != "" {
+		if !isContainer && len(names) == 0 && embyPath != "" {
 			names = append(names, path.Base(strings.ReplaceAll(embyPath, `\`, "/")))
 		}
 		cleanForTarget(h.MediaType, h.TargetDir, names)
 	}
-	if reverseCloudPath != "" {
+	if !isContainer && reverseCloudPath != "" {
 		norm := cleanSlashPath(reverseCloudPath)
 		parent := path.Dir(norm)
 		base := path.Base(norm)
@@ -875,13 +1173,97 @@ func cleanLocalStrmForEmbyDelete(
 		}
 	}
 
-	// Best-effort remove newly emptied leaf directories strictly inside absRoot.
-	for dir := range removedDirs {
-		rel, rErr := filepath.Rel(absRoot, dir)
-		if rErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-			continue
+	// 3. Container deletion: safely remove local STRM subtree when validated under absRoot and not a protected root.
+	if isContainer {
+		protectedWarned := make(map[string]struct{})
+		warnProtected := func(p string) {
+			k := strings.ToLower(filepath.Clean(p))
+			if _, ok := protectedWarned[k]; ok {
+				return
+			}
+			protectedWarned[k] = struct{}{}
+			warnings = append(warnings, fmt.Sprintf("安全防护已拦截本地 STRM 受保护目录删除: %s", p))
 		}
-		_ = os.Remove(dir)
+
+		containerDirs := make([]string, 0, 2)
+		seenContainer := make(map[string]struct{}, 2)
+		addContainerDir := func(candAbs string) {
+			cleanCand := filepath.Clean(candAbs)
+			if isProtectedLocalStrmDir(cfg, absRoot, cleanCand) {
+				rel, rErr := filepath.Rel(absRoot, cleanCand)
+				if rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+					warnProtected(cleanCand)
+				}
+				return
+			}
+			info, statErr := os.Stat(cleanCand)
+			if statErr != nil || !info.IsDir() {
+				return
+			}
+			k := strings.ToLower(cleanCand)
+			if _, dup := seenContainer[k]; dup {
+				return
+			}
+			seenContainer[k] = struct{}{}
+			containerDirs = append(containerDirs, cleanCand)
+		}
+
+		if embyPath != "" {
+			if candAbs, aErr := filepath.Abs(embyPath); aErr == nil {
+				cleanCand := filepath.Clean(candAbs)
+				rel, rErr := filepath.Rel(absRoot, cleanCand)
+				if rErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+					if rel == "." {
+						warnProtected(cleanCand)
+					} else if safeDir, sErr := strm.SafeJoinUnderRoot(absRoot, filepath.ToSlash(rel)); sErr == nil {
+						addContainerDir(safeDir)
+					} else {
+						warnProtected(cleanCand)
+					}
+				}
+			}
+		}
+
+		if reverseCloudPath != "" {
+			if relDir, rErr := strm.ResolveCloudTargetRelDir(cfg, "", reverseCloudPath, ""); rErr == nil {
+				trimmedRel := strings.Trim(strings.ReplaceAll(strings.TrimSpace(relDir), `\`, "/"), "/")
+				if trimmedRel != "" {
+					if safeDir, sErr := strm.SafeJoinUnderRoot(absRoot, trimmedRel); sErr == nil {
+						addContainerDir(safeDir)
+					}
+				}
+			}
+		}
+
+		for _, dir := range containerDirs {
+			if isProtectedLocalStrmDir(cfg, absRoot, dir) {
+				warnProtected(dir)
+				continue
+			}
+			if rErr := os.RemoveAll(dir); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+				warnings = append(warnings, fmt.Sprintf("清理本地 STRM 目录失败 (%s): %v", filepath.Base(dir), rErr))
+				continue
+			}
+			removedDirs[filepath.Dir(dir)] = struct{}{}
+		}
+	}
+
+	// Best-effort prune newly emptied directories strictly inside absRoot (never absRoot or protected roots).
+	for dir := range removedDirs {
+		cur := filepath.Clean(dir)
+		for {
+			if isProtectedLocalStrmDir(cfg, absRoot, cur) {
+				break
+			}
+			if err := os.Remove(cur); err != nil {
+				break
+			}
+			parent := filepath.Dir(cur)
+			if parent == cur {
+				break
+			}
+			cur = parent
+		}
 	}
 	return warnings
 }
@@ -964,25 +1346,97 @@ func stripFileExtLower(name string) string {
 	return strings.ToLower(base)
 }
 
+func isVideoFileName(name string) bool {
+	ext := strings.ToLower(path.Ext(strings.TrimSpace(name)))
+	switch ext {
+	case ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".ts", ".m2ts", ".webm", ".rmvb", ".rm", ".mpg", ".mpeg", ".m4v", ".iso", ".vob", ".strm":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCompanionMetadataSubdir(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "extrafanart", "extrathumbs", ".actors", "backdrop", "trailers", ".kurakeep_recycle":
+		return true
+	default:
+		return false
+	}
+}
+
+func collectMediaFileNames(files []db.MediaFile) []string {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
+		if strings.TrimSpace(f.FileName) != "" {
+			out = append(out, f.FileName)
+		}
+	}
+	return out
+}
+
+func countDistinctVideoNames(names []string) int {
+	seen := make(map[string]struct{}, len(names))
+	for _, raw := range names {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || !isVideoFileName(trimmed) {
+			continue
+		}
+		seen[strings.ToLower(path.Base(strings.ReplaceAll(trimmed, `\`, "/")))] = struct{}{}
+	}
+	return len(seen)
+}
+
+func matchCloudFileIDsInEntries(entries []storage.Entry, candidateNames []string) []string {
+	if len(entries) == 0 || len(candidateNames) == 0 {
+		return nil
+	}
+	seenID := make(map[string]struct{})
+	var deleteIDs []string
+	for _, rawName := range candidateNames {
+		baseName := path.Base(strings.ReplaceAll(strings.TrimSpace(rawName), `\`, "/"))
+		if baseName == "" || baseName == "." || baseName == "/" {
+			continue
+		}
+		wantStem := stripFileExtLower(baseName)
+		isStrm := strings.EqualFold(path.Ext(baseName), ".strm")
+		for _, ent := range entries {
+			if ent.IsDir || strings.TrimSpace(ent.ID) == "" {
+				continue
+			}
+			if strings.EqualFold(ent.Name, baseName) || (isStrm && wantStem != "" && stripFileExtLower(ent.Name) == wantStem) {
+				if _, dup := seenID[ent.ID]; !dup {
+					seenID[ent.ID] = struct{}{}
+					deleteIDs = append(deleteIDs, ent.ID)
+				}
+			}
+		}
+	}
+	return deleteIDs
+}
+
 func (s *Server) deleteCloudSourceForEmbyItem(
 	ctx context.Context,
 	cfg config.AppConfig,
 	roots []db.LibraryRoot,
+	embyPath string,
 	reverseCloudPath string,
-	isFolder bool,
+	isContainer bool,
+	sharedCloudDirs map[string]bool,
 	mediaItems []db.MediaItem,
+	mediaFiles map[int64][]db.MediaFile,
 	histories []db.HistoryItem,
 ) (bool, []string) {
 
-	// Determine deletion targets from matched KuraKeep records first, then reverse-mapped Emby path.
 	type cloudTarget struct {
-		path  string
-		dirID string
-		isDir bool
+		path          string
+		dirID         string
+		isDir         bool
+		fileHintNames []string
 	}
 	var targets []cloudTarget
 	seenTarget := make(map[string]struct{})
-	addTarget := func(p, dirID string, dirFlag bool) {
+	addTarget := func(p, dirID string, dirFlag bool, hints []string) {
 		p = strings.TrimSpace(p)
 		dirID = strings.TrimSpace(dirID)
 		if p == "" {
@@ -993,33 +1447,180 @@ func (s *Server) deleteCloudSourceForEmbyItem(
 			return
 		}
 		seenTarget[k] = struct{}{}
-		targets = append(targets, cloudTarget{path: p, dirID: dirID, isDir: dirFlag})
+		targets = append(targets, cloudTarget{path: p, dirID: dirID, isDir: dirFlag, fileHintNames: hints})
 	}
 
-	for _, m := range mediaItems {
-		addTarget(m.TargetDir, m.TargetDirID, true)
+	var preWarnings []string
+	normReverse := ""
+	reverseBase := ""
+	if strings.TrimSpace(reverseCloudPath) != "" {
+		normReverse = cleanSlashPath(reverseCloudPath)
+		reverseBase = path.Base(normReverse)
 	}
-	for _, h := range histories {
-		addTarget(h.TargetDir, h.TargetDirID, true)
+	embyBase := ""
+	if strings.TrimSpace(embyPath) != "" {
+		embyBase = path.Base(strings.ReplaceAll(strings.TrimSpace(embyPath), `\`, "/"))
 	}
-	if len(targets) == 0 && strings.TrimSpace(reverseCloudPath) != "" {
-		addTarget(reverseCloudPath, "", isFolder)
+
+	if isContainer {
+		// For containers (Folder / Series / Season / BoxSet), prefer reverseCloudPath directly so the
+		// entire collection directory is removed cleanly without leaving an empty parent shell.
+		if normReverse != "" {
+			addTarget(normReverse, "", true, nil)
+		} else {
+			var fallbackDirs []cloudTarget
+			seenFallback := make(map[string]struct{})
+			addFallback := func(p, dirID string) {
+				p = strings.TrimSpace(p)
+				if p == "" {
+					return
+				}
+				norm := cleanSlashPath(p)
+				k := strings.ToLower(norm)
+				if _, dup := seenFallback[k]; dup {
+					return
+				}
+				seenFallback[k] = struct{}{}
+				fallbackDirs = append(fallbackDirs, cloudTarget{path: norm, dirID: strings.TrimSpace(dirID), isDir: true})
+			}
+			for _, m := range mediaItems {
+				addFallback(m.TargetDir, m.TargetDirID)
+			}
+			for _, h := range histories {
+				addFallback(h.TargetDir, h.TargetDirID)
+			}
+			// Sort shallowest first and skip child dirs already covered by a non-protected ancestor dir.
+			sort.Slice(fallbackDirs, func(i, j int) bool {
+				if len(fallbackDirs[i].path) != len(fallbackDirs[j].path) {
+					return len(fallbackDirs[i].path) < len(fallbackDirs[j].path)
+				}
+				return fallbackDirs[i].path < fallbackDirs[j].path
+			})
+			keptAncestors := make([]string, 0, len(fallbackDirs))
+			for _, fd := range fallbackDirs {
+				lowerPath := strings.ToLower(fd.path)
+				covered := false
+				for _, anc := range keptAncestors {
+					if strings.HasPrefix(lowerPath, anc+"/") {
+						covered = true
+						break
+					}
+				}
+				if covered {
+					continue
+				}
+				addTarget(fd.path, fd.dirID, true, nil)
+				if !isProtectedCloudDeletePath(cfg, roots, fd.path) {
+					keptAncestors = append(keptAncestors, lowerPath)
+				}
+			}
+		}
+	} else {
+		// Single item (Movie / Video / Episode): guard shared directories from whole-directory deletion.
+		baseHints := make([]string, 0, 2)
+		if reverseBase != "" && reverseBase != "." && reverseBase != "/" {
+			baseHints = append(baseHints, reverseBase)
+		}
+		if embyBase != "" && embyBase != "." && embyBase != "/" && !strings.EqualFold(embyBase, reverseBase) {
+			baseHints = append(baseHints, embyBase)
+		}
+
+		addFileFallbackForSharedDir := func(targetDir string, extraHints []string) {
+			if normReverse != "" && reverseBase != "" && reverseBase != "." && reverseBase != "/" {
+				addTarget(normReverse, "", false, nil)
+				return
+			}
+			normDir := cleanSlashPath(targetDir)
+			if normDir != "" && normDir != "/" {
+				for _, name := range append(append([]string(nil), baseHints...), extraHints...) {
+					b := path.Base(strings.ReplaceAll(strings.TrimSpace(name), `\`, "/"))
+					if b != "" && b != "." && b != "/" {
+						addTarget(normDir+"/"+b, "", false, nil)
+						return
+					}
+				}
+			}
+			preWarnings = append(preWarnings, fmt.Sprintf("云盘目录 %s 为多文件共享目录且无法定位单文件，已安全阻止整目录删除", targetDir))
+		}
+
+		seenDirKeys := make(map[string]struct{})
+		for _, m := range mediaItems {
+			normDir := cleanSlashPath(m.TargetDir)
+			if normDir == "" || normDir == "/" {
+				continue
+			}
+			dirKey := strings.ToLower(normDir)
+			seenDirKeys[dirKey] = struct{}{}
+
+			hints := append([]string(nil), baseHints...)
+			for _, fn := range collectMediaFileNames(mediaFiles[m.ID]) {
+				if isVideoFileName(fn) {
+					hints = append(hints, fn)
+				}
+			}
+			isShared := sharedCloudDirs[dirKey] || isProtectedCloudDeletePath(cfg, roots, normDir)
+			if !isShared {
+				if cnt, cErr := s.db.CountOtherMediaItemsInDir(ctx, m.ID, m.TargetDir, m.TargetDirID); cErr == nil && cnt > 0 {
+					isShared = true
+				}
+			}
+			if isShared {
+				addFileFallbackForSharedDir(normDir, hints)
+			} else {
+				addTarget(m.TargetDir, m.TargetDirID, true, hints)
+			}
+		}
+		for _, h := range histories {
+			normDir := cleanSlashPath(h.TargetDir)
+			if normDir == "" || normDir == "/" {
+				continue
+			}
+			dirKey := strings.ToLower(normDir)
+			if _, handled := seenDirKeys[dirKey]; handled {
+				continue
+			}
+			seenDirKeys[dirKey] = struct{}{}
+
+			hints := append([]string(nil), baseHints...)
+			for _, fn := range h.KeptFiles {
+				if isVideoFileName(fn) {
+					hints = append(hints, fn)
+				}
+			}
+			isShared := sharedCloudDirs[dirKey] || isProtectedCloudDeletePath(cfg, roots, normDir)
+			if !isShared {
+				if cnt, cErr := s.db.CountOtherMediaItemsInDir(ctx, 0, h.TargetDir, h.TargetDirID); cErr == nil && cnt > 0 {
+					isShared = true
+				}
+			}
+			if isShared {
+				addFileFallbackForSharedDir(normDir, hints)
+			} else {
+				addTarget(h.TargetDir, h.TargetDirID, true, hints)
+			}
+		}
+		if len(targets) == 0 && normReverse != "" {
+			addTarget(normReverse, "", false, nil)
+		}
 	}
 
 	if len(targets) == 0 {
+		if len(preWarnings) > 0 {
+			return false, preWarnings
+		}
 		return false, []string{"未找到可关联的云盘源路径（请检查 Emby 路径映射或 KuraKeep 索引记录）"}
 	}
 
 	client, err := s.engine.NewStorageClient(cfg)
 	if err != nil {
-		return false, []string{"初始化云盘存储客户端失败: " + err.Error()}
+		return false, append(preWarnings, "初始化云盘存储客户端失败: "+err.Error())
 	}
 	if closer, ok := client.(io.Closer); ok {
 		defer closer.Close()
 	}
 
 	pacer := storage.NewPacer(0, 0, 0, false, nil)
-	var warnings []string
+	warnings := append([]string(nil), preWarnings...)
 	deletedAny := false
 
 	for _, t := range targets {
@@ -1042,6 +1643,40 @@ func (s *Server) deleteCloudSourceForEmbyItem(
 				warnings = append(warnings, fmt.Sprintf("安全防护已拦截空或根目录 ID 删除: %s", t.path))
 				continue
 			}
+
+			// For single-item deletion, inspect live cloud directory contents before removing the whole folder:
+			// if sibling videos or real subdirectories exist, downgrade to file-level deletion instead.
+			if !isContainer {
+				if entries, lErr := client.ListDir(ctx, targetID); lErr == nil {
+					videoCount := 0
+					hasSubdir := false
+					for _, ent := range entries {
+						if ent.IsDir {
+							if !isCompanionMetadataSubdir(ent.Name) {
+								hasSubdir = true
+							}
+							continue
+						}
+						if isVideoFileName(ent.Name) {
+							videoCount++
+						}
+					}
+					if hasSubdir || videoCount > 1 {
+						deleteIDs := matchCloudFileIDsInEntries(entries, t.fileHintNames)
+						if len(deleteIDs) == 0 {
+							warnings = append(warnings, fmt.Sprintf("云盘目录 %s 包含其他媒体文件或子目录，已阻止整目录删除且未定位到对应单文件", t.path))
+							continue
+						}
+						if err := client.Delete(ctx, deleteIDs, pacer, "Emby 删除联动清理共享目录单文件: "+t.path); err != nil {
+							warnings = append(warnings, fmt.Sprintf("删除云盘源文件失败 (%s): %v", t.path, err))
+							continue
+						}
+						deletedAny = true
+						continue
+					}
+				}
+			}
+
 			if err := client.Delete(ctx, []string{targetID}, pacer, "Emby 删除联动清理云盘目录: "+t.path); err != nil {
 				warnings = append(warnings, fmt.Sprintf("删除云盘目录失败 (%s): %v", t.path, err))
 				continue
@@ -1050,7 +1685,7 @@ func (s *Server) deleteCloudSourceForEmbyItem(
 			continue
 		}
 
-		// File-level deletion from reverse-mapped path.
+		// File-level deletion.
 		normFile := cleanSlashPath(t.path)
 		parentDir := path.Dir(normFile)
 		baseName := path.Base(normFile)
@@ -1068,17 +1703,7 @@ func (s *Server) deleteCloudSourceForEmbyItem(
 			warnings = append(warnings, fmt.Sprintf("列举云盘目录失败 (%s): %v", parentDir, lErr))
 			continue
 		}
-		wantStem := stripFileExtLower(baseName)
-		isStrm := strings.EqualFold(path.Ext(baseName), ".strm")
-		var deleteIDs []string
-		for _, ent := range entries {
-			if ent.IsDir || strings.TrimSpace(ent.ID) == "" {
-				continue
-			}
-			if strings.EqualFold(ent.Name, baseName) || (isStrm && wantStem != "" && stripFileExtLower(ent.Name) == wantStem) {
-				deleteIDs = append(deleteIDs, ent.ID)
-			}
-		}
+		deleteIDs := matchCloudFileIDsInEntries(entries, []string{baseName})
 		if len(deleteIDs) == 0 {
 			warnings = append(warnings, fmt.Sprintf("云盘目录 %s 中未找到对应源文件: %s", parentDir, baseName))
 			continue

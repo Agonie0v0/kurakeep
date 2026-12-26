@@ -160,6 +160,7 @@ type MediaFilter struct {
 	RootID            int64    `json:"root_id"`
 	CategoryID        string   `json:"category_id"`
 	Folder            string   `json:"folder"`
+	FolderRecursive   bool     `json:"folder_recursive,omitempty"`
 	Query             string   `json:"q"`
 	Actor             string   `json:"actor"`
 	Tag               string   `json:"tag"`
@@ -177,6 +178,39 @@ type MediaFolderSummary struct {
 	Name       string `json:"name"`
 	CategoryID string `json:"category_id,omitempty"`
 	Count      int    `json:"count"`
+}
+
+// MediaFolderPreviewItem represents a representative media item used for folder cover collages.
+type MediaFolderPreviewItem struct {
+	ID         int64  `json:"id"`
+	HistoryID  int64  `json:"history_id,omitempty"`
+	EmbyItemID string `json:"emby_item_id,omitempty"`
+}
+
+// MediaFolderNode represents a directory node in the hierarchical folder browser.
+type MediaFolderNode struct {
+	Path             string                   `json:"path"`
+	Name             string                   `json:"name"`
+	CategoryID       string                   `json:"category_id,omitempty"`
+	Count            int                      `json:"count"`
+	DirectCount      int                      `json:"direct_count"`
+	ChildFolderCount int                      `json:"child_folder_count"`
+	HasChildren      bool                     `json:"has_children"`
+	PreviewItems     []MediaFolderPreviewItem `json:"preview_items,omitempty"`
+}
+
+// MediaFolderBreadcrumb represents a navigable ancestor directory segment.
+type MediaFolderBreadcrumb struct {
+	Path string `json:"path"`
+	Name string `json:"name"`
+}
+
+// MediaFolderTreeResult is the response model for hierarchical folder browsing.
+type MediaFolderTreeResult struct {
+	Items           []MediaFolderNode       `json:"items"`
+	Parent          string                  `json:"parent"`
+	Breadcrumbs     []MediaFolderBreadcrumb `json:"breadcrumbs"`
+	DirectItemCount int                     `json:"direct_item_count"`
 }
 
 // MissingAssetSummary aggregates counts of items missing each asset kind.
@@ -1231,11 +1265,23 @@ func buildMediaWhere(f MediaFilter) (string, []any) {
 		if trimmedDir == "" {
 			trimmedDir = "/"
 		}
-		clauses = append(clauses, `(
-			(LOWER(REPLACE(TRIM(m.target_dir), '\', '/')) = '/' AND ? = '/') OR
-			LOWER(RTRIM(REPLACE(TRIM(m.target_dir), '\', '/'), '/')) = ?
-		)`)
-		args = append(args, lowerDir, trimmedDir)
+		if f.FolderRecursive {
+			if trimmedDir == "/" {
+				clauses = append(clauses, `REPLACE(TRIM(m.target_dir), '\', '/') LIKE '/%'`)
+			} else {
+				clauses = append(clauses, `(
+					LOWER(RTRIM(REPLACE(TRIM(m.target_dir), '\', '/'), '/')) = ? OR
+					LOWER(RTRIM(REPLACE(TRIM(m.target_dir), '\', '/'), '/')) LIKE ? ESCAPE '\'
+				)`)
+				args = append(args, trimmedDir, escapeLike(trimmedDir)+"/%")
+			}
+		} else {
+			clauses = append(clauses, `(
+				(LOWER(REPLACE(TRIM(m.target_dir), '\', '/')) = '/' AND ? = '/') OR
+				LOWER(RTRIM(REPLACE(TRIM(m.target_dir), '\', '/'), '/')) = ?
+			)`)
+			args = append(args, lowerDir, trimmedDir)
+		}
 	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		pat := "%" + escapeLike(q) + "%"
@@ -1420,6 +1466,422 @@ func (d *DB) ListMediaFolders(ctx context.Context, categoryID string, rootID int
 		return out[i].Path < out[j].Path
 	})
 	return out, nil
+}
+
+type folderTreeItemRec struct {
+	id         int64
+	historyID  int64
+	embyItemID string
+	categoryID string
+	normDir    string
+}
+
+type folderTrieNode struct {
+	key             string
+	path            string
+	name            string
+	parent          *folderTrieNode
+	children        map[string]*folderTrieNode
+	directCount     int
+	totalCount      int
+	categoryID      string
+	mixedCat        bool
+	hasCat          bool
+	priorityPreview []MediaFolderPreviewItem
+	fallbackPreview []MediaFolderPreviewItem
+}
+
+func (n *folderTrieNode) addItem(rec folderTreeItemRec) {
+	n.totalCount++
+	if !n.hasCat {
+		n.hasCat = true
+		n.categoryID = rec.categoryID
+	} else if !n.mixedCat && n.categoryID != rec.categoryID {
+		n.mixedCat = true
+		n.categoryID = ""
+	}
+	preview := MediaFolderPreviewItem{
+		ID:         rec.id,
+		HistoryID:  rec.historyID,
+		EmbyItemID: rec.embyItemID,
+	}
+	if rec.embyItemID != "" || rec.historyID > 0 {
+		if len(n.priorityPreview) < 4 {
+			n.priorityPreview = append(n.priorityPreview, preview)
+		}
+	} else {
+		if len(n.fallbackPreview) < 4 {
+			n.fallbackPreview = append(n.fallbackPreview, preview)
+		}
+	}
+}
+
+func (n *folderTrieNode) previewItems() []MediaFolderPreviewItem {
+	total := len(n.priorityPreview) + len(n.fallbackPreview)
+	if total == 0 {
+		return nil
+	}
+	if total > 4 {
+		total = 4
+	}
+	out := make([]MediaFolderPreviewItem, 0, total)
+	out = append(out, n.priorityPreview...)
+	if rem := 4 - len(out); rem > 0 && len(n.fallbackPreview) > 0 {
+		if rem > len(n.fallbackPreview) {
+			rem = len(n.fallbackPreview)
+		}
+		out = append(out, n.fallbackPreview[:rem]...)
+	}
+	return out
+}
+
+func normalizeFolderTreePath(raw string) string {
+	norm := normalizeMigrationPath(raw)
+	if norm == "" {
+		return ""
+	}
+	if norm != "/" {
+		norm = strings.TrimRight(norm, "/")
+		if norm == "" {
+			norm = "/"
+		}
+	}
+	return norm
+}
+
+func splitFolderTreeSegments(normPath string) []string {
+	if normPath == "" {
+		return nil
+	}
+	if normPath == "/" {
+		return []string{"/"}
+	}
+	if strings.HasPrefix(normPath, "/") {
+		parts := strings.Split(normPath[1:], "/")
+		segs := make([]string, 0, len(parts)+1)
+		segs = append(segs, "/")
+		for _, p := range parts {
+			if p != "" {
+				segs = append(segs, p)
+			}
+		}
+		return segs
+	}
+	parts := strings.Split(normPath, "/")
+	segs := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p != "" {
+			segs = append(segs, p)
+		}
+	}
+	return segs
+}
+
+func joinFolderTreeChildPath(parentPath, seg string) string {
+	switch parentPath {
+	case "":
+		return seg
+	case "/":
+		return "/" + seg
+	default:
+		return parentPath + "/" + seg
+	}
+}
+
+func normalizeFolderAnchorDirs(anchorDirs []string) []string {
+	if len(anchorDirs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(anchorDirs))
+	seen := make(map[string]struct{}, len(anchorDirs))
+	for _, raw := range anchorDirs {
+		norm := normalizeFolderTreePath(raw)
+		if norm == "" {
+			continue
+		}
+		key := strings.ToLower(norm)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, norm)
+	}
+	return out
+}
+
+func resolveFolderTreeBaseRoot(
+	virtualRoot *folderTrieNode,
+	nodesByKey map[string]*folderTrieNode,
+	catFilter string,
+	rootID int64,
+	anchors []string,
+) *folderTrieNode {
+	if catFilter != "" || rootID > 0 {
+		for _, a := range anchors {
+			if a == "/" {
+				continue
+			}
+			if node, ok := nodesByKey[strings.ToLower(a)]; ok && node != nil {
+				return node
+			}
+		}
+	}
+
+	anchorSet := make(map[string]struct{}, len(anchors))
+	for _, a := range anchors {
+		if a != "/" {
+			anchorSet[strings.ToLower(a)] = struct{}{}
+		}
+	}
+
+	cur := virtualRoot
+	for cur.directCount == 0 && len(cur.children) == 1 {
+		if cur != virtualRoot {
+			if _, isAnchor := anchorSet[strings.ToLower(cur.path)]; isAnchor {
+				break
+			}
+		}
+		var onlyChild *folderTrieNode
+		for _, ch := range cur.children {
+			onlyChild = ch
+		}
+		// Never skip a pure leaf folder so it stays visible as a folder card.
+		if len(onlyChild.children) == 0 {
+			break
+		}
+		cur = onlyChild
+	}
+	return cur
+}
+
+func buildFolderChildNodes(parent *folderTrieNode) []MediaFolderNode {
+	if parent == nil || len(parent.children) == 0 {
+		return []MediaFolderNode{}
+	}
+	out := make([]MediaFolderNode, 0, len(parent.children))
+	for _, ch := range parent.children {
+		childCnt := len(ch.children)
+		out = append(out, MediaFolderNode{
+			Path:             ch.path,
+			Name:             ch.name,
+			CategoryID:       ch.categoryID,
+			Count:            ch.totalCount,
+			DirectCount:      ch.directCount,
+			ChildFolderCount: childCnt,
+			HasChildren:      childCnt > 0,
+			PreviewItems:     ch.previewItems(),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out
+}
+
+func buildFolderBreadcrumbsForNode(target, baseRoot, virtualRoot *folderTrieNode) []MediaFolderBreadcrumb {
+	if target == nil || target == virtualRoot || target == baseRoot {
+		return []MediaFolderBreadcrumb{}
+	}
+
+	// Collect upward until reaching baseRoot (if target is under baseRoot) or virtualRoot.
+	chain := make([]*folderTrieNode, 0, 8)
+	reachedBase := false
+	for cur := target; cur != nil && cur != virtualRoot; cur = cur.parent {
+		if cur == baseRoot {
+			reachedBase = true
+			break
+		}
+		chain = append(chain, cur)
+	}
+	if !reachedBase && len(chain) > 1 && chain[len(chain)-1].path == "/" {
+		chain = chain[:len(chain)-1]
+	}
+
+	crumbs := make([]MediaFolderBreadcrumb, 0, len(chain))
+	for i := len(chain) - 1; i >= 0; i-- {
+		crumbs = append(crumbs, MediaFolderBreadcrumb{
+			Path: chain[i].path,
+			Name: chain[i].name,
+		})
+	}
+	return crumbs
+}
+
+func buildFolderBreadcrumbsForMissingPath(normParent string, baseRoot *folderTrieNode) []MediaFolderBreadcrumb {
+	segs := splitFolderTreeSegments(normParent)
+	if len(segs) == 0 {
+		return []MediaFolderBreadcrumb{}
+	}
+
+	startIdx := 0
+	curPath := ""
+	if baseRoot != nil && baseRoot.path != "" {
+		baseSegs := splitFolderTreeSegments(baseRoot.path)
+		if len(baseSegs) > 0 && len(segs) >= len(baseSegs) {
+			matchesBase := true
+			for i := range baseSegs {
+				if !strings.EqualFold(segs[i], baseSegs[i]) {
+					matchesBase = false
+					break
+				}
+			}
+			if matchesBase {
+				if len(segs) == len(baseSegs) {
+					return []MediaFolderBreadcrumb{}
+				}
+				startIdx = len(baseSegs)
+				curPath = baseRoot.path
+			}
+		}
+	}
+
+	if startIdx == 0 && len(segs) > 1 && segs[0] == "/" {
+		curPath = "/"
+		startIdx = 1
+	}
+
+	crumbs := make([]MediaFolderBreadcrumb, 0, len(segs)-startIdx)
+	for i := startIdx; i < len(segs); i++ {
+		curPath = joinFolderTreeChildPath(curPath, segs[i])
+		crumbs = append(crumbs, MediaFolderBreadcrumb{
+			Path: curPath,
+			Name: segs[i],
+		})
+	}
+	return crumbs
+}
+
+// ListMediaFolderTree builds an Emby-style hierarchical folder listing under parent
+// (or an automatically derived top-level base root when parent is empty).
+func (d *DB) ListMediaFolderTree(ctx context.Context, categoryID string, rootID int64, parent string, anchorDirs []string) (MediaFolderTreeResult, error) {
+	normParent := normalizeFolderTreePath(parent)
+	res := MediaFolderTreeResult{
+		Items:       []MediaFolderNode{},
+		Parent:      normParent,
+		Breadcrumbs: []MediaFolderBreadcrumb{},
+	}
+
+	clauses := []string{`TRIM(m.target_dir) <> ''`}
+	args := make([]any, 0, 2)
+	catFilter := strings.ToLower(strings.TrimSpace(categoryID))
+	if catFilter != "" {
+		clauses = append(clauses, `m.category_id = ?`)
+		args = append(args, catFilter)
+	}
+	if rootID > 0 {
+		clauses = append(clauses, `m.root_id = ?`)
+		args = append(args, rootID)
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return res, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT m.id, m.history_id, m.emby_item_id, m.target_dir, m.category_id
+		FROM media_items m
+		WHERE `+strings.Join(clauses, ` AND `)+`
+		ORDER BY m.ingested_at DESC, m.id DESC`,
+		args...,
+	)
+	if err != nil {
+		return res, fmt.Errorf("list media folder tree: %w", err)
+	}
+	defer rows.Close()
+
+	virtualRoot := &folderTrieNode{
+		children: make(map[string]*folderTrieNode),
+	}
+	nodesByKey := make(map[string]*folderTrieNode)
+	recordCount := 0
+
+	for rows.Next() {
+		var (
+			rec    folderTreeItemRec
+			rawDir string
+		)
+		if err := rows.Scan(&rec.id, &rec.historyID, &rec.embyItemID, &rawDir, &rec.categoryID); err != nil {
+			return res, fmt.Errorf("scan media folder tree row: %w", err)
+		}
+		rec.normDir = normalizeFolderTreePath(rawDir)
+		if rec.normDir == "" {
+			continue
+		}
+		rec.embyItemID = strings.TrimSpace(rec.embyItemID)
+		rec.categoryID = strings.ToLower(strings.TrimSpace(rec.categoryID))
+
+		segs := splitFolderTreeSegments(rec.normDir)
+		if len(segs) == 0 {
+			continue
+		}
+		recordCount++
+
+		cur := virtualRoot
+		for _, seg := range segs {
+			segKey := strings.ToLower(seg)
+			next, ok := cur.children[segKey]
+			if !ok {
+				nodePath := joinFolderTreeChildPath(cur.path, seg)
+				next = &folderTrieNode{
+					key:      segKey,
+					path:     nodePath,
+					name:     seg,
+					parent:   cur,
+					children: make(map[string]*folderTrieNode),
+				}
+				cur.children[segKey] = next
+				nodesByKey[strings.ToLower(nodePath)] = next
+			}
+			next.addItem(rec)
+			cur = next
+		}
+		cur.directCount++
+	}
+	if err := rows.Err(); err != nil {
+		return res, fmt.Errorf("iterate media folder tree rows: %w", err)
+	}
+
+	if recordCount == 0 {
+		if normParent != "" {
+			res.Breadcrumbs = buildFolderBreadcrumbsForMissingPath(normParent, nil)
+		}
+		return res, nil
+	}
+
+	normAnchors := normalizeFolderAnchorDirs(anchorDirs)
+	baseRoot := resolveFolderTreeBaseRoot(virtualRoot, nodesByKey, catFilter, rootID, normAnchors)
+
+	if normParent == "" {
+		res.Parent = baseRoot.path
+		res.DirectItemCount = baseRoot.directCount
+		res.Items = buildFolderChildNodes(baseRoot)
+		res.Breadcrumbs = []MediaFolderBreadcrumb{}
+		return res, nil
+	}
+
+	targetNode, ok := nodesByKey[strings.ToLower(normParent)]
+	if !ok || targetNode == nil {
+		res.Parent = normParent
+		res.DirectItemCount = 0
+		res.Items = []MediaFolderNode{}
+		res.Breadcrumbs = buildFolderBreadcrumbsForMissingPath(normParent, baseRoot)
+		return res, nil
+	}
+
+	res.Parent = targetNode.path
+	res.DirectItemCount = targetNode.directCount
+	res.Items = buildFolderChildNodes(targetNode)
+	res.Breadcrumbs = buildFolderBreadcrumbsForNode(targetNode, baseRoot, virtualRoot)
+	return res, nil
 }
 
 // UpdateMediaLockedFields updates locked_fields_json on a MediaItem.

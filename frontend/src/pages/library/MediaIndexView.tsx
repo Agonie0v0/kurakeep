@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
+  ChevronRight,
   Clapperboard,
   Cpu,
+  Folder,
   GalleryVerticalEnd,
   Image,
+  Layers,
   List,
   RefreshCw,
   SlidersHorizontal,
@@ -15,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ArtCoverSources, MediaTile } from '../../components/HistoryDetailDrawer';
 import { InlineTaskProgress, useBgTask } from '../../components/InlineTaskProgress';
+import { OpticVeil } from '../../components/OpticVeil';
 import { useToast } from '../../components/Toast';
 import {
   Badge,
@@ -28,20 +33,34 @@ import {
   Skeleton,
   Stack,
   TableWrap,
+  artIndexFor,
 } from '../../components/ui';
-import { ApiError, api } from '../../lib/api';
+import {
+  ApiError,
+  api,
+  buildCnCoverUrl,
+  buildEmbyImageUrl,
+  buildMediaArtworkUrl,
+} from '../../lib/api';
 import { useCategories } from '../../lib/categories';
 import { formatBytes } from '../../lib/format';
-import type { MediaFolderSummary, MediaItem, MediaRoot } from '../../types/api';
+import type {
+  MediaFolderBreadcrumb,
+  MediaFolderNode,
+  MediaFolderPreviewItem,
+  MediaItem,
+  MediaRoot,
+} from '../../types/api';
 import { LibraryPager } from './LibraryPager';
 import { MediaDetailDrawer, mediaItemCoverSources } from './MediaDetailDrawer';
 import { useLibraryRequest } from './useLibraryRequest';
 
-type MediaViewMode = 'posters' | 'backdrops' | 'list';
+type MediaViewMode = 'posters' | 'backdrops' | 'folders' | 'list';
 
 const VIEW_MODES: ReadonlyArray<{ value: MediaViewMode; label: string; icon: typeof List }> = [
   { value: 'posters', label: '海报墙', icon: GalleryVerticalEnd },
   { value: 'backdrops', label: '横版封面墙', icon: Image },
+  { value: 'folders', label: '文件夹', icon: Folder },
   { value: 'list', label: '列表模式', icon: List },
 ];
 
@@ -115,6 +134,155 @@ function MediaSearchBox({
   );
 }
 
+function buildFolderPreviewSources(item: MediaFolderPreviewItem): string[] {
+  const out: string[] = [];
+  if (item.id > 0) {
+    out.push(buildMediaArtworkUrl(item.id, 'poster'));
+  }
+  if (item.history_id && item.history_id > 0) {
+    out.push(buildCnCoverUrl(item.history_id));
+  }
+  if (item.emby_item_id) {
+    const embyUrl = buildEmbyImageUrl(item.emby_item_id, 'Primary', 240);
+    if (embyUrl) out.push(embyUrl);
+  }
+  return Array.from(new Set(out.filter(Boolean)));
+}
+
+function FolderPreviewTile({
+  item,
+  slotIndex,
+}: {
+  item: MediaFolderPreviewItem;
+  slotIndex: number;
+}) {
+  const sources = useMemo(() => buildFolderPreviewSources(item), [item]);
+  const sourceKey = sources.join('|');
+  const prevKeyRef = useRef(sourceKey);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [idx, setIdx] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+
+  useLayoutEffect(() => {
+    if (prevKeyRef.current !== sourceKey) {
+      prevKeyRef.current = sourceKey;
+      setIdx(0);
+      setLoaded(false);
+    }
+  }, [sourceKey]);
+
+  const src = sources[idx];
+
+  useLayoutEffect(() => {
+    const img = imgRef.current;
+    if (!src || !img) {
+      setLoaded(false);
+      return;
+    }
+    if (img.complete && img.naturalWidth > 0) {
+      setLoaded(true);
+    }
+  }, [src]);
+
+  if (!src) return null;
+
+  return (
+    <div
+      className={`media-folder-collage-tile tile-${slotIndex + 1}${loaded ? ' is-loaded' : ''}`}
+    >
+      <OpticVeil mini className="prism-cover-veil">
+        <img
+          ref={imgRef}
+          key={src}
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          className={loaded ? 'is-loaded' : undefined}
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            setLoaded(false);
+            setIdx((n) => n + 1);
+          }}
+        />
+      </OpticVeil>
+    </div>
+  );
+}
+
+function MediaFolderCard({
+  node,
+  onOpen,
+}: {
+  node: MediaFolderNode;
+  onOpen: (node: MediaFolderNode) => void;
+}) {
+  const toneIdx = artIndexFor(node.path || node.name);
+  const previewItems = useMemo(
+    () => (Array.isArray(node.preview_items) ? node.preview_items.slice(0, 4) : []),
+    [node.preview_items],
+  );
+  const childLabel =
+    node.child_folder_count > 0
+      ? `${node.child_folder_count} 个子目录`
+      : node.has_children
+        ? '含子目录'
+        : '';
+  const ariaLabel = `打开文件夹 ${node.name}（${node.count} 部${childLabel ? `，${childLabel}` : ''}）`;
+
+  return (
+    <button
+      type="button"
+      className="media-folder-card poster-card"
+      data-testid="media-folder-card"
+      data-folder-path={node.path}
+      aria-label={ariaLabel}
+      onClick={() => onOpen(node)}
+    >
+      <div className={`media-folder-frame media-folder-tone-${toneIdx}`}>
+        <div className="media-folder-glyph" aria-hidden="true">
+          <Folder size={48} strokeWidth={1.35} />
+        </div>
+
+        {previewItems.length > 0 ? (
+          <div className="media-folder-collage" aria-hidden="true">
+            {previewItems.map((preview, idx) => (
+              <FolderPreviewTile
+                key={`${preview.id}-${idx}`}
+                item={preview}
+                slotIndex={idx}
+              />
+            ))}
+          </div>
+        ) : null}
+
+        <div className="media-folder-scrim" aria-hidden="true" />
+
+        <div className="media-folder-copy">
+          <span className="media-folder-icon-badge" aria-hidden="true">
+            <Folder size={14} strokeWidth={2} />
+          </span>
+          <div className="media-folder-heading">{node.name}</div>
+          <div className="media-folder-badges">
+            <span className="media-folder-pill tnum">{node.count} 部</span>
+            {childLabel ? (
+              <span className="media-folder-pill is-sub tnum">{childLabel}</span>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      <div className="media-folder-footer">
+        <span className="media-folder-name" title={node.path}>
+          {node.name}
+        </span>
+        <span className="media-folder-sub tnum">{node.count} 部</span>
+      </div>
+    </button>
+  );
+}
+
 export interface MediaIndexViewProps {
   initialActor?: string;
   initialQuery?: string;
@@ -150,12 +318,12 @@ export function MediaIndexView({
   const [view, setView] = useState<MediaViewMode>('posters');
   const [showFilters, setShowFilters] = useState(false);
   const [roots, setRoots] = useState<MediaRoot[]>([]);
-  const [folders, setFolders] = useState<MediaFolderSummary[]>([]);
 
   // 筛选条件
   const [rootId, setRootId] = useState<number>(initialRootId && initialRootId > 0 ? initialRootId : 0);
   const [categoryId, setCategoryId] = useState<string>(initialCategoryId ?? '');
   const [folder, setFolder] = useState<string>('');
+  const [folderRecursive, setFolderRecursive] = useState<boolean>(true);
   const [missingKind, setMissingKind] = useState<string>(initialMissingKind);
   const [quality, setQuality] = useState<string>('');
   const [subtitleFlag, setSubtitleFlag] = useState<'' | 'true' | 'false'>('');
@@ -202,6 +370,8 @@ export function MediaIndexView({
   useEffect(() => {
     if (initialRootId !== undefined) {
       setRootId(initialRootId > 0 ? initialRootId : 0);
+      setFolder('');
+      setFolderRecursive(true);
       setPage(1);
     }
   }, [initialRootId]);
@@ -209,6 +379,8 @@ export function MediaIndexView({
   useEffect(() => {
     if (initialCategoryId !== undefined) {
       setCategoryId(initialCategoryId);
+      setFolder('');
+      setFolderRecursive(true);
       setPage(1);
     }
   }, [initialCategoryId]);
@@ -226,29 +398,32 @@ export function MediaIndexView({
     };
   }, [refreshNonce]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void api
-      .listMediaFolders(
+  const shouldLoadTree = view === 'folders' || folder !== '';
+  const loadFolderTree = useCallback(
+    (signal: AbortSignal) =>
+      api.listMediaFolderTree(
         {
+          parent: folder || undefined,
           category_id: categoryId || undefined,
           root_id: rootId > 0 ? rootId : undefined,
         },
-        controller.signal,
-      )
-      .then((res) => {
-        if (controller.signal.aborted) return;
-        const nextFolders = res.items ?? [];
-        setFolders(nextFolders);
-        setFolder((prev) =>
-          prev && !nextFolders.some((f) => f.path === prev) ? '' : prev,
-        );
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setFolders([]);
-      });
-    return () => controller.abort();
-  }, [categoryId, rootId, refreshNonce]);
+        signal,
+      ),
+    [folder, categoryId, rootId, refreshNonce],
+  );
+  const treeReq = useLibraryRequest(loadFolderTree, shouldLoadTree);
+  const folderNodes = treeReq.data?.items ?? [];
+  const folderBreadcrumbs = treeReq.data?.breadcrumbs ?? [];
+  const directItemCount = treeReq.data?.direct_item_count ?? 0;
+  const { reload: reloadTree } = treeReq;
+
+  const shouldLoadItems =
+    view !== 'folders' ||
+    (folder !== ''
+      ? !(treeReq.data && treeReq.data.items.length > 0 && treeReq.data.direct_item_count === 0)
+      : Boolean(treeReq.data && treeReq.data.direct_item_count > 0));
+
+  const effectiveFolderRecursive = view === 'folders' ? false : folderRecursive;
 
   const loadItems = useCallback(
     (signal: AbortSignal) =>
@@ -259,6 +434,7 @@ export function MediaIndexView({
           root_id: rootId > 0 ? rootId : undefined,
           category_id: categoryId || undefined,
           folder: folder || undefined,
+          folder_recursive: folder && effectiveFolderRecursive ? true : undefined,
           q: appliedQuery || undefined,
           actor: actor || undefined,
           tag: appliedTag || undefined,
@@ -275,6 +451,7 @@ export function MediaIndexView({
       rootId,
       categoryId,
       folder,
+      effectiveFolderRecursive,
       appliedQuery,
       actor,
       appliedTag,
@@ -286,23 +463,59 @@ export function MediaIndexView({
     ],
   );
 
-  const req = useLibraryRequest(loadItems, true);
-  const items = req.data?.items ?? [];
-  const total = req.data?.total ?? 0;
+  const req = useLibraryRequest(loadItems, shouldLoadItems);
+  const items = shouldLoadItems ? (req.data?.items ?? []) : [];
+  const total = shouldLoadItems ? (req.data?.total ?? 0) : 0;
   const { reload, update } = req;
 
+  const handleReload = useCallback(() => {
+    if (shouldLoadItems) reload();
+    if (shouldLoadTree) reloadTree();
+  }, [shouldLoadItems, shouldLoadTree, reload, reloadTree]);
+
+  const foldersCountSum = useMemo(
+    () => folderNodes.reduce((sum, node) => sum + (node.count || 0), 0),
+    [folderNodes],
+  );
+
+  const currentFolderTotalCount = useMemo(
+    () => foldersCountSum + (shouldLoadItems ? total : directItemCount),
+    [foldersCountSum, shouldLoadItems, total, directItemCount],
+  );
+
   useEffect(() => {
-    if (!req.data || page <= 1) return;
+    if (!shouldLoadItems || !req.data || page <= 1) return;
     const last = Math.max(1, Math.ceil(total / 24));
     if (page > last) setPage(last);
-  }, [req.data, page, total]);
+  }, [shouldLoadItems, req.data, page, total]);
 
   useEffect(() => {
     if (!onCountTextChange) return;
+    if (view === 'folders') {
+      if (treeReq.loading || (shouldLoadItems && req.loading)) {
+        onCountTextChange('读取中…');
+      } else if ((treeReq.error && folderNodes.length === 0) || (shouldLoadItems && req.error)) {
+        onCountTextChange('读取失败');
+      } else {
+        onCountTextChange(`${currentFolderTotalCount} 部`);
+      }
+      return;
+    }
     if (req.loading) onCountTextChange('读取中…');
     else if (req.error) onCountTextChange('读取失败');
     else onCountTextChange(`${total} 部`);
-  }, [req.loading, req.error, total, onCountTextChange]);
+  }, [
+    view,
+    treeReq.loading,
+    treeReq.error,
+    folderNodes.length,
+    shouldLoadItems,
+    req.loading,
+    req.error,
+    total,
+    currentFolderTotalCount,
+    onCountTextChange,
+  ]);
 
   const categoryIds = useMemo(() => {
     const set = new Set(categories.filter((c) => c.enabled).map((c) => c.id));
@@ -310,13 +523,15 @@ export function MediaIndexView({
     for (const it of items) {
       if (it.category_id) set.add(it.category_id.toLowerCase());
     }
+    for (const node of folderNodes) {
+      if (node.category_id) set.add(node.category_id.toLowerCase());
+    }
     return Array.from(set);
-  }, [categories, categoryId, items]);
+  }, [categories, categoryId, items, folderNodes]);
 
-  const hasFilters = Boolean(
+  const hasNonFolderFilters = Boolean(
     rootId > 0 ||
       categoryId ||
-      folder ||
       missingKind ||
       quality ||
       subtitleFlag ||
@@ -326,7 +541,18 @@ export function MediaIndexView({
       appliedQuery,
   );
 
-  const isEmptyNoFilter = !req.loading && !req.error && total === 0 && !hasFilters;
+  const hasFilters = Boolean(hasNonFolderFilters || folder);
+
+  const isEmptyNoFilter =
+    view === 'folders'
+      ? !treeReq.loading &&
+        !treeReq.error &&
+        !(shouldLoadItems && req.loading) &&
+        !(shouldLoadItems && req.error) &&
+        folderNodes.length === 0 &&
+        total === 0 &&
+        !hasFilters
+      : !req.loading && !req.error && total === 0 && !hasFilters;
   useEffect(() => {
     onEmptyStateChange?.(isEmptyNoFilter);
   }, [isEmptyNoFilter, onEmptyStateChange]);
@@ -335,6 +561,7 @@ export function MediaIndexView({
     setRootId(0);
     setCategoryId('');
     setFolder('');
+    setFolderRecursive(true);
     setMissingKind('');
     setQuality('');
     setSubtitleFlag('');
@@ -345,6 +572,51 @@ export function MediaIndexView({
     setAppliedQuery('');
     setPage(1);
   };
+
+  const displayBreadcrumbs = useMemo<MediaFolderBreadcrumb[]>(() => {
+    if (!folder) return [];
+    if (folderBreadcrumbs.length > 0) return folderBreadcrumbs;
+    const fallbackName = folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || folder;
+    return [{ path: folder, name: fallbackName }];
+  }, [folder, folderBreadcrumbs]);
+
+  const rootCrumbLabel = useMemo(() => {
+    if (!categoryId) return '全部文件夹';
+    const catName = getMeta(categoryId).name;
+    if (displayBreadcrumbs.length > 0 && displayBreadcrumbs[0]?.name === catName) {
+      return '全部文件夹';
+    }
+    return catName;
+  }, [categoryId, getMeta, displayBreadcrumbs]);
+
+  const handleNavigateUp = useCallback(() => {
+    if (displayBreadcrumbs.length >= 2) {
+      setFolder(displayBreadcrumbs[displayBreadcrumbs.length - 2]!.path);
+    } else {
+      setFolder('');
+      setFolderRecursive(true);
+    }
+    setPage(1);
+  }, [displayBreadcrumbs]);
+
+  const handleOpenFolderCard = useCallback((node: MediaFolderNode) => {
+    setFolder(node.path);
+    setPage(1);
+  }, []);
+
+  const handleChangeView = useCallback(
+    (nextView: MediaViewMode) => {
+      if (nextView === view) return;
+      if (view === 'folders' && nextView !== 'folders' && folder !== '') {
+        setFolderRecursive(true);
+        setPage(1);
+      } else if (nextView === 'folders') {
+        setPage(1);
+      }
+      setView(nextView);
+    },
+    [view, folder],
+  );
 
   const toggleSelectId = (id: number) => {
     setSelectedIds((prev) => {
@@ -375,7 +647,7 @@ export function MediaIndexView({
       } else {
         toast.success(summary);
       }
-      reload();
+      handleReload();
     },
   });
 
@@ -420,7 +692,7 @@ export function MediaIndexView({
           snap.message || undefined,
         );
       }
-      reload();
+      handleReload();
     },
   });
 
@@ -445,7 +717,7 @@ export function MediaIndexView({
           snap.message || undefined,
         );
       }
-      reload();
+      handleReload();
     },
   });
   const visibleSelectedIds = useMemo(
@@ -460,6 +732,8 @@ export function MediaIndexView({
   }, [
     rootId,
     categoryId,
+    folder,
+    folderRecursive,
     missingKind,
     quality,
     subtitleFlag,
@@ -632,9 +906,9 @@ export function MediaIndexView({
         next.delete(deletedId);
         return next;
       });
-      reload();
+      handleReload();
     },
-    [reload],
+    [handleReload],
   );
 
   const handleCloseDetail = useCallback(() => {
@@ -647,6 +921,9 @@ export function MediaIndexView({
 
   const handleSelectActorFromDetail = useCallback((name: string) => {
     setActor(name);
+    setFolder('');
+    setFolderRecursive(true);
+    setView((prev) => (prev === 'folders' ? 'posters' : prev));
     setPage(1);
   }, []);
 
@@ -743,13 +1020,14 @@ export function MediaIndexView({
         <InlineRow gap="2" wrap>
           {roots.length > 0 || rootId > 0 ? (
             <select
-              className="input emby-filter-select"
+              className="input emby-filter-select media-root-select"
               aria-label="按索引目录筛选"
               data-testid="media-filter-root"
               value={rootId}
               onChange={(e) => {
                 setRootId(Number(e.target.value) || 0);
                 setFolder('');
+                setFolderRecursive(true);
                 setPage(1);
               }}
             >
@@ -762,35 +1040,24 @@ export function MediaIndexView({
             </select>
           ) : null}
 
-          <select
-            className="input emby-filter-select"
-            aria-label="按文件夹筛选"
-            data-testid="media-filter-folder"
-            value={folder}
-            disabled={folders.length === 0 && !folder}
-            onChange={(e) => {
-              setFolder(e.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="">全部文件夹 ({folders.length})</option>
-            {folders.map((f) => (
-              <option key={f.path} value={f.path} title={f.path}>
-                {f.name} ({f.count})
-              </option>
-            ))}
-          </select>
-
           <Button size="sm" onClick={toggleSelectPage} disabled={items.length === 0}>
             {allPageSelected ? '取消全选本页' : '全选本页'}
           </Button>
           <Button
             size="sm"
-            onClick={() => reload()}
-            disabled={req.loading}
+            onClick={handleReload}
+            disabled={(shouldLoadItems && req.loading) || (shouldLoadTree && treeReq.loading)}
             aria-label="刷新媒体索引"
           >
-            <RefreshCw className={req.loading ? 'kk-spin' : undefined} size={13} aria-hidden="true" />
+            <RefreshCw
+              className={
+                (shouldLoadItems && req.loading) || (shouldLoadTree && treeReq.loading)
+                  ? 'kk-spin'
+                  : undefined
+              }
+              size={13}
+              aria-hidden="true"
+            />
             刷新
           </Button>
         </InlineRow>
@@ -799,6 +1066,9 @@ export function MediaIndexView({
           query={appliedQuery}
           onSearch={(q) => {
             setAppliedQuery(q);
+            if (q && view === 'folders' && folder === '' && directItemCount === 0) {
+              setView('posters');
+            }
             setPage(1);
           }}
         />
@@ -812,7 +1082,7 @@ export function MediaIndexView({
                 className={`prism-seg-btn${view === value ? ' on is-active' : ''}`}
                 aria-pressed={view === value}
                 data-testid={`media-view-${value}`}
-                onClick={() => setView(value)}
+                onClick={() => handleChangeView(value)}
               >
                 <Icon aria-hidden="true" />
                 <span>{label}</span>
@@ -830,6 +1100,8 @@ export function MediaIndexView({
               active={!categoryId}
               onClick={() => {
                 setCategoryId('');
+                setFolder('');
+                setFolderRecursive(true);
                 setPage(1);
               }}
             >
@@ -843,6 +1115,8 @@ export function MediaIndexView({
                   active={categoryId === id}
                   onClick={() => {
                     setCategoryId((prev) => (prev === id ? '' : id));
+                    setFolder('');
+                    setFolderRecursive(true);
                     setPage(1);
                   }}
                 >
@@ -926,18 +1200,23 @@ export function MediaIndexView({
               label: `索引目录 · ${matchedRoot?.name || `#${rootId}`}`,
               onClear: () => {
                 setRootId(0);
+                setFolder('');
+                setFolderRecursive(true);
                 setPage(1);
               },
             });
           }
-          if (folder) {
-            const matchedFolder = folders.find((f) => f.path === folder);
-            const fallbackName = folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || folder;
+          if (folder && view !== 'folders') {
+            const currentCrumbName =
+              displayBreadcrumbs[displayBreadcrumbs.length - 1]?.name ||
+              folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ||
+              folder;
             activeChips.push({
               key: 'folder',
-              label: `文件夹 · ${matchedFolder?.name || fallbackName}`,
+              label: `文件夹 · ${currentCrumbName}`,
               onClear: () => {
                 setFolder('');
+                setFolderRecursive(true);
                 setPage(1);
               },
             });
@@ -968,6 +1247,8 @@ export function MediaIndexView({
               label: `分类 · ${getMeta(categoryId).name}`,
               onClear: () => {
                 setCategoryId('');
+                setFolder('');
+                setFolderRecursive(true);
                 setPage(1);
               },
             });
@@ -1138,6 +1419,127 @@ export function MediaIndexView({
         ) : null}
       </div>
 
+      {/* Emby 同款层级文件夹面包屑导航条 */}
+      {view === 'folders' || folder !== '' ? (
+        <nav
+          className="emby-breadcrumbs media-folder-breadcrumbs"
+          aria-label="媒体库文件夹路径"
+          data-testid="media-folder-breadcrumbs"
+        >
+          <div className="media-folder-crumbs-left">
+            {folder !== '' ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-testid="media-folder-up"
+                onClick={handleNavigateUp}
+              >
+                <ArrowLeft size={14} aria-hidden="true" />
+                返回上级
+              </Button>
+            ) : null}
+
+            <button
+              type="button"
+              className={`emby-crumb-btn${folder === '' ? ' is-current' : ''}`}
+              aria-current={folder === '' ? 'location' : undefined}
+              data-testid="media-folder-root-crumb"
+              onClick={() => {
+                if (folder !== '') {
+                  setFolder('');
+                  setFolderRecursive(true);
+                  setPage(1);
+                }
+              }}
+            >
+              <Folder size={13} aria-hidden="true" />
+              <span>{rootCrumbLabel}</span>
+            </button>
+
+            {displayBreadcrumbs.map((crumb, idx) => {
+              const isCurrent = idx === displayBreadcrumbs.length - 1;
+              return (
+                <span key={crumb.path} className="media-folder-crumb-item">
+                  <ChevronRight size={13} className="emby-crumb-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className={`emby-crumb-btn${isCurrent ? ' is-current' : ''}`}
+                    title={crumb.path}
+                    aria-current={isCurrent ? 'location' : undefined}
+                    data-testid={`media-folder-crumb-${idx}`}
+                    onClick={() => {
+                      if (crumb.path !== folder) {
+                        setFolder(crumb.path);
+                        setPage(1);
+                      }
+                    }}
+                  >
+                    <span className="media-folder-crumb-text">{crumb.name}</span>
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+
+          {folder !== '' ? (
+            <div className="media-folder-crumbs-right">
+              {view === 'folders' ? (
+                folderNodes.length > 0 && currentFolderTotalCount > 0 ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="media-folder-expand-btn"
+                    data-testid="media-folder-expand-all"
+                    onClick={() => {
+                      setFolderRecursive(true);
+                      setView('posters');
+                      setPage(1);
+                    }}
+                  >
+                    <Layers size={13} aria-hidden="true" />
+                    展开全部影片（含子目录）
+                  </Button>
+                ) : null
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={`media-folder-scope-btn${folderRecursive ? ' is-recursive' : ''}`}
+                    aria-pressed={folderRecursive}
+                    data-testid="media-folder-recursive-toggle"
+                    title={
+                      folderRecursive
+                        ? '当前包含子目录全部影片，点击切换为仅显示当前目录直属影片'
+                        : '当前仅显示当前目录直属影片，点击切换为包含子目录全部影片'
+                    }
+                    onClick={() => {
+                      setFolderRecursive((v) => !v);
+                      setPage(1);
+                    }}
+                  >
+                    {folderRecursive ? '包含子目录' : '仅当前目录'}
+                  </button>
+                  <button
+                    type="button"
+                    className="emby-actor-active-chip"
+                    aria-label="退出当前目录"
+                    data-testid="media-folder-exit"
+                    onClick={() => {
+                      setFolder('');
+                      setFolderRecursive(true);
+                      setPage(1);
+                    }}
+                  >
+                    <span>退出目录</span>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </>
+              )}
+            </div>
+          ) : null}
+        </nav>
+      ) : null}
+
       {/* 后台批量任务非阻塞进度条 */}
       {purgeTask.task || rescrapeTask.task || probeTask.task ? (
         <Stack gap="2" style={{ marginBottom: '0.75rem' }}>
@@ -1227,7 +1629,170 @@ export function MediaIndexView({
       ) : null}
 
       {/* 列表内容 */}
-      {req.loading ? (
+      {view === 'folders' ? (
+        treeReq.loading ? (
+          <div className="media-folder-grid" data-testid="media-folder-loading">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div key={i} className="emby-skeleton-card">
+                <Skeleton className="emby-skeleton-backdrop" />
+                <Skeleton size="sm" width="70" />
+                <Skeleton size="xs" width="55" />
+              </div>
+            ))}
+          </div>
+        ) : treeReq.error && folderNodes.length === 0 ? (
+          <EmptyState
+            icon={<Folder />}
+            title="读取媒体文件夹失败"
+            description={treeReq.error}
+            actions={<Button onClick={handleReload}>重试</Button>}
+          />
+        ) : folderNodes.length > 0 ? (
+          <>
+            {shouldLoadItems && (req.loading || items.length > 0 || Boolean(req.error)) ? (
+              <div className="media-folder-section-head">
+                <Folder size={14} aria-hidden="true" />
+                <span>子文件夹（{folderNodes.length}）</span>
+              </div>
+            ) : null}
+
+            <div className="media-folder-grid" data-testid="media-folder-grid">
+              {folderNodes.map((node) => (
+                <MediaFolderCard
+                  key={node.path}
+                  node={node}
+                  onOpen={handleOpenFolderCard}
+                />
+              ))}
+            </div>
+
+            {shouldLoadItems && (req.loading || items.length > 0 || Boolean(req.error)) ? (
+              <>
+                <div className="media-folder-section-head is-movies">
+                  <Clapperboard size={14} aria-hidden="true" />
+                  <span>
+                    当前目录影片
+                    {!req.loading && !req.error ? `（${total}）` : ''}
+                  </span>
+                </div>
+
+                {req.loading ? (
+                  <div className="emby-poster-grid">
+                    {Array.from({ length: 8 }, (_, i) => (
+                      <div key={i} className="emby-skeleton-card">
+                        <Skeleton className="emby-skeleton-poster" />
+                        <Skeleton size="sm" width="88" />
+                        <Skeleton size="xs" width="55" />
+                      </div>
+                    ))}
+                  </div>
+                ) : req.error ? (
+                  <EmptyState
+                    icon={<Clapperboard />}
+                    title="读取当前目录影片失败"
+                    description={req.error}
+                    actions={<Button onClick={reload}>重试</Button>}
+                  />
+                ) : (
+                  <div className="emby-poster-grid" data-testid="media-poster-grid">
+                    {items.map((it) => renderTile(it, 'poster'))}
+                  </div>
+                )}
+              </>
+            ) : null}
+          </>
+        ) : shouldLoadItems && req.loading ? (
+          <div className="emby-poster-grid">
+            {Array.from({ length: 8 }, (_, i) => (
+              <div key={i} className="emby-skeleton-card">
+                <Skeleton className="emby-skeleton-poster" />
+                <Skeleton size="sm" width="88" />
+                <Skeleton size="xs" width="55" />
+              </div>
+            ))}
+          </div>
+        ) : shouldLoadItems && req.error ? (
+          <EmptyState
+            icon={<Clapperboard />}
+            title="读取当前目录影片失败"
+            description={req.error}
+            actions={<Button onClick={reload}>重试</Button>}
+          />
+        ) : items.length > 0 ? (
+          <div className="emby-poster-grid" data-testid="media-poster-grid">
+            {items.map((it) => renderTile(it, 'poster'))}
+          </div>
+        ) : (
+          <div className="panel-body">
+            <EmptyState
+              icon={<Folder size={20} />}
+              title={
+                folder !== ''
+                  ? hasNonFolderFilters
+                    ? '当前目录下没有符合筛选条件的影片'
+                    : '当前文件夹暂无直属影片'
+                  : hasFilters
+                    ? '没有符合筛选条件的媒体文件夹'
+                    : '媒体库索引暂无文件夹'
+              }
+              description={
+                folder !== ''
+                  ? hasNonFolderFilters
+                    ? '可调整或清除上方筛选条件，或返回上级目录继续浏览。'
+                    : '该目录下未索引到影片或子文件夹，可返回上级目录查看其他内容。'
+                  : hasFilters
+                    ? '当前筛选条件未匹配到目录，可调整或清除上方筛选条件。'
+                    : legacyHistoryCount > 0
+                      ? `检测到已有 ${legacyHistoryCount} 条历史入库记录，尚未扫描建入 Pro 媒体库索引。`
+                      : '请先前往「索引目录」添加本地或云盘目录并执行增量扫描。'
+              }
+              actions={
+                folder !== '' ? (
+                  <InlineRow gap="2" wrap justify="center">
+                    <Button size="sm" variant="primary" onClick={handleNavigateUp}>
+                      <ArrowLeft size={14} aria-hidden="true" />
+                      返回上级
+                    </Button>
+                    {hasNonFolderFilters ? (
+                      <Button size="sm" onClick={resetFilters}>
+                        重置筛选
+                      </Button>
+                    ) : null}
+                  </InlineRow>
+                ) : hasFilters ? (
+                  <Button size="sm" onClick={resetFilters}>
+                    重置筛选
+                  </Button>
+                ) : (
+                  <InlineRow gap="2" wrap justify="center">
+                    {onGoRoots ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={onGoRoots}
+                        data-testid={
+                          legacyHistoryCount > 0
+                            ? 'media-empty-legacy-guide'
+                            : 'media-empty-goto-roots'
+                        }
+                      >
+                        {legacyHistoryCount > 0
+                          ? `已有 ${legacyHistoryCount} 条入库记录，前往索引目录扫描建库`
+                          : '前往索引目录'}
+                      </Button>
+                    ) : null}
+                    {legacyHistoryCount > 0 && onGoHistory ? (
+                      <Button size="sm" onClick={onGoHistory}>
+                        查看入库记录
+                      </Button>
+                    ) : null}
+                  </InlineRow>
+                )
+              }
+            />
+          </div>
+        )
+      ) : req.loading ? (
         view === 'list' ? (
           <div className="panel-body">
             {[0, 1, 2, 3, 4].map((i) => (
@@ -1410,7 +1975,9 @@ export function MediaIndexView({
         </TableWrap>
       )}
 
-      <LibraryPager page={page} total={total} onChange={setPage} />
+      {view !== 'folders' || (shouldLoadItems && !req.loading && !req.error && items.length > 0) ? (
+        <LibraryPager page={page} total={total} onChange={setPage} />
+      ) : null}
 
       <MediaDetailDrawer
         itemId={activeItemId}
