@@ -5,6 +5,7 @@ import {
   ArchiveExtractModal,
   type ArchiveExtractTarget,
 } from '../components/ArchiveExtractModal';
+import { DirPickerDialog } from '../components/DirPickerDialog';
 import { InlineTaskProgress, useBgTask } from '../components/InlineTaskProgress';
 import { OrganizeProgressCard } from '../components/OrganizeProgressCard';
 import { useToast } from '../components/Toast';
@@ -39,6 +40,7 @@ import type {
   NavPage,
   ReviewItem,
   SystemStatus,
+  TargetDirMode,
 } from '../types/api';
 import { BlacklistView } from './inbox/BlacklistView';
 import { InboxBrowseList } from './inbox/InboxBrowseList';
@@ -169,6 +171,9 @@ export function InboxPage({
 
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [browseScrapeEnabled, setBrowseScrapeEnabled] = useState(true);
+  const [browseBatchTargetDir, setBrowseBatchTargetDir] = useState('');
+  const [browseBatchTargetDirMode, setBrowseBatchTargetDirMode] = useState<TargetDirMode>('direct');
+  const [browseBatchTargetPickerOpen, setBrowseBatchTargetPickerOpen] = useState(false);
   const [pendingCount, setPendingCount] = useState(counts?.pendingCount ?? 0);
   const [syncedPendingOnce, setSyncedPendingOnce] = useState(false);
   const [drafts, setDrafts] = useState<Record<number, DraftEdit>>({});
@@ -1900,6 +1905,7 @@ export function InboxPage({
       <InboxUnscrapedInspector
         entry={entry}
         draft={unscrapedDrafts[entry.source_key] ?? getDefaultDraftForEntry(entry, categories)}
+        backend={status?.backend || browse.inboxData?.backend}
         busyAction={browse.entryBusyMap[entry.source_key] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
         engineRunning={engineRunning}
         childState={entry.is_dir ? browse.childrenCache[entry.source_id] : undefined}
@@ -2203,6 +2209,16 @@ export function InboxPage({
         disabled={bulkBusy || rescanBusy}
         browseCount={browse.selectedBrowseEntries.length}
         browseBatchBusy={browse.browseBatchBusy}
+        browseTargetDir={browseBatchTargetDir}
+        browseTargetDirMode={browseBatchTargetDirMode}
+        onPickBrowseTargetDir={() => setBrowseBatchTargetPickerOpen(true)}
+        onToggleBrowseTargetDirMode={() =>
+          setBrowseBatchTargetDirMode((prev) => (prev === 'nested' ? 'direct' : 'nested'))
+        }
+        onClearBrowseTargetDir={() => {
+          setBrowseBatchTargetDir('');
+          setBrowseBatchTargetDirMode('direct');
+        }}
         queueCount={0}
         queueBatchBusy={null}
         engineRunning={engineRunning}
@@ -2212,25 +2228,48 @@ export function InboxPage({
             browse.selectedBrowseEntries,
             true,
             browseScrapeEnabled,
+            browseBatchTargetDir.trim()
+              ? {
+                  target_dir: browseBatchTargetDir.trim(),
+                  target_dir_mode: browseBatchTargetDirMode,
+                }
+              : undefined,
           )
         }
         onDryRunBrowse={() =>
           void browse.executeOrganizeTargets(
-            browse.selectedBrowseEntries.map(toInboxTargetItem),
+            browse.selectedBrowseEntries.map((entry) => {
+              const base = toInboxTargetItem(entry);
+              const dir = browseBatchTargetDir.trim();
+              return dir
+                ? { ...base, target_dir: dir, target_dir_mode: browseBatchTargetDirMode }
+                : base;
+            }),
             true,
             undefined,
             browseScrapeEnabled,
             inboxOrganizeTask.adopt,
           )
         }
-        onLiveBrowse={() =>
+        onLiveBrowse={() => {
+          const dir = browseBatchTargetDir.trim();
+          const targets = browse.selectedBrowseEntries.map((entry) => {
+            const base = toInboxTargetItem(entry);
+            return dir
+              ? { ...base, target_dir: dir, target_dir_mode: browseBatchTargetDirMode }
+              : base;
+          });
           openConfirm({
             kind: 'inbox-organize',
-            targets: browse.selectedBrowseEntries.map(toInboxTargetItem),
-            label: `选中的 ${browse.selectedBrowseEntries.length} 项`,
+            targets,
+            label: dir
+              ? `选中的 ${browse.selectedBrowseEntries.length} 项 → ${dir}（${
+                  browseBatchTargetDirMode === 'nested' ? '按规则建子目录' : '直接放入此目录'
+                }）`
+              : `选中的 ${browse.selectedBrowseEntries.length} 项`,
             isAllVisible: false,
-          })
-        }
+          });
+        }}
         onDismissBrowse={() =>
           openConfirm({
             kind: 'inbox-dismiss',
@@ -2242,6 +2281,23 @@ export function InboxPage({
         onClearQueue={() => {}}
         onDryRunQueue={() => {}}
         onLiveQueue={() => {}}
+      />
+
+      <DirPickerDialog
+        open={browseBatchTargetPickerOpen}
+        title="选择批量整理目标文件夹"
+        backend={status?.backend || browse.inboxData?.backend || 'cd2'}
+        initialRef={
+          browseBatchTargetDir ||
+          categories.find((c) => c.enabled && c.library_dir)?.library_dir ||
+          ''
+        }
+        onClose={() => setBrowseBatchTargetPickerOpen(false)}
+        onSelect={(ref) => {
+          setBrowseBatchTargetPickerOpen(false);
+          const nextDir = ref.trim();
+          if (nextDir) setBrowseBatchTargetDir(nextDir);
+        }}
       />
 
       <ConfirmDialog

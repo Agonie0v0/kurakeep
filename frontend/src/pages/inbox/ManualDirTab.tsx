@@ -680,8 +680,8 @@ export function ManualDirTab({
         </div>
       </section>
 
-      {/* 本次手动整理参数栏 */}
-      {listData && items.length > 0 ? (
+      {/* 本次手动整理参数栏（选择存储后始终展示，方便直接指定目标分类与目标文件夹） */}
+      {!noStorageConfigured ? (
       <section className="stitch-card crystal-lens stitch-card-pad" aria-label="整理选项" inert={Boolean(busyAction)}>
         <div className="u-grid u-gap-3">
           <div className="u-flex u-items-center u-between u-gap-3 u-wrap">
@@ -722,27 +722,29 @@ export function ManualDirTab({
               />
             </div>
 
-            <div className="u-flex u-items-center u-gap-2 u-wrap">
-              <Segmented<KindFilter>
-                ariaLabel="按条目类型筛选"
-                value={kindFilter}
-                onChange={setKindFilter}
-                options={[
-                  { value: 'all', label: `全部 ${counts.all}` },
-                  { value: 'dir', label: `目录 ${counts.dirs}` },
-                  { value: 'video', label: `视频 ${counts.videos}` },
-                ]}
-              />
-              <SearchInput
-                size="sm"
-                className="u-ctl-md"
-                inputClassName="u-w-full"
-                value={query}
-                onChange={setQuery}
-                placeholder="搜索文件名…"
-                aria-label="搜索当前目录文件"
-              />
-            </div>
+            {listData && items.length > 0 ? (
+              <div className="u-flex u-items-center u-gap-2 u-wrap">
+                <Segmented<KindFilter>
+                  ariaLabel="按条目类型筛选"
+                  value={kindFilter}
+                  onChange={setKindFilter}
+                  options={[
+                    { value: 'all', label: `全部 ${counts.all}` },
+                    { value: 'dir', label: `目录 ${counts.dirs}` },
+                    { value: 'video', label: `视频 ${counts.videos}` },
+                  ]}
+                />
+                <SearchInput
+                  size="sm"
+                  className="u-ctl-md"
+                  inputClassName="u-w-full"
+                  value={query}
+                  onChange={setQuery}
+                  placeholder="搜索文件名…"
+                  aria-label="搜索当前目录文件"
+                />
+              </div>
+            ) : null}
           </div>
 
           <div className="stitch-target-dir-bar" data-testid="manual-target-dir-bar">

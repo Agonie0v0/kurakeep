@@ -1468,6 +1468,7 @@ export function isArchiveEntryName(name: string): boolean {
 export interface InboxUnscrapedInspectorProps {
   entry: InboxEntry;
   draft: DraftEdit;
+  backend?: string;
   busyAction?: string;
   engineRunning: boolean;
   childState?: ChildCacheEntry;
@@ -1491,6 +1492,7 @@ export interface InboxUnscrapedInspectorProps {
 export function InboxUnscrapedInspector({
   entry,
   draft,
+  backend,
   busyAction,
   engineRunning,
   childState,
@@ -1504,8 +1506,17 @@ export function InboxUnscrapedInspector({
   onExtractArchive,
 }: InboxUnscrapedInspectorProps) {
   const { categories, getMeta } = useCategories();
+  const [targetPickerOpen, setTargetPickerOpen] = useState(false);
   const isBusy = Boolean(busyAction);
   const catMeta = getMeta(draft.type);
+  const customTargetDir = (draft.target_dir ?? '').trim();
+  const customTargetDirMode: TargetDirMode =
+    draft.target_dir_mode === 'nested' ? 'nested' : 'direct';
+  const pickerInitialRef =
+    customTargetDir ||
+    catMeta.config?.library_dir ||
+    categories.find((c) => c.enabled && c.library_dir)?.library_dir ||
+    '';
   const isUnclassified = !draft.type.trim();
   const isScrape = !isUnclassified && catMeta.pipeline === 'scrape';
   const isNumberScrape = isScrape && isNumberScrapeCategory(catMeta);
@@ -1665,6 +1676,69 @@ export function InboxUnscrapedInspector({
           ) : null}
         </div>
 
+        {!isDismissed ? (
+          <div className="stitch-diff-box" data-testid="unscraped-target-dir-box">
+            <div className="u-flex u-items-center u-between u-gap-2 u-wrap">
+              <div className="u-flex u-items-center u-gap-2 u-wrap">
+                <span className="t-label">目标文件夹</span>
+                {!customTargetDir ? (
+                  <span className="t-meta">按分类默认目标库</span>
+                ) : null}
+              </div>
+              <div className="u-flex u-items-center u-gap-2 u-wrap">
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={isBusy}
+                  data-testid="unscraped-target-dir-pick"
+                  onClick={() => setTargetPickerOpen(true)}
+                >
+                  <FolderInput size={12} aria-hidden="true" />
+                  {customTargetDir ? '更换目标' : '选择目标文件夹'}
+                </Button>
+                {customTargetDir ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={isBusy}
+                    data-testid="unscraped-target-dir-reset"
+                    onClick={() =>
+                      onDraftChange({ target_dir: '', target_dir_mode: 'direct' }, draft)
+                    }
+                  >
+                    恢复默认
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
+            {customTargetDir ? (
+              <div className="stitch-diff-target-bar" data-testid="unscraped-target-dir-bar">
+                <div className="stitch-diff-target-info">
+                  <span className="stitch-pill is-brand">自定义目标</span>
+                  <span className="mono trunc" title={customTargetDir}>
+                    {customTargetDir}
+                  </span>
+                </div>
+                <div className="stitch-diff-target-controls">
+                  <Segmented<TargetDirMode>
+                    ariaLabel="自定义目标目录模式"
+                    value={customTargetDirMode}
+                    onChange={(nextMode) => {
+                      if (nextMode === customTargetDirMode || isBusy) return;
+                      onDraftChange(
+                        { target_dir: customTargetDir, target_dir_mode: nextMode },
+                        draft,
+                      );
+                    }}
+                    options={PREVIEW_TARGET_DIR_MODE_OPTIONS}
+                  />
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="kv">
           <span className="t-label">{entry.is_dir ? '文件夹内容' : '来源位置'}</span>
           <span className="kv-v mono">{entry.inbox_ref || '—'}</span>
@@ -1783,6 +1857,22 @@ export function InboxUnscrapedInspector({
           )}
         </div>
       </footer>
+      <DirPickerDialog
+        open={targetPickerOpen}
+        title="选择目标文件夹"
+        backend={backend || 'cd2'}
+        initialRef={pickerInitialRef}
+        onClose={() => setTargetPickerOpen(false)}
+        onSelect={(ref) => {
+          setTargetPickerOpen(false);
+          const nextDir = ref.trim();
+          if (!nextDir) return;
+          onDraftChange(
+            { target_dir: nextDir, target_dir_mode: customTargetDirMode },
+            draft,
+          );
+        }}
+      />
     </>
   );
 }

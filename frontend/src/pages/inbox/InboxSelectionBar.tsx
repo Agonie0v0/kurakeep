@@ -1,13 +1,24 @@
 import { useEffect, useMemo, useState, type MouseEvent } from 'react';
-import { CheckCheck, FolderSearch, Tags, TestTube2, X } from 'lucide-react';
+import { CheckCheck, FolderInput, FolderSearch, Tags, TestTube2, X } from 'lucide-react';
 import { Button } from '../../components/ui';
-import type { CategoryConfig } from '../../types/api';
+import type { CategoryConfig, TargetDirMode } from '../../types/api';
 import type { InboxTab } from './types';
+
+function targetDirLeaf(raw: string): string {
+  const clean = raw.replace(/[\\/]+$/, '');
+  const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+  return idx >= 0 && idx < clean.length - 1 ? clean.slice(idx + 1) : clean;
+}
 
 export interface InboxSelectionBarProps {
   activeTab: InboxTab;
   browseCount: number;
   browseBatchBusy: 'prepare' | 'dry' | 'live' | 'dismiss' | null;
+  browseTargetDir?: string;
+  browseTargetDirMode?: TargetDirMode;
+  onPickBrowseTargetDir?: () => void;
+  onToggleBrowseTargetDirMode?: () => void;
+  onClearBrowseTargetDir?: () => void;
   queueCount: number;
   queueBatchBusy: 'dry' | 'live' | null;
   queueAssignBusy?: boolean;
@@ -29,6 +40,11 @@ export function InboxSelectionBar({
   activeTab,
   browseCount,
   browseBatchBusy,
+  browseTargetDir = '',
+  browseTargetDirMode = 'direct',
+  onPickBrowseTargetDir,
+  onToggleBrowseTargetDirMode,
+  onClearBrowseTargetDir,
   queueCount,
   queueBatchBusy,
   queueAssignBusy = false,
@@ -78,6 +94,50 @@ export function InboxSelectionBar({
           <Button size="xs" variant="ghost" disabled={busy} onClick={onClearBrowse}>
             取消
           </Button>
+          {onPickBrowseTargetDir ? (
+            <>
+              <span className="prism-sel-divider" aria-hidden="true" />
+              <Button
+                size="xs"
+                variant="secondary"
+                disabled={busy}
+                title={
+                  browseTargetDir
+                    ? `目标目录：${browseTargetDir}（点击更换）`
+                    : '指定本次批量整理的目标文件夹'
+                }
+                data-testid="browse-batch-target-dir-btn"
+                onClick={onPickBrowseTargetDir}
+              >
+                <FolderInput size={13} aria-hidden="true" />
+                {browseTargetDir ? `目标: ${targetDirLeaf(browseTargetDir)}` : '目标文件夹'}
+              </Button>
+              {browseTargetDir && onToggleBrowseTargetDirMode ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busy}
+                  title="点击切换「直接放入此目录」与「按规则建子目录」"
+                  onClick={onToggleBrowseTargetDirMode}
+                >
+                  {browseTargetDirMode === 'nested' ? '建子目录' : '直接放入'}
+                </Button>
+              ) : null}
+              {browseTargetDir && onClearBrowseTargetDir ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={busy}
+                  aria-label="恢复默认目标库"
+                  title="恢复按分类默认目标库"
+                  onClick={onClearBrowseTargetDir}
+                >
+                  <X size={12} aria-hidden="true" />
+                </Button>
+              ) : null}
+              <span className="prism-sel-divider" aria-hidden="true" />
+            </>
+          ) : null}
           <Button size="xs" variant="secondary" loading={browseBatchBusy === 'prepare'} disabled={busy} onClick={onPrepareBrowse}>
             <FolderSearch size={13} aria-hidden="true" />
             预览

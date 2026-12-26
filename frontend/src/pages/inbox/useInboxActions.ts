@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { useToast } from '../../components/Toast';
 import { api } from '../../lib/api';
 import { toInboxTargetItem } from '../../lib/format';
-import type { BgTaskSnapshot, InboxEntry, InboxTargetItem, ReviewItem } from '../../types/api';
+import type { BgTaskSnapshot, InboxEntry, InboxTargetItem, ReviewItem, TargetDirMode } from '../../types/api';
 
 interface UseInboxActionsOptions {
   invalidateInbox: () => void;
@@ -39,13 +39,24 @@ export function useInboxActions({
     entries: InboxEntry[],
     isBatch: boolean,
     scrape = true,
+    targetOverride?: { target_dir?: string; target_dir_mode?: TargetDirMode },
   ) => {
     if (entries.length === 0) return;
     if (isBatch) setBrowseBatchBusy('prepare');
     else setEntryBusy(entries[0]!.source_key, 'prepare');
 
     try {
-      const res = await api.prepareInbox(entries.map(toInboxTargetItem), scrape);
+      const cleanTargetDir = (targetOverride?.target_dir ?? '').trim();
+      const targetItems = entries.map((entry) => {
+        const base = toInboxTargetItem(entry);
+        if (!cleanTargetDir) return base;
+        return {
+          ...base,
+          target_dir: cleanTargetDir,
+          target_dir_mode: targetOverride?.target_dir_mode ?? 'direct',
+        };
+      });
+      const res = await api.prepareInbox(targetItems, scrape);
       const revMap = new Map<string, ReviewItem>();
       for (const rev of res.items ?? []) revMap.set(rev.source_key, rev);
       if (revMap.size > 0) mergePreparedReviews(revMap);
