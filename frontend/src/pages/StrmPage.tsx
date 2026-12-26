@@ -24,6 +24,7 @@ import type {
   StrmTabId,
   SystemStatus,
 } from '../types/api';
+import { StrmFilesTab } from './governance/StrmFilesTab';
 import { StrmSyncTab } from './governance/StrmSyncTab';
 import {
   DEFAULT_STRM_CONFIG,
@@ -173,6 +174,7 @@ export function StrmPage({
   }, [loadConfig]);
 
   const isConfigTab = activeTab === 'config';
+  const isFilesTab = activeTab === 'files';
   const showDirtyBar = isDirty && isConfigTab;
   const strmEnabled = Boolean(config?.strm?.enabled);
 
@@ -191,6 +193,7 @@ export function StrmPage({
             onChange={onTabChange}
             tabs={[
               { id: 'sync', label: '同步与状态' },
+              { id: 'files', label: '本地 STRM 管理' },
               {
                 id: 'config',
                 label: 'STRM 与 302 配置',
@@ -236,6 +239,11 @@ export function StrmPage({
             </Panel>
           )}
         </div>
+      ) : isFilesTab ? (
+        <StrmFilesTab
+          onNavigate={onNavigate}
+          onOpenConfig={() => onTabChange('config')}
+        />
       ) : (
         <StrmSyncTab
           config={config}

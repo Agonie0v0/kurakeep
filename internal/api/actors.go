@@ -15,7 +15,7 @@ import (
 
 func writeActorError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, actor.ErrActorNotFound):
 		writeError(w, http.StatusNotFound, "演员记录不存在")
 	case errors.Is(err, actor.ErrInvalidActorID), errors.Is(err, actor.ErrActorNameEmpty), errors.Is(err, actor.ErrEmbyNotConfigured):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -422,6 +422,31 @@ func (s *Server) handleScrapeSingleActorAvatar(w http.ResponseWriter, r *http.Re
 		force = *req.Force
 	}
 	res, err := s.actors.ScrapeActorAvatarWithOptions(r.Context(), id, req.Providers, force, req.PushToEmby)
+	if err != nil {
+		writeActorError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSyncSingleActorEmby(w http.ResponseWriter, r *http.Request) {
+	id, err := parsePathInt64(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		PushToEmby *bool `json:"push_to_emby"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	pushToEmby := true
+	if req.PushToEmby != nil {
+		pushToEmby = *req.PushToEmby
+	}
+	res, err := s.actors.SyncSingleActorWithEmby(r.Context(), id, pushToEmby)
 	if err != nil {
 		writeActorError(w, err)
 		return

@@ -69,7 +69,7 @@ import {
   NfoTabPanel,
   SubtitlesTabPanel,
 } from './MediaDetailTabs';
-import { VideoPlayerModal } from './VideoPlayerModal';
+import { openVideoPlayer, useVideoPlayerOpen } from './videoPlayerBus';
 
 type DetailTab = 'meta' | 'nfo' | 'artwork' | 'subtitles' | 'actions';
 
@@ -410,8 +410,7 @@ export function MediaDetailDrawer({
   const [nfoDelivery, setNfoDelivery] = useState<NFODeliveryResult | null>(null);
   const nfoReqSeqRef = useRef(0);
 
-  const [playerOpen, setPlayerOpen] = useState(false);
-  const [playerKind, setPlayerKind] = useState<'feature' | 'trailer'>('feature');
+  const videoPlayerOpen = useVideoPlayerOpen();
   const [cropOpen, setCropOpen] = useState(false);
   const [subtitleEditorOpen, setSubtitleEditorOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -419,7 +418,7 @@ export function MediaDetailDrawer({
   const bypassUnsavedRef = useRef(false);
 
   const hasChildModalOpen =
-    playerOpen ||
+    videoPlayerOpen ||
     cropOpen ||
     subtitleEditorOpen ||
     deleteConfirmOpen ||
@@ -726,7 +725,6 @@ export function MediaDetailDrawer({
       return;
     }
     setActiveTab('meta');
-    setPlayerOpen(false);
     setCropOpen(false);
     setSubtitleEditorOpen(false);
     setDeleteConfirmOpen(false);
@@ -1225,8 +1223,12 @@ export function MediaDetailDrawer({
                       size="sm"
                       variant="primary"
                       onClick={() => {
-                        setPlayerKind('feature');
-                        setPlayerOpen(true);
+                        openVideoPlayer({
+                          itemId: item.id,
+                          title: heroTitle,
+                          initialKind: 'feature',
+                          hasTrailer,
+                        });
                       }}
                       data-testid="media-play-feature-btn"
                     >
@@ -1237,8 +1239,12 @@ export function MediaDetailDrawer({
                       <Button
                         size="sm"
                         onClick={() => {
-                          setPlayerKind('trailer');
-                          setPlayerOpen(true);
+                          openVideoPlayer({
+                            itemId: item.id,
+                            title: heroTitle,
+                            initialKind: 'trailer',
+                            hasTrailer,
+                          });
                         }}
                         data-testid="media-play-trailer-btn"
                       >
@@ -1778,8 +1784,12 @@ export function MediaDetailDrawer({
                       });
                     }}
                     onPlayTrailer={() => {
-                      setPlayerKind('trailer');
-                      setPlayerOpen(true);
+                      openVideoPlayer({
+                        itemId: item.id,
+                        title: heroTitle,
+                        initialKind: 'trailer',
+                        hasTrailer: true,
+                      });
                     }}
                     onCropOpenChange={setCropOpen}
                   />
@@ -1816,17 +1826,6 @@ export function MediaDetailDrawer({
           ) : null}
         </div>
       </aside>
-
-      {item ? (
-        <VideoPlayerModal
-          open={playerOpen}
-          itemId={item.id}
-          title={heroTitle}
-          initialKind={playerKind}
-          hasTrailer={hasTrailer}
-          onClose={() => setPlayerOpen(false)}
-        />
-      ) : null}
 
       <ConfirmDialog
         open={unsavedConfirm !== null}

@@ -64,6 +64,8 @@ var (
 	domainRe       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:[a-z0-9][a-z0-9\-]{0,20}\.[a-z0-9][a-z0-9\-]{0,30}|[a-z0-9][a-z0-9\-]{1,30})\.(?:` + commonDomainTLDs + `)(?:/[a-z0-9._~:/?#\[\]!$&'()*+,;=%\-]*)?)(?:$|[^a-z0-9])`)
 
 	// Built-in technical spec & edition stripping (effective even when DB stores older custom word lists).
+	mediaDurationCJKRe      = regexp.MustCompile(`(?:^|[^0-9])(\d{1,2}\s*(?:小时|小時|时|時)\s*\d{1,2}\s*分(?:\s*\d{1,2}\s*秒)?|\d{1,3}\s*分\s*\d{1,2}\s*秒)(?:$|[^0-9])`)
+	mediaFileSizeRe         = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(\d+(?:\.\d+)?\s*(?:TB|GB|MB|KB|TiB|GiB|MiB|KiB)|\d+\.\d+\s*[GM])(?:$|[^a-z0-9])`)
 	builtinFrameRateASCIIRe = regexp.MustCompile(`(?i)(?:^|[^0-9])((?:24|25|30|48|50|60|90|120|144|240)\s*(?:fps|hz))(?:$|[^a-z0-9])`)
 	builtinFrameRateCJKRe   = regexp.MustCompile(`(?i)(?:^|[^0-9])((?:24|25|30|48|50|60|90|120|144|240)\s*(?:帧率|帧))`)
 	builtinResCodecRe       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])((?:480[pi]|540[pi]|720[pi]|1080[pi]|1440[pi]|2160[pi]|4320[pi]|(?:ai\s*)?(?:2k|4k|8k)|\d{3,4}[x×]\d{3,4}|10bit|8bit|hdr10\+?|uhd|fhd|topaz|x\.?26[45]|h\.?26[45]|hevc|avc|av1|aac|ac3|dts|flac|web-?dl|webrip|blu-?ray|bdrip|dvdrip|hdrip|hdtv|remux))(?:$|[^a-z0-9])`)
@@ -292,8 +294,25 @@ func stripDomains(s string) string {
 	return s
 }
 
+// StripMediaMetaTags strips Chinese duration tags (e.g. "04分59秒", "1小时04分27秒", "1小时10分")
+// and file size tags (e.g. "109.12MB", "1.41GB", "1.4 GB", "109.12M", "1.41G") while keeping
+// normal plot/spec terms such as "一小时超长篇", "18岁", "3分钟", "10秒内", "5G", "3G", "G杯", "3M".
+// If stripping leaves no letter or digit, s is returned unchanged.
+func StripMediaMetaTags(s string) string {
+	if !mediaFileSizeRe.MatchString(s) && !mediaDurationCJKRe.MatchString(s) {
+		return s
+	}
+	candidate := stripCaptureGroup1(s, mediaFileSizeRe)
+	candidate = stripCaptureGroup1(candidate, mediaDurationCJKRe)
+	if !hasAnyLetterOrDigit(candidate) {
+		return s
+	}
+	return strings.TrimSpace(spaceRe.ReplaceAllString(candidate, " "))
+}
+
 func stripNoise(s string, customTokRe *regexp.Regexp) string {
 	s = stripDomains(s)
+	s = StripMediaMetaTags(s)
 	s = stripCaptureGroup1(s, builtinFrameRateASCIIRe)
 	s = stripCaptureGroup1(s, builtinFrameRateCJKRe)
 	s = builtinCNTechRe.ReplaceAllString(s, " ")

@@ -1962,9 +1962,25 @@ func (e *Engine) GetDeadlinksOverview(ctx context.Context) (*DeadlinksOverviewRe
 	return res, nil
 }
 
+func normalizeDeadlinksScope(scope string) string {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "unchecked":
+		return "unchecked"
+	case "all":
+		return "all"
+	default:
+		return "batch"
+	}
+}
+
 // ScanDeadLinks checks a batch of ingested records against cloud storage via cursor order, stopping cleanly on risk limits.
 func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanResult, error) {
-	res, err := e.scanDeadLinksInternal(ctx, limit)
+	return e.ScanDeadLinksWithScope(ctx, limit, "batch")
+}
+
+// ScanDeadLinksWithScope checks ingested records against cloud storage for the requested scope ("batch", "unchecked", or "all").
+func (e *Engine) ScanDeadLinksWithScope(ctx context.Context, limit int, scope string) (*DeadlinksScanResult, error) {
+	res, err := e.scanDeadLinksInternal(ctx, limit, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -1973,19 +1989,26 @@ func (e *Engine) ScanDeadLinks(ctx context.Context, limit int) (*DeadlinksScanRe
 
 // StartDeadlinksScanAsync validates and launches deadlink inspection asynchronously in the background.
 func (e *Engine) StartDeadlinksScanAsync(limit int) (*BgTaskSnapshot, error) {
+	return e.StartDeadlinksScanAsyncWithScope(limit, "batch")
+}
+
+// StartDeadlinksScanAsyncWithScope validates and launches deadlink inspection asynchronously for the given scope.
+func (e *Engine) StartDeadlinksScanAsyncWithScope(limit int, scope string) (*BgTaskSnapshot, error) {
 	if e == nil || e.db == nil {
 		return nil, errors.New("database is nil")
 	}
 	if e.IsEngineBusy() {
 		return nil, e.busyError(ErrMaintenanceBusy)
 	}
-	if limit <= 0 {
+	normScope := normalizeDeadlinksScope(scope)
+	if normScope == "batch" && limit <= 0 {
 		limit = 50
 	}
 
 	taskCtx, cancel := context.WithCancel(e.effectiveCtx())
 	snap, ok := e.bgTasks.Begin(BgKindDeadlinks, "失效文件巡检", 0, 0, true, cancel, map[string]any{
 		"limit": limit,
+		"scope": normScope,
 	})
 	if !ok {
 		cancel()
@@ -1994,7 +2017,7 @@ func (e *Engine) StartDeadlinksScanAsync(limit int) (*BgTaskSnapshot, error) {
 
 	e.RunBgTracked(func(_ context.Context) {
 		defer cancel()
-		res, err := e.scanDeadLinksInternal(taskCtx, limit)
+		res, err := e.scanDeadLinksInternal(taskCtx, limit, normScope)
 		status := BgTaskDone
 		var errs []string
 		checked, missing := 0, 0
@@ -2037,17 +2060,19 @@ func (e *Engine) StartDeadlinksScanAsync(limit int) (*BgTaskSnapshot, error) {
 			s.Meta["checked"] = checked
 			s.Meta["missing"] = missing
 			s.Meta["stopped_early"] = stoppedEarly
+			s.Meta["scope"] = normScope
 		})
 	})
 
 	return &snap, nil
 }
 
-func (e *Engine) scanDeadLinksInternal(ctx context.Context, limit int) (*DeadlinksScanResult, error) {
+func (e *Engine) scanDeadLinksInternal(ctx context.Context, limit int, scope string) (*DeadlinksScanResult, error) {
 	if e.db == nil {
 		return nil, errors.New("database is nil")
 	}
-	if limit <= 0 {
+	normScope := normalizeDeadlinksScope(scope)
+	if normScope == "batch" && limit <= 0 {
 		limit = 50
 	}
 	res := &DeadlinksScanResult{
@@ -2060,12 +2085,16 @@ func (e *Engine) scanDeadLinksInternal(ctx context.Context, limit int) (*Deadlin
 		if err != nil {
 			return err
 		}
-		targets, err := e.db.ListHistoryForLinkCheck(ctx, limit)
+		targets, err := e.db.ListHistoryForLinkCheckByScope(ctx, normScope, limit)
 		if err != nil {
 			return err
 		}
 		if len(targets) == 0 {
-			res.Message = "暂无需要巡检的入库记录"
+			if normScope == "unchecked" {
+				res.Message = "全部入库记录均已巡检过，暂无未检查条目"
+			} else {
+				res.Message = "暂无需要巡检的入库记录"
+			}
 			return nil
 		}
 

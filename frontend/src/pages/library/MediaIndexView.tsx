@@ -32,7 +32,7 @@ import {
 import { ApiError, api } from '../../lib/api';
 import { useCategories } from '../../lib/categories';
 import { formatBytes } from '../../lib/format';
-import type { MediaItem, MediaRoot } from '../../types/api';
+import type { MediaFolderSummary, MediaItem, MediaRoot } from '../../types/api';
 import { LibraryPager } from './LibraryPager';
 import { MediaDetailDrawer, mediaItemCoverSources } from './MediaDetailDrawer';
 import { useLibraryRequest } from './useLibraryRequest';
@@ -150,10 +150,12 @@ export function MediaIndexView({
   const [view, setView] = useState<MediaViewMode>('posters');
   const [showFilters, setShowFilters] = useState(false);
   const [roots, setRoots] = useState<MediaRoot[]>([]);
+  const [folders, setFolders] = useState<MediaFolderSummary[]>([]);
 
   // 筛选条件
   const [rootId, setRootId] = useState<number>(initialRootId && initialRootId > 0 ? initialRootId : 0);
   const [categoryId, setCategoryId] = useState<string>(initialCategoryId ?? '');
+  const [folder, setFolder] = useState<string>('');
   const [missingKind, setMissingKind] = useState<string>(initialMissingKind);
   const [quality, setQuality] = useState<string>('');
   const [subtitleFlag, setSubtitleFlag] = useState<'' | 'true' | 'false'>('');
@@ -224,6 +226,30 @@ export function MediaIndexView({
     };
   }, [refreshNonce]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    void api
+      .listMediaFolders(
+        {
+          category_id: categoryId || undefined,
+          root_id: rootId > 0 ? rootId : undefined,
+        },
+        controller.signal,
+      )
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const nextFolders = res.items ?? [];
+        setFolders(nextFolders);
+        setFolder((prev) =>
+          prev && !nextFolders.some((f) => f.path === prev) ? '' : prev,
+        );
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFolders([]);
+      });
+    return () => controller.abort();
+  }, [categoryId, rootId, refreshNonce]);
+
   const loadItems = useCallback(
     (signal: AbortSignal) =>
       api.listMediaItems(
@@ -232,6 +258,7 @@ export function MediaIndexView({
           page_size: 24,
           root_id: rootId > 0 ? rootId : undefined,
           category_id: categoryId || undefined,
+          folder: folder || undefined,
           q: appliedQuery || undefined,
           actor: actor || undefined,
           tag: appliedTag || undefined,
@@ -247,6 +274,7 @@ export function MediaIndexView({
       page,
       rootId,
       categoryId,
+      folder,
       appliedQuery,
       actor,
       appliedTag,
@@ -288,6 +316,7 @@ export function MediaIndexView({
   const hasFilters = Boolean(
     rootId > 0 ||
       categoryId ||
+      folder ||
       missingKind ||
       quality ||
       subtitleFlag ||
@@ -305,6 +334,7 @@ export function MediaIndexView({
   const resetFilters = () => {
     setRootId(0);
     setCategoryId('');
+    setFolder('');
     setMissingKind('');
     setQuality('');
     setSubtitleFlag('');
@@ -711,20 +741,42 @@ export function MediaIndexView({
       {/* 工具栏 */}
       <div className="emby-toolbar">
         <InlineRow gap="2" wrap>
+          {roots.length > 0 || rootId > 0 ? (
+            <select
+              className="input emby-filter-select"
+              aria-label="按索引目录筛选"
+              data-testid="media-filter-root"
+              value={rootId}
+              onChange={(e) => {
+                setRootId(Number(e.target.value) || 0);
+                setFolder('');
+                setPage(1);
+              }}
+            >
+              <option value={0}>全部索引目录 ({roots.length})</option>
+              {roots.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name} [{r.backend}]
+                </option>
+              ))}
+            </select>
+          ) : null}
+
           <select
             className="input emby-filter-select"
-            aria-label="按索引目录筛选"
-            data-testid="media-filter-root"
-            value={rootId}
+            aria-label="按文件夹筛选"
+            data-testid="media-filter-folder"
+            value={folder}
+            disabled={folders.length === 0 && !folder}
             onChange={(e) => {
-              setRootId(Number(e.target.value) || 0);
+              setFolder(e.target.value);
               setPage(1);
             }}
           >
-            <option value={0}>全部索引目录 ({roots.length})</option>
-            {roots.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name} [{r.backend}]
+            <option value="">全部文件夹 ({folders.length})</option>
+            {folders.map((f) => (
+              <option key={f.path} value={f.path} title={f.path}>
+                {f.name} ({f.count})
               </option>
             ))}
           </select>
@@ -871,9 +923,21 @@ export function MediaIndexView({
             const matchedRoot = roots.find((r) => r.id === rootId);
             activeChips.push({
               key: 'rootId',
-              label: `目录 · ${matchedRoot?.name || `#${rootId}`}`,
+              label: `索引目录 · ${matchedRoot?.name || `#${rootId}`}`,
               onClear: () => {
                 setRootId(0);
+                setPage(1);
+              },
+            });
+          }
+          if (folder) {
+            const matchedFolder = folders.find((f) => f.path === folder);
+            const fallbackName = folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || folder;
+            activeChips.push({
+              key: 'folder',
+              label: `文件夹 · ${matchedFolder?.name || fallbackName}`,
+              onClear: () => {
+                setFolder('');
                 setPage(1);
               },
             });

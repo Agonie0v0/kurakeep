@@ -9,6 +9,7 @@ import type {
   ActorConflict,
   ActorDetail,
   ActorInput,
+  ActorSingleEmbySyncResult,
   ActorSyncResult,
   ActorView,
   ArchiveExtractCapabilities,
@@ -37,6 +38,7 @@ import type {
   CreatedAPIKey,
   DashboardResponse,
   PanelResponse,
+  DeadlinkScanScope,
   DeadlinksListResponse,
   DeadlinksScanResponse,
   DiagnosticsResponse,
@@ -46,9 +48,13 @@ import type {
   EmbyBackfillOptions,
   EmbyBrowseMode,
   EmbyBrowseResponse,
+  EmbyDeleteItemRequest,
+  EmbyDeleteItemResponse,
   EmbyGenresResponse,
   EmbyHomeResponse,
   EmbyItemDetailResponse,
+  EmbyItemFlagResponse,
+  EmbyRefreshResponse,
   EmbyStatusResponse,
   EmbySyncStatus,
   EmbyTestResponse,
@@ -83,6 +89,7 @@ import type {
   MediaBatchPurgeResponse,
   MediaBatchResult,
   MediaDetail,
+  MediaFolderSummary,
   MediaItemMetaUpdate,
   MediaItemsQuery,
   MediaItemsResponse,
@@ -140,8 +147,14 @@ import type {
   ScraperURLPayload,
   ScraperURLResponse,
   StorageTestResponse,
+  StrmFileContentResponse,
+  StrmFileRenameResponse,
+  StrmFileWriteResponse,
+  StrmFilesDeleteResponse,
+  StrmFilesListResponse,
   StrmPreviewRequest,
   StrmPreviewResponse,
+  StrmPruneEmptyDirsResponse,
   StrmRotateSecretResponse,
   StrmStatusResponse,
   StrmSyncRequest,
@@ -644,15 +657,21 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   listDeadlinks: () => request<DeadlinksListResponse>('/api/deadlinks'),
-  scanDeadlinks: (limit?: number) =>
+  scanDeadlinks: (limit?: number, scope?: DeadlinkScanScope) =>
     request<DeadlinksScanResponse>('/api/deadlinks/scan', {
       method: 'POST',
-      body: JSON.stringify(limit !== undefined ? { limit } : {}),
+      body: JSON.stringify({
+        ...(limit !== undefined ? { limit } : {}),
+        ...(scope ? { scope } : {}),
+      }),
     }),
-  startDeadlinksScan: (limit?: number) =>
+  startDeadlinksScan: (limit?: number, scope?: DeadlinkScanScope) =>
     request<BgTaskSnapshot>('/api/deadlinks/scan/start', {
       method: 'POST',
-      body: JSON.stringify(limit !== undefined ? { limit } : {}),
+      body: JSON.stringify({
+        ...(limit !== undefined ? { limit } : {}),
+        ...(scope ? { scope } : {}),
+      }),
     }),
   cleanDeadlink: (id: number) =>
     request<{ ok: boolean }>(`/api/deadlinks/${id}/clean`, { method: 'POST' }),
@@ -898,6 +917,34 @@ export const api = {
       { signal },
     );
   },
+  refreshEmbyLibrary: (libraryId?: string) =>
+    request<EmbyRefreshResponse>('/api/emby/refresh', {
+      method: 'POST',
+      body: JSON.stringify(libraryId?.trim() ? { library_id: libraryId.trim() } : {}),
+    }),
+  setEmbyItemPlayed: (id: string, played: boolean) =>
+    request<EmbyItemFlagResponse>(`/api/emby/items/${encodeURIComponent(id)}/played`, {
+      method: 'POST',
+      body: JSON.stringify({ played }),
+    }),
+  setEmbyItemFavorite: (id: string, favorite: boolean) =>
+    request<EmbyItemFlagResponse>(`/api/emby/items/${encodeURIComponent(id)}/favorite`, {
+      method: 'POST',
+      body: JSON.stringify({ favorite }),
+    }),
+  refreshEmbyItem: (
+    id: string,
+    opts?: { replace_metadata?: boolean; replace_images?: boolean },
+  ) =>
+    request<EmbyRefreshResponse>(`/api/emby/items/${encodeURIComponent(id)}/refresh`, {
+      method: 'POST',
+      body: JSON.stringify(opts ?? {}),
+    }),
+  deleteEmbyItem: (id: string, opts?: EmbyDeleteItemRequest) =>
+    request<EmbyDeleteItemResponse>(`/api/emby/items/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify(opts ?? { clean_kurakeep: true, delete_cloud_source: false }),
+    }),
   buildEmbyImageUrl: (
     id: string,
     kind: 'Primary' | 'Backdrop' | 'Thumb' = 'Primary',
@@ -1085,12 +1132,28 @@ export const api = {
       method: 'POST',
       body: claim ? JSON.stringify(claim) : undefined,
     }),
+  listMediaFolders: (
+    params?: { category_id?: string; root_id?: number },
+    signal?: AbortSignal,
+  ) => {
+    const sp = new URLSearchParams();
+    if (params?.category_id) sp.set('category_id', params.category_id);
+    if (params?.root_id !== undefined && params.root_id > 0) {
+      sp.set('root_id', String(params.root_id));
+    }
+    const qs = sp.toString();
+    return request<{ items: MediaFolderSummary[] }>(
+      qs ? `/api/media/folders?${qs}` : '/api/media/folders',
+      { signal },
+    );
+  },
   listMediaItems: (params: MediaItemsQuery = {}, signal?: AbortSignal) => {
     const sp = new URLSearchParams();
     sp.set('page', String(params.page ?? 1));
     sp.set('page_size', String(params.page_size ?? 25));
     if (params.root_id !== undefined && params.root_id > 0) sp.set('root_id', String(params.root_id));
     if (params.category_id) sp.set('category_id', params.category_id);
+    if (params.folder) sp.set('folder', params.folder);
     if (params.q) sp.set('q', params.q);
     if (params.actor) sp.set('actor', params.actor);
     if (params.tag) sp.set('tag', params.tag);
@@ -1463,6 +1526,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(opts ?? {}),
     }),
+  syncSingleActorEmby: (id: number, pushToEmby = true) =>
+    request<ActorSingleEmbySyncResult>(`/api/actors/${id}/emby-sync`, {
+      method: 'POST',
+      body: JSON.stringify({ push_to_emby: pushToEmby }),
+    }),
   startActorAvatarScrape: (opts?: ActorAvatarScrapeOptions) =>
     request<ActorAvatarScrapeStatus>('/api/actors/avatar-scrape', {
       method: 'POST',
@@ -1682,6 +1750,51 @@ export const api = {
     }),
   rotateStrmSecret: () =>
     request<StrmRotateSecretResponse>('/api/strm/rotate-secret', {
+      method: 'POST',
+    }),
+  listStrmFiles: (
+    params?: { path?: string; q?: string; type?: string },
+    signal?: AbortSignal,
+  ) => {
+    const sp = new URLSearchParams();
+    if (params?.path) sp.set('path', params.path);
+    if (params?.q) sp.set('q', params.q);
+    if (params?.type && params.type !== 'all') sp.set('type', params.type);
+    const qs = sp.toString();
+    return request<StrmFilesListResponse>(
+      qs ? `/api/strm/files?${qs}` : '/api/strm/files',
+      { signal },
+    );
+  },
+  readStrmFileContent: (filePath: string) =>
+    request<StrmFileContentResponse>(
+      `/api/strm/files/content?path=${encodeURIComponent(filePath)}`,
+    ),
+  writeStrmFileContent: (filePath: string, content: string) =>
+    request<StrmFileWriteResponse>('/api/strm/files/content', {
+      method: 'PUT',
+      body: JSON.stringify({ path: filePath, content }),
+    }),
+  renameStrmFile: (filePath: string, newName: string, renameCompanions = true) =>
+    request<StrmFileRenameResponse>('/api/strm/files/rename', {
+      method: 'POST',
+      body: JSON.stringify({
+        path: filePath,
+        new_name: newName,
+        rename_companions: renameCompanions,
+      }),
+    }),
+  deleteStrmFiles: (payload: {
+    paths: string[];
+    delete_companions?: boolean;
+    prune_empty_dirs?: boolean;
+  }) =>
+    request<StrmFilesDeleteResponse>('/api/strm/files/delete', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  pruneEmptyStrmDirs: () =>
+    request<StrmPruneEmptyDirsResponse>('/api/strm/files/prune-empty', {
       method: 'POST',
     }),
   startP115QRLogin: (app: P115QRApp = 'tv') =>

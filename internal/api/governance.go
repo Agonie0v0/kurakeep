@@ -156,13 +156,14 @@ func (s *Server) handleGetDeadlinks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleScanDeadlinks(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Limit int `json:"limit"`
+		Limit int    `json:"limit"`
+		Scope string `json:"scope"`
 	}
 	if err := readOptionalJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	res, err := s.engine.ScanDeadLinks(r.Context(), req.Limit)
+	res, err := s.engine.ScanDeadLinksWithScope(r.Context(), req.Limit, req.Scope)
 	if err != nil {
 		if errors.Is(err, engine.ErrMaintenanceBusy) {
 			writeError(w, http.StatusConflict, err.Error())
@@ -176,13 +177,14 @@ func (s *Server) handleScanDeadlinks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleDeadlinksScanStart(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Limit int `json:"limit"`
+		Limit int    `json:"limit"`
+		Scope string `json:"scope"`
 	}
 	if err := readOptionalJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "请求格式错误")
 		return
 	}
-	snap, err := s.engine.StartDeadlinksScanAsync(req.Limit)
+	snap, err := s.engine.StartDeadlinksScanAsyncWithScope(req.Limit, req.Scope)
 	if err != nil {
 		if errors.Is(err, engine.ErrMaintenanceBusy) || errors.Is(err, engine.ErrAlreadyRunning) {
 			writeError(w, http.StatusConflict, err.Error())

@@ -2,6 +2,7 @@ package actor
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
@@ -25,7 +26,18 @@ var (
 	ErrBackfillRunning = errors.New("Emby 演员回填任务正在运行中")
 	// ErrEmbyNotConfigured is returned when Emby integration is disabled or missing BaseURL/APIKey.
 	ErrEmbyNotConfigured = errors.New("Emby 未配置或未启用")
+	// ErrActorNotFound is returned when the requested actor does not exist.
+	ErrActorNotFound = errors.New("演员记录不存在")
 )
+
+// SingleActorEmbySyncResult captures the outcome of syncing a single actor with Emby.
+type SingleActorEmbySyncResult struct {
+	OK      bool     `json:"ok"`
+	Status  string   `json:"status"` // synced | not_found | failed
+	Pushed  bool     `json:"pushed"`
+	Message string   `json:"message"`
+	Actor   db.Actor `json:"actor"`
+}
 
 // EmbyBackfillOptions controls which actors are synced and whether local metadata/avatars are pushed back.
 type EmbyBackfillOptions struct {
@@ -360,18 +372,106 @@ const (
 	syncOutcomeCanceled
 )
 
+// SyncSingleActorWithEmby immediately matches a single actor against Emby, optionally pushes local
+// avatar and metadata to Emby (or backfills missing local avatar/bio from Emby), and updates DB sync state.
+func (s *Service) SyncSingleActorWithEmby(ctx context.Context, actorID int64, pushToEmby bool) (SingleActorEmbySyncResult, error) {
+	if err := s.ensureDB(); err != nil {
+		return SingleActorEmbySyncResult{}, err
+	}
+	if actorID <= 0 {
+		return SingleActorEmbySyncResult{}, ErrInvalidActorID
+	}
+	a, err := s.db.GetActor(ctx, actorID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return SingleActorEmbySyncResult{}, ErrActorNotFound
+		}
+		return SingleActorEmbySyncResult{}, err
+	}
+
+	var cfg config.AppConfig
+	if s.loadConfig != nil {
+		loaded, err := s.loadConfig(ctx)
+		if err != nil {
+			return SingleActorEmbySyncResult{}, err
+		}
+		cfg = loaded
+	}
+
+	var embyClient EmbyClient
+	if s.embyFactory != nil {
+		embyClient = s.embyFactory(cfg)
+	}
+	if embyClient == nil || !embyClient.Configured() {
+		return SingleActorEmbySyncResult{}, ErrEmbyNotConfigured
+	}
+
+	outcome, pushed, errMsg := s.syncSingleActorWithEmbyDetail(ctx, cfg, embyClient, *a, pushToEmby, false)
+	if outcome == syncOutcomeCanceled {
+		if ctx.Err() != nil {
+			return SingleActorEmbySyncResult{}, ctx.Err()
+		}
+		return SingleActorEmbySyncResult{}, context.Canceled
+	}
+
+	actorRec := *a
+	if refreshed, gerr := s.db.GetActor(ctx, actorID); gerr == nil && refreshed != nil {
+		actorRec = *refreshed
+	}
+
+	switch outcome {
+	case syncOutcomeNotFound:
+		return SingleActorEmbySyncResult{
+			OK:      false,
+			Status:  "not_found",
+			Pushed:  false,
+			Message: "Emby 中未找到该演员（请确认 Emby 已扫入其参演影片且 NFO 包含该演员）",
+			Actor:   actorRec,
+		}, nil
+	case syncOutcomeFailed:
+		msg := strings.TrimSpace(errMsg)
+		if msg == "" {
+			msg = "Emby 同步失败"
+		}
+		return SingleActorEmbySyncResult{
+			OK:      false,
+			Status:  "failed",
+			Pushed:  false,
+			Message: msg,
+			Actor:   actorRec,
+		}, nil
+	default:
+		msg := "已与 Emby 同步完成"
+		if pushed {
+			msg = "已成功将演员资料与头像推送至 Emby"
+		}
+		return SingleActorEmbySyncResult{
+			OK:      true,
+			Status:  "synced",
+			Pushed:  pushed,
+			Message: msg,
+			Actor:   actorRec,
+		}, nil
+	}
+}
+
 func (s *Service) syncSingleActorWithEmby(ctx context.Context, cfg config.AppConfig, client EmbyClient, a db.Actor, pushToEmby, onlyMissing bool) (syncOutcome, string) {
+	outcome, _, errMsg := s.syncSingleActorWithEmbyDetail(ctx, cfg, client, a, pushToEmby, onlyMissing)
+	return outcome, errMsg
+}
+
+func (s *Service) syncSingleActorWithEmbyDetail(ctx context.Context, cfg config.AppConfig, client EmbyClient, a db.Actor, pushToEmby, onlyMissing bool) (syncOutcome, bool, string) {
 	person, err := s.lookupEmbyPerson(ctx, client, a)
 	if err != nil {
 		if ctx.Err() != nil {
-			return syncOutcomeCanceled, ""
+			return syncOutcomeCanceled, false, ""
 		}
 		_ = s.db.UpdateActorEmbySync(context.Background(), a.ID, a.EmbyPersonID, "failed")
-		return syncOutcomeFailed, fmt.Sprintf("%s: %v", a.Name, err)
+		return syncOutcomeFailed, false, fmt.Sprintf("%s: %v", a.Name, err)
 	}
 	if person == nil {
 		_ = s.db.UpdateActorEmbySync(ctx, a.ID, "", "not_found")
-		return syncOutcomeNotFound, ""
+		return syncOutcomeNotFound, false, ""
 	}
 
 	hadLocalBio := strings.TrimSpace(a.Bio) != ""
@@ -382,6 +482,7 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, cfg config.AppCon
 		actorUpdated     bool
 		extraUpdated     bool
 		pulledEmbyAvatar bool
+		pushedToEmby     bool
 		fetchImgErr      error
 		firstErr         error
 	)
@@ -409,7 +510,7 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, cfg config.AppCon
 			}
 		} else if imgErr != nil && !errors.Is(imgErr, emby.ErrImageNotFound) {
 			if ctx.Err() != nil {
-				return syncOutcomeCanceled, ""
+				return syncOutcomeCanceled, false, ""
 			}
 			fetchImgErr = imgErr
 		}
@@ -421,7 +522,7 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, cfg config.AppCon
 				hadLocalAvatar = true
 			}
 		} else if ctx.Err() != nil {
-			return syncOutcomeCanceled, ""
+			return syncOutcomeCanceled, false, ""
 		}
 	}
 
@@ -439,13 +540,17 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, cfg config.AppCon
 	if pushToEmby && firstErr == nil {
 		if fetchImgErr == nil || hadLocalAvatar {
 			forceOverwriteImg := fetchImgErr != nil && hadLocalAvatar
-			if err := s.pushActorToEmby(ctx, client, a, extra, *person, hadLocalBio, hadLocalAvatar, onlyMissing, forceOverwriteImg); err != nil {
+			pushed, err := s.pushActorToEmby(ctx, client, a, extra, *person, hadLocalBio, hadLocalAvatar, onlyMissing, forceOverwriteImg)
+			if err != nil {
 				if ctx.Err() != nil {
-					return syncOutcomeCanceled, ""
+					return syncOutcomeCanceled, false, ""
 				}
 				firstErr = err
-			} else if forceOverwriteImg {
-				fetchImgErr = nil
+			} else {
+				pushedToEmby = pushed
+				if forceOverwriteImg {
+					fetchImgErr = nil
+				}
 			}
 		}
 	}
@@ -455,15 +560,15 @@ func (s *Service) syncSingleActorWithEmby(ctx context.Context, cfg config.AppCon
 
 	if firstErr != nil {
 		_ = s.db.UpdateActorEmbySync(context.Background(), a.ID, person.ID, "failed")
-		return syncOutcomeFailed, fmt.Sprintf("%s: %v", a.Name, firstErr)
+		return syncOutcomeFailed, false, fmt.Sprintf("%s: %v", a.Name, firstErr)
 	}
 	if err := s.db.UpdateActorEmbySync(ctx, a.ID, person.ID, "synced"); err != nil {
 		if ctx.Err() != nil {
-			return syncOutcomeCanceled, ""
+			return syncOutcomeCanceled, false, ""
 		}
-		return syncOutcomeFailed, fmt.Sprintf("%s: %v", a.Name, err)
+		return syncOutcomeFailed, false, fmt.Sprintf("%s: %v", a.Name, err)
 	}
-	return syncOutcomeSynced, ""
+	return syncOutcomeSynced, pushedToEmby, ""
 }
 
 func (s *Service) lookupEmbyPerson(ctx context.Context, client EmbyClient, a db.Actor) (*emby.Person, error) {
@@ -504,10 +609,11 @@ func (s *Service) pushActorToEmby(
 	hadLocalAvatar bool,
 	onlyMissing bool,
 	forceImageOverwrite bool,
-) error {
+) (bool, error) {
 	var (
 		upd          emby.PersonMetadataUpdate
 		needMetaPush bool
+		pushed       bool
 	)
 	localBio := strings.TrimSpace(a.Bio)
 	embyBio := strings.TrimSpace(person.Overview)
@@ -522,15 +628,16 @@ func (s *Service) pushActorToEmby(
 	}
 	if needMetaPush {
 		if err := client.UpdatePersonMetadata(ctx, person.ID, upd); err != nil {
-			return err
+			return pushed, err
 		}
+		pushed = true
 	}
 
 	if hadLocalAvatar && (!onlyMissing || !person.HasPrimaryImage || forceImageOverwrite) {
 		imgPath := s.actorAvatarAbsPath(a.ID, a.AvatarCache)
 		data, err := os.ReadFile(imgPath)
 		if err != nil {
-			return fmt.Errorf("读取本地头像失败: %w", err)
+			return pushed, fmt.Errorf("读取本地头像失败: %w", err)
 		}
 		if len(data) > 0 {
 			ct := http.DetectContentType(data)
@@ -538,11 +645,12 @@ func (s *Service) pushActorToEmby(
 				ct = "image/jpeg"
 			}
 			if err := client.UploadPersonImage(ctx, person.ID, "Primary", data, ct); err != nil {
-				return err
+				return pushed, err
 			}
+			pushed = true
 		}
 	}
-	return nil
+	return pushed, nil
 }
 
 func (s *Service) isActorEmbyComplete(a db.Actor) bool {

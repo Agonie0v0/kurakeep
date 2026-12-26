@@ -695,3 +695,132 @@ func TestCNHierarchicalPack_NoFolderExplosionForManyUniqueVideos(t *testing.T) {
 		}
 	})
 }
+
+func TestCNHierarchicalPack_MediaMetaTags_SeriesOrder_And_SafeShellCollapse(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	ctx := t.Context()
+	cfg := config.DefaultConfig()
+	cfg.CnLibrary = "/library/cn"
+	cfg.Engine.MinVideoMB = 50
+	cfg.Engine.ProtectUnknownFiles = true
+
+	t.Run("real_user_case_91Tims_and_288VIP_shell_collapse", func(t *testing.T) {
+		entry := storage.Entry{
+			ID:    "/inbox/cn/www.98T.la@91Tims原版福利",
+			Name:  "www.98T.la@91Tims原版福利",
+			IsDir: true,
+		}
+		// Deliberately place 91Tims episodes out of order (146, 90, 109, 16) to verify
+		// true numeric episode ordering (16 -> 90 -> 109 -> 146) rather than input or lexical order.
+		files := []storage.Entry{
+			{
+				ID:   "/inbox/cn/www.98T.la@91Tims原版福利/288米自购窗台啦啦加91未流出视频福利合集/288VIP/01.mp4",
+				Name: "01.mp4",
+				Size: 180 * mb,
+			},
+			{
+				ID:   "/inbox/cn/www.98T.la@91Tims原版福利/288米自购窗台啦啦加91未流出视频福利合集/288VIP/02.mp4",
+				Name: "02.mp4",
+				Size: 190 * mb,
+			},
+			{
+				ID:   "/inbox/cn/www.98T.la@91Tims原版福利/288米自购窗台啦啦加91未流出视频福利合集/288VIP/顶级巨乳女神 奶妹 288元VIP群站内未发.mp4",
+				Name: "顶级巨乳女神 奶妹 288元VIP群站内未发.mp4",
+				Size: 220 * mb,
+			},
+			{
+				ID:   "/inbox/cn/www.98T.la@91Tims原版福利/91Tims 146 58分02秒 466.65MB.mp4",
+				Name: "91Tims 146 58分02秒 466.65MB.mp4",
+				Size: 466 * mb,
+			},
+			{
+				ID:   "/inbox/cn/www.98T.la@91Tims原版福利/91Tims 90 2小时58分03秒 1.41GB.mp4",
+				Name: "91Tims 90 2小时58分03秒 1.41GB.mp4",
+				Size: 1410 * mb,
+			},
+			{
+				ID:   "/inbox/cn/www.98T.la@91Tims原版福利/91Tims 109 1小时10分02秒 898.92MB.mp4",
+				Name: "91Tims 109 1小时10分02秒 898.92MB.mp4",
+				Size: 898 * mb,
+			},
+			{
+				ID:   "/inbox/cn/www.98T.la@91Tims原版福利/91Tims 16 04分59秒 109.12MB.mov",
+				Name: "91Tims 16 04分59秒 109.12MB.mov",
+				Size: 109 * mb,
+			},
+		}
+
+		plan, err := buildResourcePlan(ctx, entry, files, "cn", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan error = %v", err)
+		}
+		if plan.NeedsReview || len(plan.ProtectedFiles) != 0 {
+			t.Fatalf("unexpected review/protected: needsReview=%v reason=%q protected=%+v", plan.NeedsReview, plan.Reason, plan.ProtectedFiles)
+		}
+
+		gotRel := make(map[string]string, len(plan.Moves))
+		for _, m := range plan.Moves {
+			gotRel[m.Source.Name] = m.TargetRelPath()
+		}
+
+		wantRel := map[string]string{
+			"01.mp4":                             "288VIP/01.mp4",
+			"02.mp4":                             "288VIP/02.mp4",
+			"顶级巨乳女神 奶妹 288元VIP群站内未发.mp4":         "288VIP/顶级巨乳女神 奶妹 288元VIP群站内未发.mp4",
+			"91Tims 16 04分59秒 109.12MB.mov":      "91Tims/01.mov",
+			"91Tims 90 2小时58分03秒 1.41GB.mp4":     "91Tims/02.mp4",
+			"91Tims 109 1小时10分02秒 898.92MB.mp4":  "91Tims/03.mp4",
+			"91Tims 146 58分02秒 466.65MB.mp4":     "91Tims/04.mp4",
+		}
+		if len(gotRel) != len(wantRel) {
+			t.Fatalf("moved count = %d, want %d\ngot=%+v", len(gotRel), len(wantRel), gotRel)
+		}
+		for src, want := range wantRel {
+			if gotRel[src] != want {
+				t.Errorf("source %q -> %q, want %q", src, gotRel[src], want)
+			}
+		}
+	})
+
+	t.Run("distinct_short_semantic_nested_dirs_not_collapsed_and_weak_shells_collapsed", func(t *testing.T) {
+		entry := storage.Entry{
+			ID:    "/inbox/cn/综合精选",
+			Name:  "综合精选",
+			IsDir: true,
+		}
+		files := []storage.Entry{
+			// Case 4: short semantic two-level directory -> must stay intact.
+			{ID: "/inbox/cn/综合精选/娜娜/睡衣特辑/01.mp4", Name: "01.mp4", Size: 180 * mb},
+			{ID: "/inbox/cn/综合精选/娜娜/睡衣特辑/02.mp4", Name: "02.mp4", Size: 190 * mb},
+			// Case 1: weak outer wrapper -> promote inner folder.
+			{ID: "/inbox/cn/综合精选/新建文件夹/温泉特辑/01.mp4", Name: "01.mp4", Size: 200 * mb},
+			// Case 2: weak inner wrapper -> keep outer folder name.
+			{ID: "/inbox/cn/综合精选/海边约拍/新建文件夹/01.mp4", Name: "01.mp4", Size: 210 * mb},
+			// Case 2: same normalized cleaned name wrapper -> collapse duplicate nesting.
+			{ID: "/inbox/cn/综合精选/[91porn.com] 泳装特辑/泳装特辑/01.mp4", Name: "01.mp4", Size: 220 * mb},
+		}
+
+		plan, err := buildResourcePlan(ctx, entry, files, "cn", cfg, nil, nil, planOptions{})
+		if err != nil {
+			t.Fatalf("buildResourcePlan error = %v", err)
+		}
+
+		gotByID := make(map[string]string, len(plan.Moves))
+		for _, m := range plan.Moves {
+			gotByID[m.Source.ID] = m.TargetRelPath()
+		}
+
+		wantByID := map[string]string{
+			"/inbox/cn/综合精选/娜娜/睡衣特辑/01.mp4":                "娜娜/睡衣特辑/01.mp4",
+			"/inbox/cn/综合精选/娜娜/睡衣特辑/02.mp4":                "娜娜/睡衣特辑/02.mp4",
+			"/inbox/cn/综合精选/新建文件夹/温泉特辑/01.mp4":             "温泉特辑/温泉特辑.mp4",
+			"/inbox/cn/综合精选/海边约拍/新建文件夹/01.mp4":             "海边约拍/海边约拍.mp4",
+			"/inbox/cn/综合精选/[91porn.com] 泳装特辑/泳装特辑/01.mp4": "泳装特辑/泳装特辑.mp4",
+		}
+		for id, want := range wantByID {
+			if gotByID[id] != want {
+				t.Errorf("file %q -> %q, want %q", id, gotByID[id], want)
+			}
+		}
+	})
+}

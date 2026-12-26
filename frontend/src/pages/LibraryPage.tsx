@@ -1006,6 +1006,15 @@ function embyStatusBadge(status?: string) {
         onClose={closeDrawer}
         onItemUpdated={handleItemUpdated}
         onSelectActor={handleSelectActor}
+        onEmbyItemMutated={(updated) => {
+          setDrawerEmbyItem(updated);
+          setEmbyRefreshNonce((n) => n + 1);
+        }}
+        onEmbyItemDeleted={() => {
+          setDrawerEmbyItem(null);
+          setEmbyRefreshNonce((n) => n + 1);
+          setIndexRefreshNonce((n) => n + 1);
+        }}
       />
     </>
   );

@@ -435,7 +435,7 @@
   height: auto;
   min-height: 0;
 }
-.kk-stack { display: grid; gap: 0.875rem; }
+.kk-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.875rem; min-width: 0; }
 .kk-split-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
 
 .kk-list {
@@ -1124,9 +1124,9 @@ button.kk-list-row { width: 100%; text-align: left; }
 .template-preview-box { padding: 0.625rem 0.75rem; border-radius: 0.625rem; background: var(--subtle); border: 1px solid var(--line-soft); font-size: 0.75rem; font-family: ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
 
 /* ==================== 8. 抽屉、模态框、确认窗、目录选择器 & Toast ==================== */
-.kk-drawer-backdrop, .modal-backdrop { position: fixed; inset: 0; z-index: 200; display: flex; background: var(--scrim); }
-.kk-drawer-backdrop { justify-content: flex-end; }
-.modal-backdrop { align-items: center; justify-content: center; padding: 1rem; }
+.kk-drawer-backdrop { position: fixed; inset: 0; z-index: 200; display: flex; justify-content: flex-end; background: var(--scrim); }
+.modal-backdrop { position: fixed; inset: 0; z-index: 240; display: flex; align-items: center; justify-content: center; padding: 1rem; background: var(--scrim); }
+.modal-backdrop.confirm-dialog-backdrop { z-index: 245; }
 
 .kk-drawer {
   display: flex;
@@ -1211,7 +1211,7 @@ button.kk-list-row { width: 100%; text-align: left; }
   top: 1rem;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 250;
+  z-index: 260;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3071,6 +3071,17 @@ button.history-kpi-card:hover {
 }
 
 @media (max-width: 640px) {
+  .modal-backdrop {
+    align-items: flex-end;
+    padding: 0.75rem 0.75rem calc(0.75rem + env(safe-area-inset-bottom));
+  }
+  .modal-dialog {
+    max-height: calc(100dvh - 1.5rem - env(safe-area-inset-bottom));
+    border-radius: 1.25rem;
+  }
+  .kk-drawer-foot {
+    padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  }
   .history-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview-health-row { grid-template-columns: minmax(0, 1fr); }
   .bento-grid-3, .bento-grid-5, .settings-bento-grid, .settings-bento-3 { grid-template-columns: minmax(0, 1fr); }

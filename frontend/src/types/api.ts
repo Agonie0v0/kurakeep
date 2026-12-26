@@ -105,7 +105,7 @@ export type ScraperTabId = 'search' | 'sources' | 'translate' | 'media' | 'opena
 export type OrganizeTabId = 'run' | 'inbox' | 'routes' | 'schedule' | 'article' | 'runs';
 export type LibraryTabId = 'posters' | 'roots' | 'emby' | 'history';
 export type SubtitleTabId = 'search' | 'missing' | 'sources' | 'settings';
-export type StrmTabId = 'sync' | 'config';
+export type StrmTabId = 'sync' | 'files' | 'config';
 export type MaintenanceTabId = 'backfill' | 'replacement' | 'cleanup' | 'rewash' | 'emby';
 export type RulesTabId = 'sandbox' | 'words' | 'learning' | 'blacklist' | 'replay';
 export type OpsTabId = 'logs' | 'runs' | 'health' | 'backup';
@@ -2335,11 +2335,19 @@ export interface MediaDetail {
   scan_meta: ItemScanMeta;
 }
 
+export interface MediaFolderSummary {
+  path: string;
+  name: string;
+  category_id?: string;
+  count: number;
+}
+
 export interface MediaItemsQuery {
   page?: number;
   page_size?: number;
   root_id?: number;
   category_id?: string;
+  folder?: string;
   q?: string;
   actor?: string;
   tag?: string;
@@ -2933,6 +2941,43 @@ export interface ActorAvatarScrapeResult {
   actor?: ActorDetail;
 }
 
+export interface ActorSingleEmbySyncResult {
+  ok: boolean;
+  status: 'synced' | 'not_found' | 'failed' | string;
+  pushed: boolean;
+  message: string;
+  actor: ActorView;
+}
+
+export interface EmbyRefreshResponse {
+  ok: boolean;
+  message?: string;
+  item_id?: string;
+}
+
+export interface EmbyItemFlagResponse {
+  ok: boolean;
+  item_id: string;
+  played?: boolean;
+  favorite?: boolean;
+}
+
+export interface EmbyDeleteItemRequest {
+  clean_kurakeep?: boolean;
+  delete_cloud_source?: boolean;
+}
+
+export interface EmbyDeleteItemResponse {
+  ok: boolean;
+  item_id: string;
+  emby_deleted: boolean;
+  kurakeep_cleaned: number;
+  cloud_deleted: boolean;
+  warnings?: string[];
+}
+
+export type DeadlinkScanScope = 'batch' | 'unchecked' | 'all';
+
 export interface ReplacementRecord {
   id: number;
   media_item_id: number;
@@ -3223,6 +3268,85 @@ export interface StrmRotateSecretResponse {
   ok: boolean;
   strm: PublicStrmConfig;
   message: string;
+}
+
+export type StrmFileKind = 'dir' | 'strm' | 'subtitle' | 'nfo' | 'image' | 'other';
+
+export interface StrmFileEntry {
+  name: string;
+  rel_path: string;
+  is_dir: boolean;
+  kind: StrmFileKind | string;
+  size: number;
+  mtime: number;
+  child_count?: number;
+}
+
+export interface StrmFilesStats {
+  total_files: number;
+  strm_count: number;
+  subtitle_count: number;
+  nfo_count: number;
+  image_count: number;
+  dir_count: number;
+  total_bytes: number;
+}
+
+export interface StrmFilesListResponse {
+  enabled: boolean;
+  output_root: string;
+  exists: boolean;
+  writable: boolean;
+  current_path: string;
+  parent_path: string;
+  search_mode: boolean;
+  truncated: boolean;
+  stats: StrmFilesStats;
+  items: StrmFileEntry[];
+}
+
+export interface StrmFileContentResponse {
+  rel_path: string;
+  name: string;
+  kind: StrmFileKind | string;
+  size: number;
+  mtime: number;
+  content: string;
+  target?: string;
+  target_kind?: 'kurakeep_302' | 'http_url' | 'local_path' | string;
+  backend?: string;
+  ref?: string;
+}
+
+export interface StrmFileWriteResponse {
+  ok: boolean;
+  rel_path: string;
+  size: number;
+  mtime: number;
+  target?: string;
+  target_kind?: string;
+}
+
+export interface StrmFileRenameResponse {
+  ok: boolean;
+  old_path: string;
+  new_path: string;
+  renamed_companions?: string[];
+}
+
+export interface StrmFilesDeleteResponse {
+  ok: boolean;
+  deleted_count: number;
+  deleted_paths: string[];
+  companion_deleted?: number;
+  pruned_dirs?: string[];
+  warnings?: string[];
+}
+
+export interface StrmPruneEmptyDirsResponse {
+  ok: boolean;
+  pruned_count: number;
+  pruned_dirs: string[];
 }
 
 export type P115QRApp =

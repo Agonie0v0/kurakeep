@@ -284,6 +284,7 @@ func (s *Server) handleListMediaItems(w http.ResponseWriter, r *http.Request) {
 		PageSize:         pageSize,
 		RootID:           rootID,
 		CategoryID:       strings.TrimSpace(q.Get("category_id")),
+		Folder:           strings.TrimSpace(q.Get("folder")),
 		Query:            strings.TrimSpace(q.Get("q")),
 		Actor:            strings.TrimSpace(q.Get("actor")),
 		Tag:              strings.TrimSpace(q.Get("tag")),
@@ -306,6 +307,28 @@ func (s *Server) handleListMediaItems(w http.ResponseWriter, r *http.Request) {
 		"page":      page,
 		"page_size": pageSize,
 	})
+}
+
+func (s *Server) handleListMediaFolders(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var rootID int64
+	if raw := strings.TrimSpace(q.Get("root_id")); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 0 {
+			writeError(w, http.StatusBadRequest, "root_id 参数无效")
+			return
+		}
+		rootID = v
+	}
+	folders, err := s.db.ListMediaFolders(r.Context(), strings.TrimSpace(q.Get("category_id")), rootID)
+	if err != nil {
+		writeLibraryError(w, err)
+		return
+	}
+	if folders == nil {
+		folders = []db.MediaFolderSummary{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": folders})
 }
 
 func (s *Server) handleGetMediaItem(w http.ResponseWriter, r *http.Request) {

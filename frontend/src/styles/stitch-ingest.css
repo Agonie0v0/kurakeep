@@ -4,8 +4,10 @@
 /* ---- 通用容器与 Crystal Lens 卡片 ---- */
 .stitch-view {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.875rem;
   min-width: 0;
+  max-width: 100%;
 }
 
 :root[data-density="compact"] .stitch-view {
@@ -48,6 +50,7 @@
   justify-content: space-between;
   gap: var(--sp-3);
   flex-wrap: wrap;
+  flex-shrink: 0;
   padding: 0.8125rem 1.125rem;
   background: var(--prism-lens-soft);
   border-bottom: 1px solid var(--prism-hairline);
@@ -191,6 +194,15 @@
   top: 4.25rem;
 }
 
+.prism-inbox-inspector.is-sticky {
+  position: sticky;
+  top: 4.5rem;
+  max-height: max(24rem, calc(100dvh - 14rem));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .prism-inbox-source-list {
   display: grid;
   gap: 0.375rem;
@@ -240,24 +252,32 @@
 }
 
 .prism-browse-scroll::-webkit-scrollbar,
-.stitch-review-queue-scroll::-webkit-scrollbar {
+.stitch-review-queue-scroll::-webkit-scrollbar,
+.stitch-review-detail-body::-webkit-scrollbar,
+.stitch-file-list::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 .prism-browse-scroll::-webkit-scrollbar-track,
-.stitch-review-queue-scroll::-webkit-scrollbar-track {
+.stitch-review-queue-scroll::-webkit-scrollbar-track,
+.stitch-review-detail-body::-webkit-scrollbar-track,
+.stitch-file-list::-webkit-scrollbar-track {
   background: transparent;
 }
 
 .prism-browse-scroll::-webkit-scrollbar-thumb,
-.stitch-review-queue-scroll::-webkit-scrollbar-thumb {
+.stitch-review-queue-scroll::-webkit-scrollbar-thumb,
+.stitch-review-detail-body::-webkit-scrollbar-thumb,
+.stitch-file-list::-webkit-scrollbar-thumb {
   border-radius: 999px;
   background: color-mix(in srgb, var(--ink-2) 28%, transparent);
 }
 
 .prism-browse-scroll::-webkit-scrollbar-thumb:hover,
-.stitch-review-queue-scroll::-webkit-scrollbar-thumb:hover {
+.stitch-review-queue-scroll::-webkit-scrollbar-thumb:hover,
+.stitch-review-detail-body::-webkit-scrollbar-thumb:hover,
+.stitch-file-list::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--ink-2) 48%, transparent);
 }
 
@@ -628,6 +648,8 @@
   -webkit-backdrop-filter: blur(24px) saturate(190%);
   border: 1px solid var(--prism-hairline);
   box-shadow: var(--prism-shadow);
+  min-width: 0;
+  max-width: 100%;
 }
 
 .stitch-review-topbar-left,
@@ -637,6 +659,17 @@
   gap: var(--sp-2);
   flex-wrap: wrap;
   min-width: 0;
+  max-width: 100%;
+}
+
+.stitch-review-topbar-left .seg {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.stitch-review-topbar-left .seg::-webkit-scrollbar {
+  display: none;
 }
 
 .stitch-split-review {
@@ -644,6 +677,14 @@
   grid-template-columns: minmax(300px, 36%) minmax(0, 64%);
   gap: 0.875rem;
   align-items: start;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.stitch-split-review > *,
+#inbox-workspace-panel-queue {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .stitch-review-queue-col {
@@ -653,7 +694,8 @@
   flex-direction: column;
   gap: 0.5625rem;
   min-width: 0;
-  max-height: calc(100dvh - 12.5rem);
+  max-width: 100%;
+  max-height: max(24rem, calc(100dvh - 14rem));
 }
 
 .stitch-review-queue-toolbar {
@@ -809,12 +851,13 @@
   box-shadow: var(--prism-shadow);
   overflow: hidden;
   min-width: 0;
+  max-width: 100%;
 }
 
 .stitch-review-detail.is-sticky {
   position: sticky;
   top: 4.5rem;
-  max-height: calc(100dvh - 5.75rem);
+  max-height: max(24rem, calc(100dvh - 14rem));
   display: flex;
   flex-direction: column;
 }
@@ -823,8 +866,14 @@
   padding: 1.125rem;
   display: grid;
   gap: 0.9375rem;
+  align-content: start;
+  min-height: 0;
   overflow-y: auto;
   flex: 1 1 auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
 }
 
 .stitch-review-detail-foot {
@@ -1005,8 +1054,16 @@
   display: grid;
   gap: 0.125rem;
   margin: 0;
-  padding: 0;
+  max-height: 13.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.375rem 0.5rem;
+  border-radius: 0.625rem;
+  background: var(--prism-lens-soft);
+  border: 1px solid var(--prism-hairline);
   list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-2) 32%, transparent) transparent;
 }
 
 .stitch-file-list li {
@@ -1253,9 +1310,111 @@
     overflow-y: visible;
     scrollbar-gutter: auto;
   }
-  .stitch-review-detail.is-sticky {
+  .stitch-review-detail.is-sticky,
+  .prism-inbox-inspector.is-sticky {
     position: static;
     max-height: none;
+  }
+}
+
+/* ---- 移动端全高玻璃审核抽屉 ---- */
+.stitch-mobile-inspector-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 225;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: var(--scrim, rgba(9, 14, 28, 0.52));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: stitch-mobile-backdrop-in 180ms var(--prism-ease) both;
+}
+
+body:has(.stitch-mobile-inspector-backdrop) .modal-backdrop {
+  z-index: 240;
+}
+
+.stitch-mobile-inspector-sheet {
+  width: 100%;
+  max-width: 100%;
+  height: 92dvh;
+  max-height: 92dvh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 1.375rem 1.375rem 0 0;
+  background: var(--prism-lens-strong);
+  backdrop-filter: blur(30px) saturate(200%);
+  -webkit-backdrop-filter: blur(30px) saturate(200%);
+  border: 1px solid var(--prism-border);
+  border-bottom: 0;
+  box-shadow: var(--prism-hi-shadow);
+  overflow: hidden;
+  min-width: 0;
+  animation: stitch-mobile-sheet-up 220ms var(--prism-ease) both;
+}
+
+.stitch-mobile-inspector-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6875rem 0.75rem;
+  background: var(--prism-lens-soft);
+  border-bottom: 1px solid var(--prism-hairline);
+  min-width: 0;
+}
+
+.stitch-mobile-inspector-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4375rem;
+}
+
+.stitch-mobile-inspector-title {
+  margin: 0;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  color: var(--ink);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.stitch-mobile-inspector-sheet .stitch-review-detail-body {
+  padding: 0.875rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.stitch-mobile-inspector-sheet .stitch-review-detail-foot {
+  flex-shrink: 0;
+  padding: 0.75rem 0.875rem calc(0.75rem + env(safe-area-inset-bottom));
+}
+
+@keyframes stitch-mobile-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes stitch-mobile-sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(1.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stitch-mobile-inspector-backdrop,
+  .stitch-mobile-inspector-sheet {
+    animation: none;
   }
 }
 
@@ -1287,6 +1446,31 @@
   }
 }
 
+@media (max-width: 768px) {
+  .stitch-review-topbar .u-ctl-lg,
+  .stitch-review-topbar .u-ctl-sm {
+    width: 100%;
+    max-width: 100%;
+    flex: 1 1 8rem;
+  }
+  .stitch-review-topbar-left,
+  .stitch-review-topbar-right {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .stitch-diff-row {
+    flex-wrap: wrap;
+  }
+  .stitch-diff-path {
+    white-space: normal;
+    word-break: break-all;
+  }
+  .stitch-review-detail-foot {
+    padding: 0.75rem 0.875rem calc(0.75rem + env(safe-area-inset-bottom));
+    row-gap: 0.5rem;
+  }
+}
+
 @media (max-width: 640px) {
   .stitch-card-pad,
   .stitch-card-head-lined {
@@ -1308,14 +1492,31 @@
     width: 5.5rem;
   }
   .selection-bar.prism-selection-bar {
-    bottom: 72px;
+    left: 0.75rem;
+    right: 0.75rem;
+    transform: none;
+    width: auto;
+    max-width: none;
+    bottom: calc(70px + env(safe-area-inset-bottom));
     border-radius: 20px;
     padding: 0.5625rem 0.75rem;
+    gap: 0.5rem;
+  }
+  .selection-bar.prism-selection-bar > div {
+    width: 100%;
+    justify-content: flex-start;
+    gap: 0.375rem;
   }
   .prism-sel-divider {
     display: none;
   }
   .prism-sel-assign {
     flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .prism-sel-cat-select {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 6.5rem;
   }
 }

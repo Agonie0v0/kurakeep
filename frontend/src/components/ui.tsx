@@ -406,6 +406,7 @@ export interface ModalProps {
   close?: () => void;
   onClose?: () => void;
   className?: string;
+  backdropClassName?: string;
   heading?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
@@ -417,6 +418,7 @@ export function Modal({
   close,
   onClose,
   className,
+  backdropClassName,
   heading,
   footer,
   children,
@@ -477,9 +479,21 @@ export function Modal({
 
   if (!open) return null;
 
-  const backdropClass = className
-    ? `modal-backdrop ${className}-backdrop`
-    : 'modal-backdrop';
+  const derivedBackdrop = className
+    ? className
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((cls) => `${cls}-backdrop`)
+    : [];
+  const backdropClass = Array.from(
+    new Set([
+      'modal-backdrop',
+      ...derivedBackdrop,
+      ...(backdropClassName
+        ? backdropClassName.split(/\s+/).filter(Boolean)
+        : []),
+    ]),
+  ).join(' ');
   const dialogClass = className ? `modal-dialog ${className}` : 'modal-dialog';
 
   return createPortal(
@@ -551,6 +565,7 @@ export function ConfirmDialog({
       open={open}
       title={title}
       className="confirm-dialog"
+      backdropClassName="confirm-dialog-backdrop"
       close={busy ? undefined : onCancel}
     >
       <div className="confirm-dialog-body">

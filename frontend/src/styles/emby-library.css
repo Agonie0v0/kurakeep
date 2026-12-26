@@ -2559,3 +2559,178 @@
     transform: none !important;
   }
 }
+
+/* ---- Emby 详情抽屉原生操作按钮与确认弹窗 ---- */
+.emby-hero-actions .btn.emby-action-favorited {
+  color: oklch(0.56 0.2 15);
+  border-color: color-mix(in oklch, oklch(0.58 0.2 15) 36%, var(--line));
+  background: color-mix(in oklch, oklch(0.58 0.2 15) 11%, var(--surface-solid));
+}
+
+.emby-hero-actions .btn.btn-danger {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: color-mix(in oklch, var(--danger) 30%, transparent);
+}
+
+.emby-hero-actions .btn.btn-danger:hover:not(:disabled) {
+  color: var(--danger);
+  background: color-mix(in oklch, var(--danger) 16%, transparent);
+  border-color: var(--danger);
+}
+
+.modal-dialog.emby-action-modal {
+  width: min(30rem, calc(100vw - 1.5rem));
+}
+
+.emby-action-modal-body {
+  display: grid;
+  gap: 0.875rem;
+}
+
+.emby-modal-lead {
+  margin: 0;
+  font-size: 0.84375rem;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.emby-modal-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.6875rem 0.75rem;
+  border-radius: var(--r-ctl);
+  background: var(--danger-soft);
+  border: 1px solid color-mix(in oklch, var(--danger) 28%, transparent);
+  color: var(--danger);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.emby-modal-warning svg {
+  flex-shrink: 0;
+  margin-top: 0.125rem;
+}
+
+.emby-modal-target {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.6875rem 0.875rem;
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  border: 1px solid var(--line-soft);
+  min-width: 0;
+}
+
+.emby-modal-target-title {
+  font-size: 0.875rem;
+  font-weight: 650;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.emby-modal-target-path {
+  font-size: 0.75rem;
+  color: var(--muted);
+  word-break: break-all;
+}
+
+.emby-modal-options {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.emby-modal-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.6875rem 0.75rem;
+  border-radius: var(--r-ctl);
+  border: 1px solid var(--line-soft);
+  background: var(--content-bg);
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background 140ms var(--ease);
+}
+
+.emby-modal-option:hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+}
+
+.emby-modal-option.is-danger {
+  border-color: color-mix(in oklch, var(--danger) 26%, var(--line-soft));
+}
+
+.emby-modal-option.is-danger:hover {
+  border-color: color-mix(in oklch, var(--danger) 55%, transparent);
+  background: color-mix(in oklch, var(--danger-soft) 55%, var(--content-bg));
+}
+
+.emby-modal-option input[type="checkbox"] {
+  margin-top: 0.1875rem;
+  flex-shrink: 0;
+}
+
+.emby-modal-option-copy {
+  display: grid;
+  gap: 0.125rem;
+  min-width: 0;
+}
+
+.emby-modal-option-copy strong {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.4;
+}
+
+.emby-modal-option.is-danger .emby-modal-option-copy strong {
+  color: var(--danger);
+}
+
+.emby-modal-option-copy span {
+  font-size: 0.75rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+/* ---- 移动端 Emby 详情抽屉适配（<= 540px） ---- */
+@media (max-width: 540px) {
+  .emby-hero-header {
+    margin-top: -3rem;
+    padding: 0 1rem 1rem;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.75rem;
+  }
+
+  .emby-hero-poster {
+    width: 80px;
+    height: 120px;
+  }
+
+  .emby-hero-main {
+    width: 100%;
+    padding-top: 0;
+  }
+
+  .emby-hero-actions {
+    width: 100%;
+    gap: 0.375rem;
+  }
+
+  .emby-hero-actions .btn {
+    flex: 0 1 auto;
+    max-width: 100%;
+  }
+
+  .emby-drawer-body {
+    padding: 0 1rem 1.5rem;
+  }
+
+  .emby-meta-section,
+  .emby-spec-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

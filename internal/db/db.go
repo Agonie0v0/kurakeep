@@ -1526,6 +1526,47 @@ func (d *DB) ListHistoryForLinkCheck(ctx context.Context, limit int) ([]HistoryI
 	)
 }
 
+// ListHistoryForLinkCheckByScope returns live-ingested items for link checking according to scope:
+//   - "unchecked": WHERE dry_run = 0 AND action = 'ingested' AND last_checked_at = 0 ORDER BY id ASC (no limit when limit <= 0)
+//   - "all": WHERE dry_run = 0 AND action = 'ingested' ORDER BY last_checked_at ASC, id ASC (no limit when limit <= 0)
+//   - "" / "batch" / other: delegates to ListHistoryForLinkCheck(ctx, limit)
+func (d *DB) ListHistoryForLinkCheckByScope(ctx context.Context, scope string, limit int) ([]HistoryItem, error) {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "unchecked":
+		sqlDB, err := d.rlockDB()
+		if err != nil {
+			return nil, err
+		}
+		defer d.connMu.RUnlock()
+
+		query := `SELECT` + historySelectCols + `
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested' AND last_checked_at = 0
+		ORDER BY id ASC`
+		if limit > 0 {
+			return scanHistoryRows(ctx, sqlDB, query+` LIMIT ?`, limit)
+		}
+		return scanHistoryRows(ctx, sqlDB, query)
+	case "all":
+		sqlDB, err := d.rlockDB()
+		if err != nil {
+			return nil, err
+		}
+		defer d.connMu.RUnlock()
+
+		query := `SELECT` + historySelectCols + `
+		FROM history
+		WHERE dry_run = 0 AND action = 'ingested'
+		ORDER BY last_checked_at ASC, id ASC`
+		if limit > 0 {
+			return scanHistoryRows(ctx, sqlDB, query+` LIMIT ?`, limit)
+		}
+		return scanHistoryRows(ctx, sqlDB, query)
+	default:
+		return d.ListHistoryForLinkCheck(ctx, limit)
+	}
+}
+
 // ListDeadLinkHistory returns live-ingested items whose link_status is 'missing'.
 func (d *DB) ListDeadLinkHistory(ctx context.Context, limit int) ([]HistoryItem, error) {
 	if limit <= 0 {

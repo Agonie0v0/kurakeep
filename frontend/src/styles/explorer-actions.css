@@ -460,6 +460,24 @@ button.prism-crumb-pill:hover:not(:disabled) {
   }
 }
 
+@media (max-width: 640px) {
+  .explorer-toolbar-controls {
+    width: 100%;
+  }
+  .explorer-search-form {
+    width: 100%;
+    min-width: 0;
+  }
+  .explorer-search-input {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+  }
+  .explorer-policy-group {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .explorer-menu-item,
   .explorer-policy-option,

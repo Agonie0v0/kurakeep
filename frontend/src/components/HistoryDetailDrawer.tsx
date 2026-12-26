@@ -18,11 +18,16 @@ import {
   ChevronDown,
   Clapperboard,
   ExternalLink,
+  Eye,
+  EyeOff,
+  Heart,
   Link2,
   Play,
   Plus,
+  RefreshCw,
   Sparkles,
   Star,
+  Trash2,
   Tv,
   Upload,
   X,
@@ -54,7 +59,7 @@ import { formatNavHash } from './Navigation';
 import { OpticVeil } from './OpticVeil';
 import '../styles/emby-library.css';
 import { useToast } from './Toast';
-import { Badge, Button, Cluster, InlineRow, artIndexFor } from './ui';
+import { Badge, Button, Cluster, InlineRow, Modal, artIndexFor } from './ui';
 
 export interface HistoryDetailContentProps {
   item: HistoryItem | null;
@@ -65,6 +70,9 @@ export interface HistoryDetailContentProps {
   embyServerUrl?: string;
   onSelectActor?: (actor: string) => void;
   onRequestClose?: () => void;
+  onEmbyItemMutated?: (updated: EmbyBrowseItem) => void;
+  onEmbyItemDeleted?: (itemId: string) => void;
+  onModalOpenChange?: (open: boolean) => void;
 }
 
 export interface HistoryDetailDrawerProps {
@@ -74,6 +82,8 @@ export interface HistoryDetailDrawerProps {
   embyItem?: EmbyBrowseItem | null;
   embyServerUrl?: string;
   onSelectActor?: (actor: string) => void;
+  onEmbyItemMutated?: (updated: EmbyBrowseItem) => void;
+  onEmbyItemDeleted?: (itemId: string) => void;
 }
 
 /** 按优先级给出封面候选地址：已入库条目优先读本地缓存封面与 Emby 本地代理，缺省时再回退外站刮削图片代理。 */
@@ -499,10 +509,16 @@ export function HistoryDetailContent({
   embyServerUrl,
   onSelectActor,
   onRequestClose,
+  onEmbyItemMutated,
+  onEmbyItemDeleted,
+  onModalOpenChange,
 }: HistoryDetailContentProps) {
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const coverPanelRef = useRef<HTMLDetailsElement | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
+  const onModalOpenChangeRef = useRef(onModalOpenChange);
+  onModalOpenChangeRef.current = onModalOpenChange;
 
   const activeKey = item ? `history:${item.id}` : embyItem ? `emby:${embyItem.id}` : '';
   const activeKeyRef = useRef(activeKey);
@@ -511,9 +527,20 @@ export function HistoryDetailContent({
   const [timestampInput, setTimestampInput] = useState('');
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [busy, setBusy] = useState<'capture' | 'upload' | 'url' | null>(null);
+  const [embyBusy, setEmbyBusy] = useState<'played' | 'favorite' | 'refresh' | 'delete' | null>(
+    null,
+  );
   const [verifyingEmby, setVerifyingEmby] = useState(false);
   const [coverBust, setCoverBust] = useState(0);
   const [coverPanelOpen, setCoverPanelOpen] = useState(true);
+
+  const [refreshModalOpen, setRefreshModalOpen] = useState(false);
+  const [replaceMetadata, setReplaceMetadata] = useState(false);
+  const [replaceImages, setReplaceImages] = useState(false);
+
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [cleanKuraKeep, setCleanKuraKeep] = useState(true);
+  const [deleteCloudSource, setDeleteCloudSource] = useState(false);
 
   const [rating, setRating] = useState<number>(item?.user_rating ?? 0);
   const [hoverRating, setHoverRating] = useState<number>(0);
@@ -539,7 +566,13 @@ export function HistoryDetailContent({
       .getEmbyItemDetail(embyDetailId)
       .then((res) => {
         if (cancelled) return;
-        if (res.item) setEmbyDetail(res.item);
+        if (res.item) {
+          setEmbyDetail((prev) =>
+            prev && prev.id === res.item.id
+              ? { ...res.item, watched: prev.watched, is_favorite: prev.is_favorite }
+              : res.item,
+          );
+        }
         if (Array.isArray(res.ancestors)) setEmbyAncestors(res.ancestors);
         if (res.server_url) setResolvedServerUrl(res.server_url);
       })
@@ -549,10 +582,20 @@ export function HistoryDetailContent({
     };
   }, [embyDetailId]);
 
+  const hasSubModalOpen = refreshModalOpen || deleteModalOpen;
+
+  useEffect(() => {
+    onModalOpenChangeRef.current?.(hasSubModalOpen);
+    return () => {
+      onModalOpenChangeRef.current?.(false);
+    };
+  }, [hasSubModalOpen]);
+
   useEffect(() => {
     setTimestampInput('');
     setImageUrlInput('');
     setBusy(null);
+    setEmbyBusy(null);
     setVerifyingEmby(false);
     setCoverBust(0);
     setCoverPanelOpen(true);
@@ -560,7 +603,26 @@ export function HistoryDetailContent({
     setTagInput('');
     setSavingRating(false);
     setSavingTags(false);
+    setRefreshModalOpen(false);
+    setReplaceMetadata(false);
+    setReplaceImages(false);
+    setDeleteModalOpen(false);
+    setCleanKuraKeep(true);
+    setDeleteCloudSource(false);
+    if (refreshTimerRef.current !== null) {
+      window.clearTimeout(refreshTimerRef.current);
+      refreshTimerRef.current = null;
+    }
   }, [activeKey]);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const itemTagsKey = item ? JSON.stringify(safeParseJsonArray<string>(item.user_tags)) : '';
 
@@ -878,6 +940,177 @@ export function HistoryDetailContent({
     );
   };
 
+  const handleToggleEmbyPlayed = async () => {
+    if (!activeEmby || embyBusy !== null) return;
+    const targetId = activeEmby.id;
+    const targetKey = `emby:${targetId}`;
+    const nextWatched = !activeEmby.watched;
+    const prevDetail = embyDetail;
+    const optimistic: EmbyBrowseItem = {
+      ...activeEmby,
+      watched: nextWatched,
+      ...(nextWatched ? { playback_pct: 0 } : {}),
+    };
+    setEmbyDetail(optimistic);
+    setEmbyBusy('played');
+    try {
+      const res = await api.setEmbyItemPlayed(targetId, nextWatched);
+      const confirmed: EmbyBrowseItem = {
+        ...optimistic,
+        watched: typeof res.played === 'boolean' ? res.played : nextWatched,
+      };
+      if (activeKeyRef.current === targetKey) {
+        setEmbyDetail(confirmed);
+      }
+      onEmbyItemMutated?.(confirmed);
+      toast.success(confirmed.watched ? '已标为已看' : '已取消已看');
+    } catch (err) {
+      if (activeKeyRef.current === targetKey) {
+        setEmbyDetail(prevDetail);
+      }
+      toast.error(
+        nextWatched ? '标为已看失败' : '取消已看失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      if (activeKeyRef.current === targetKey) setEmbyBusy(null);
+    }
+  };
+
+  const handleToggleEmbyFavorite = async () => {
+    if (!activeEmby || embyBusy !== null) return;
+    const targetId = activeEmby.id;
+    const targetKey = `emby:${targetId}`;
+    const nextFavorite = !activeEmby.is_favorite;
+    const prevDetail = embyDetail;
+    const optimistic: EmbyBrowseItem = {
+      ...activeEmby,
+      is_favorite: nextFavorite,
+    };
+    setEmbyDetail(optimistic);
+    setEmbyBusy('favorite');
+    try {
+      const res = await api.setEmbyItemFavorite(targetId, nextFavorite);
+      const confirmed: EmbyBrowseItem = {
+        ...optimistic,
+        is_favorite: typeof res.favorite === 'boolean' ? res.favorite : nextFavorite,
+      };
+      if (activeKeyRef.current === targetKey) {
+        setEmbyDetail(confirmed);
+      }
+      onEmbyItemMutated?.(confirmed);
+      toast.success(confirmed.is_favorite ? '已添加到 Emby 收藏' : '已取消 Emby 收藏');
+    } catch (err) {
+      if (activeKeyRef.current === targetKey) {
+        setEmbyDetail(prevDetail);
+      }
+      toast.error(
+        nextFavorite ? '收藏失败' : '取消收藏失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      if (activeKeyRef.current === targetKey) setEmbyBusy(null);
+    }
+  };
+
+  const handleConfirmRefreshEmbyMetadata = async () => {
+    if (!activeEmby || embyBusy !== null) return;
+    const targetId = activeEmby.id;
+    const targetKey = `emby:${targetId}`;
+    const fallbackItem = activeEmby;
+    setEmbyBusy('refresh');
+    try {
+      const res = await api.refreshEmbyItem(targetId, {
+        replace_metadata: replaceMetadata,
+        replace_images: replaceImages,
+      });
+      if (activeKeyRef.current === targetKey) {
+        setRefreshModalOpen(false);
+      }
+      toast.success(
+        '已触发 Emby 元数据刷新',
+        res.message || 'Emby 正在后台更新，稍后将自动刷新详情',
+      );
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null;
+        if (activeKeyRef.current !== targetKey) return;
+        void api
+          .getEmbyItemDetail(targetId)
+          .then((detailRes) => {
+            if (activeKeyRef.current !== targetKey) return;
+            if (detailRes.item) {
+              setEmbyDetail(detailRes.item);
+              onEmbyItemMutated?.(detailRes.item);
+            } else {
+              onEmbyItemMutated?.(fallbackItem);
+            }
+            if (Array.isArray(detailRes.ancestors)) {
+              setEmbyAncestors(detailRes.ancestors);
+            }
+            if (detailRes.server_url) {
+              setResolvedServerUrl(detailRes.server_url);
+            }
+          })
+          .catch(() => {
+            if (activeKeyRef.current === targetKey) {
+              onEmbyItemMutated?.(fallbackItem);
+            }
+          });
+      }, 1500);
+    } catch (err) {
+      toast.error('触发 Emby 元数据刷新失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      if (activeKeyRef.current === targetKey) setEmbyBusy(null);
+    }
+  };
+
+  const handleConfirmDeleteEmbyItem = async () => {
+    if (!activeEmby || embyBusy !== null) return;
+    const targetId = activeEmby.id;
+    const targetKey = `emby:${targetId}`;
+    setEmbyBusy('delete');
+    try {
+      const res = await api.deleteEmbyItem(targetId, {
+        clean_kurakeep: cleanKuraKeep,
+        delete_cloud_source: deleteCloudSource,
+      });
+      const summaryParts: string[] = [];
+      if (res.kurakeep_cleaned > 0) {
+        summaryParts.push(`已清理 KuraKeep 索引 ${res.kurakeep_cleaned} 条`);
+      } else if (cleanKuraKeep) {
+        summaryParts.push('无匹配 KuraKeep 索引需清理');
+      }
+      if (res.cloud_deleted) {
+        summaryParts.push('云盘源文件已删除');
+      }
+      const warnings = Array.isArray(res.warnings) ? res.warnings.filter(Boolean) : [];
+      if (warnings.length > 0) {
+        summaryParts.push(`提示：${warnings.join('；')}`);
+      }
+      const detailText = summaryParts.join(' · ') || undefined;
+      if (warnings.length > 0) {
+        toast.warning('已从 Emby 删除条目（含部分提示）', detailText);
+      } else {
+        toast.success('已从 Emby 删除条目', detailText);
+      }
+      if (activeKeyRef.current === targetKey) {
+        setDeleteModalOpen(false);
+      }
+      onEmbyItemDeleted?.(targetId);
+      onRequestClose?.();
+    } catch (err) {
+      toast.error(
+        '删除 Emby 条目失败',
+        err instanceof Error ? err.message : '请检查 Emby 账户删除权限或媒体目录是否只读挂载',
+      );
+    } finally {
+      if (activeKeyRef.current === targetKey) setEmbyBusy(null);
+    }
+  };
+
   const embyBadge = isHistory ? (
     item.emby_status === 'synced' ? (
       <span className="badge b-ok">Emby 已同步</span>
@@ -1019,6 +1252,75 @@ export function HistoryDetailContent({
                 <Tv size={14} aria-hidden="true" />
                 检查 Emby 同步
               </Button>
+            ) : null}
+
+            {!isHistory && activeEmby ? (
+              <>
+                <Button
+                  size="sm"
+                  loading={embyBusy === 'played'}
+                  disabled={embyBusy !== null}
+                  onClick={() => void handleToggleEmbyPlayed()}
+                  data-testid="drawer-emby-toggle-played"
+                >
+                  {embyBusy !== 'played' ? (
+                    activeEmby.watched ? (
+                      <EyeOff size={14} aria-hidden="true" />
+                    ) : (
+                      <Eye size={14} aria-hidden="true" />
+                    )
+                  ) : null}
+                  {activeEmby.watched ? '取消已看' : '标为已看'}
+                </Button>
+
+                <Button
+                  size="sm"
+                  className={activeEmby.is_favorite ? 'emby-action-favorited' : undefined}
+                  loading={embyBusy === 'favorite'}
+                  disabled={embyBusy !== null}
+                  onClick={() => void handleToggleEmbyFavorite()}
+                  data-testid="drawer-emby-toggle-favorite"
+                >
+                  {embyBusy !== 'favorite' ? (
+                    <Heart
+                      size={14}
+                      fill={activeEmby.is_favorite ? 'currentColor' : 'none'}
+                      aria-hidden="true"
+                    />
+                  ) : null}
+                  {activeEmby.is_favorite ? '取消收藏' : '收藏'}
+                </Button>
+
+                <Button
+                  size="sm"
+                  loading={embyBusy === 'refresh'}
+                  disabled={embyBusy !== null}
+                  onClick={() => {
+                    setReplaceMetadata(false);
+                    setReplaceImages(false);
+                    setRefreshModalOpen(true);
+                  }}
+                  data-testid="drawer-emby-refresh-meta"
+                >
+                  {embyBusy !== 'refresh' ? <RefreshCw size={14} aria-hidden="true" /> : null}
+                  刷新元数据
+                </Button>
+
+                <Button
+                  size="sm"
+                  className="btn-danger"
+                  disabled={embyBusy !== null}
+                  onClick={() => {
+                    setCleanKuraKeep(true);
+                    setDeleteCloudSource(false);
+                    setDeleteModalOpen(true);
+                  }}
+                  data-testid="drawer-emby-delete"
+                >
+                  <Trash2 size={14} aria-hidden="true" />
+                  删除条目
+                </Button>
+              </>
             ) : null}
 
             {isHistory && !isScrape ? (
@@ -1513,6 +1815,152 @@ export function HistoryDetailContent({
             )
           : null}
       </div>
+      {!isHistory && activeEmby ? (
+        <>
+          <Modal
+            open={refreshModalOpen}
+            title="刷新 Emby 元数据"
+            className="emby-action-modal"
+            close={embyBusy === 'refresh' ? undefined : () => setRefreshModalOpen(false)}
+            footer={
+              <>
+                <Button
+                  size="sm"
+                  disabled={embyBusy === 'refresh'}
+                  onClick={() => setRefreshModalOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  loading={embyBusy === 'refresh'}
+                  disabled={embyBusy === 'refresh'}
+                  onClick={() => void handleConfirmRefreshEmbyMetadata()}
+                  data-testid="emby-refresh-confirm-btn"
+                >
+                  确认刷新
+                </Button>
+              </>
+            }
+          >
+            <div className="emby-action-modal-body">
+              <p className="emby-modal-lead">
+                默认仅扫描补全缺失的元数据与图片；如需强制重新拉取，请勾选下方选项：
+              </p>
+              <div className="emby-modal-target">
+                <div className="emby-modal-target-title">{title}</div>
+                {activeEmby.path ? (
+                  <div className="emby-modal-target-path mono">{activeEmby.path}</div>
+                ) : null}
+              </div>
+              <div className="emby-modal-options">
+                <label className="emby-modal-option">
+                  <input
+                    type="checkbox"
+                    checked={replaceMetadata}
+                    disabled={embyBusy === 'refresh'}
+                    onChange={(e) => setReplaceMetadata(e.target.checked)}
+                    data-testid="emby-refresh-replace-metadata"
+                  />
+                  <span className="emby-modal-option-copy">
+                    <strong>强制替换已有元数据</strong>
+                    <span>重新从刮削源覆盖标题、简介、标签与演职员信息</span>
+                  </span>
+                </label>
+                <label className="emby-modal-option">
+                  <input
+                    type="checkbox"
+                    checked={replaceImages}
+                    disabled={embyBusy === 'refresh'}
+                    onChange={(e) => setReplaceImages(e.target.checked)}
+                    data-testid="emby-refresh-replace-images"
+                  />
+                  <span className="emby-modal-option-copy">
+                    <strong>强制替换已有图片</strong>
+                    <span>重新下载并覆盖 Emby 中的海报、背景图与缩略图</span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          </Modal>
+
+          <Modal
+            open={deleteModalOpen}
+            title="删除 Emby 媒体条目"
+            className="emby-action-modal"
+            close={embyBusy === 'delete' ? undefined : () => setDeleteModalOpen(false)}
+            footer={
+              <>
+                <Button
+                  size="sm"
+                  disabled={embyBusy === 'delete'}
+                  onClick={() => setDeleteModalOpen(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  size="sm"
+                  variant="danger"
+                  loading={embyBusy === 'delete'}
+                  disabled={embyBusy === 'delete'}
+                  onClick={() => void handleConfirmDeleteEmbyItem()}
+                  data-testid="emby-delete-confirm-btn"
+                >
+                  {embyBusy === 'delete' ? '正在删除…' : '确认删除'}
+                </Button>
+              </>
+            }
+          >
+            <div className="emby-action-modal-body">
+              <div className="emby-modal-warning" role="alert">
+                <AlertTriangle size={16} aria-hidden="true" />
+                <span>
+                  该操作会调用 Emby 原生删除接口，将此条目从 Emby 移除并删除其本地映射文件（如
+                  .strm 或本地视频文件）。
+                </span>
+              </div>
+
+              <div className="emby-modal-target">
+                <div className="emby-modal-target-title">{title}</div>
+                <div className="emby-modal-target-path mono">
+                  {activeEmby.path || `Emby ID: ${activeEmby.id}`}
+                </div>
+              </div>
+
+              <div className="emby-modal-options">
+                <label className="emby-modal-option">
+                  <input
+                    type="checkbox"
+                    checked={cleanKuraKeep}
+                    disabled={embyBusy === 'delete'}
+                    onChange={(e) => setCleanKuraKeep(e.target.checked)}
+                    data-testid="emby-delete-clean-kurakeep"
+                  />
+                  <span className="emby-modal-option-copy">
+                    <strong>同时清理 KuraKeep 对应入库索引与本地 STRM</strong>
+                    <span>防止下次 STRM 同步后重新出现</span>
+                  </span>
+                </label>
+
+                <label className="emby-modal-option is-danger">
+                  <input
+                    type="checkbox"
+                    checked={deleteCloudSource}
+                    disabled={embyBusy === 'delete'}
+                    onChange={(e) => setDeleteCloudSource(e.target.checked)}
+                    data-testid="emby-delete-cloud-source"
+                  />
+                  <span className="emby-modal-option-copy">
+                    <strong>同时删除云盘源文件</strong>
+                    <span>不可恢复，谨慎勾选</span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          </Modal>
+        </>
+      ) : null}
     </div>
   );
 }
@@ -1524,15 +1972,25 @@ export function HistoryDetailDrawer({
   embyItem = null,
   embyServerUrl,
   onSelectActor,
+  onEmbyItemMutated,
+  onEmbyItemDeleted,
 }: HistoryDetailDrawerProps) {
   const open = item !== null || (embyItem !== null && embyItem !== undefined);
+  const [subModalOpen, setSubModalOpen] = useState(false);
+  const subModalOpenRef = useRef(subModalOpen);
+  subModalOpenRef.current = subModalOpen;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setSubModalOpen(false);
+      return;
+    }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCloseRef.current();
+      if (e.key === 'Escape' && !subModalOpenRef.current) {
+        onCloseRef.current();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -1549,7 +2007,9 @@ export function HistoryDetailDrawer({
   return createPortal(
     <div
       className="overlay"
-      onClick={onClose}
+      onClick={() => {
+        if (!subModalOpenRef.current) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label={heading}
@@ -1572,6 +2032,9 @@ export function HistoryDetailDrawer({
             onItemUpdated={onItemUpdated}
             onSelectActor={onSelectActor}
             onRequestClose={onClose}
+            onEmbyItemMutated={onEmbyItemMutated}
+            onEmbyItemDeleted={onEmbyItemDeleted}
+            onModalOpenChange={setSubModalOpen}
             testId="history-detail-drawer"
           />
         </div>

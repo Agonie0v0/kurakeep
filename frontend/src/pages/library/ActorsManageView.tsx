@@ -11,6 +11,7 @@ import {
   Search,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -50,7 +51,12 @@ const AVATAR_SCRAPE_PROVIDERS: ReadonlyArray<{
   { id: 'avbase', label: 'AVBASE（可选·部分网络可能 403）' },
 ];
 
-type ActorAvatarFilter = '' | 'missing_avatar' | 'has_avatar' | 'male_candidate';
+type ActorAvatarFilter =
+  | ''
+  | 'missing_avatar'
+  | 'has_avatar'
+  | 'male_candidate'
+  | 'zero_media';
 
 function EditorAvatarPreview({
   actorId,
@@ -164,13 +170,31 @@ function ActorAvatar({
 function embySyncBadge(status?: string) {
   switch (status) {
     case 'synced':
-      return <Badge variant="ok">Emby 已同步</Badge>;
+      return (
+        <Badge variant="ok">
+          <span title="已与 Emby 同步头像与简介">Emby 已同步</span>
+        </Badge>
+      );
     case 'not_found':
-      return <Badge variant="warn">Emby 未匹配</Badge>;
+      return (
+        <Badge variant="warn">
+          <span title="Emby 中暂未查到该演员（Emby 仅会在扫入其参演影片且 NFO 包含该演员后创建人物条目）；可在 Emby 扫库后点击「推送 Emby」重试">
+            Emby 未匹配
+          </span>
+        </Badge>
+      );
     case 'failed':
-      return <Badge variant="danger">同步失败</Badge>;
+      return (
+        <Badge variant="danger">
+          <span title="上次同步至 Emby 失败，可点击「推送 Emby」重试">同步失败</span>
+        </Badge>
+      );
     default:
-      return <Badge>待同步</Badge>;
+      return (
+        <Badge>
+          <span title="尚未推送至 Emby，可点击卡片上的「推送 Emby」立即同步">待同步</span>
+        </Badge>
+      );
   }
 }
 
@@ -271,6 +295,7 @@ export function ActorsManageView({
   const [editingSavedAvatarUrl, setEditingSavedAvatarUrl] = useState('');
   const [editingAvatarCache, setEditingAvatarCache] = useState('');
   const [scrapingSingleAvatar, setScrapingSingleAvatar] = useState(false);
+  const [syncingActorEmbyId, setSyncingActorEmbyId] = useState<number | null>(null);
   const [formBio, setFormBio] = useState('');
   const [formPhotos, setFormPhotos] = useState('');
   const [savingActor, setSavingActor] = useState(false);
@@ -315,6 +340,8 @@ export function ActorsManageView({
         return actors.filter((a) => Boolean(a.avatar_cache || a.avatar_url));
       case 'male_candidate':
         return actors.filter((a) => Boolean(a.is_male_candidate));
+      case 'zero_media':
+        return actors.filter((a) => (a.media_count ?? 0) === 0);
       default:
         return actors;
     }
@@ -601,6 +628,57 @@ export function ActorsManageView({
       if (seq === editDetailSeqRef.current) {
         setScrapingSingleAvatar(false);
       }
+    }
+  };
+
+  const handleSyncSingleActorEmby = async (actorId: number, actorName: string) => {
+    if (syncingActorEmbyId !== null) return;
+    setSyncingActorEmbyId(actorId);
+    try {
+      const res = await api.syncSingleActorEmby(actorId, true);
+      if (res.actor) {
+        setActors((prev) =>
+          prev.map((a) =>
+            a.id === actorId
+              ? {
+                  ...a,
+                  emby_person_id: res.actor.emby_person_id,
+                  emby_sync_status: res.actor.emby_sync_status,
+                  emby_synced_at: res.actor.emby_synced_at,
+                  avatar_cache: res.actor.avatar_cache || a.avatar_cache,
+                  bio: res.actor.bio || a.bio,
+                }
+              : a,
+          ),
+        );
+        setEditingDetail((prev) =>
+          prev && prev.id === actorId
+            ? {
+                ...prev,
+                emby_person_id: res.actor.emby_person_id,
+                emby_sync_status: res.actor.emby_sync_status,
+                emby_synced_at: res.actor.emby_synced_at,
+                avatar_cache: res.actor.avatar_cache || prev.avatar_cache,
+                bio: res.actor.bio || prev.bio,
+              }
+            : prev,
+        );
+      }
+      if (res.status === 'synced') {
+        setAvatarBust((b) => b + 1);
+        toast.success(`已同步「${actorName}」至 Emby`, res.message || undefined);
+      } else if (res.status === 'not_found') {
+        toast.warning(`Emby 中未匹配到「${actorName}」`, res.message || undefined);
+      } else {
+        toast.error(`推送「${actorName}」至 Emby 失败`, res.message || undefined);
+      }
+    } catch (err) {
+      toast.error(
+        `推送「${actorName}」至 Emby 失败`,
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setSyncingActorEmbyId(null);
     }
   };
 
@@ -959,6 +1037,7 @@ export function ActorsManageView({
           <option value="">全部演员</option>
           <option value="missing_avatar">缺失头像</option>
           <option value="has_avatar">已有头像</option>
+          <option value="zero_media">无关联影片 (0 部)</option>
           <option value="male_candidate">已知男优（可清理）</option>
         </select>
 
@@ -1366,7 +1445,7 @@ export function ActorsManageView({
                   </p>
                 ) : null}
 
-                <InlineRow gap="2" justify="between">
+                <InlineRow gap="1" justify="between" wrap>
                   {onSelectActorForLibrary ? (
                     <Button
                       size="sm"
@@ -1374,19 +1453,33 @@ export function ActorsManageView({
                       onClick={() => onSelectActorForLibrary(actor.name)}
                     >
                       <Film size={13} aria-hidden="true" />
-                      查看作品
+                      作品
                     </Button>
                   ) : (
                     <span />
                   )}
-                  <Button
-                    size="sm"
-                    onClick={() => void openEditModal(actor)}
-                    data-testid={`media-actor-edit-${actor.id}`}
-                  >
-                    <Pencil size={13} aria-hidden="true" />
-                    编辑详情
-                  </Button>
+                  <InlineRow gap="1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      loading={syncingActorEmbyId === actor.id}
+                      disabled={syncingActorEmbyId !== null}
+                      title="将该演员头像与简介立即同步推送至 Emby"
+                      onClick={() => void handleSyncSingleActorEmby(actor.id, actor.name)}
+                      data-testid={`media-actor-push-emby-${actor.id}`}
+                    >
+                      <Upload size={13} aria-hidden="true" />
+                      推送 Emby
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={() => void openEditModal(actor)}
+                      data-testid={`media-actor-edit-${actor.id}`}
+                    >
+                      <Pencil size={13} aria-hidden="true" />
+                      编辑
+                    </Button>
+                  </InlineRow>
                 </InlineRow>
               </div>
             );
@@ -1456,18 +1549,34 @@ export function ActorsManageView({
                     </div>
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  loading={scrapingSingleAvatar}
-                  disabled={savingActor || scrapingSingleAvatar}
-                  onClick={() => void handleScrapeSingleAvatar()}
-                  data-testid="media-actor-scrape-avatar-btn"
-                >
-                  <ImageIcon size={13} aria-hidden="true" />
-                  在线刮削头像
-                </Button>
+                <InlineRow gap="2" wrap>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={syncingActorEmbyId === editingId}
+                    disabled={savingActor || syncingActorEmbyId !== null}
+                    onClick={() =>
+                      void handleSyncSingleActorEmby(editingId, formName.trim() || '当前演员')
+                    }
+                    data-testid="media-actor-modal-push-emby-btn"
+                  >
+                    <Upload size={13} aria-hidden="true" />
+                    推送至 Emby
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={scrapingSingleAvatar}
+                    disabled={savingActor || scrapingSingleAvatar}
+                    onClick={() => void handleScrapeSingleAvatar()}
+                    data-testid="media-actor-scrape-avatar-btn"
+                  >
+                    <ImageIcon size={13} aria-hidden="true" />
+                    在线刮削头像
+                  </Button>
+                </InlineRow>
               </div>
             </div>
           ) : null}

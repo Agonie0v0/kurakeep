@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -157,6 +159,7 @@ type MediaFilter struct {
 	PageSize          int      `json:"page_size"`
 	RootID            int64    `json:"root_id"`
 	CategoryID        string   `json:"category_id"`
+	Folder            string   `json:"folder"`
 	Query             string   `json:"q"`
 	Actor             string   `json:"actor"`
 	Tag               string   `json:"tag"`
@@ -166,6 +169,14 @@ type MediaFilter struct {
 	MinRating         float64  `json:"min_rating"`
 	HasSubtitle       *bool    `json:"has_subtitle"`
 	Sort              string   `json:"sort,omitempty"`
+}
+
+// MediaFolderSummary summarizes media items grouped by normalized target_dir.
+type MediaFolderSummary struct {
+	Path       string `json:"path"`
+	Name       string `json:"name"`
+	CategoryID string `json:"category_id,omitempty"`
+	Count      int    `json:"count"`
 }
 
 // MissingAssetSummary aggregates counts of items missing each asset kind.
@@ -1214,6 +1225,18 @@ func buildMediaWhere(f MediaFilter) (string, []any) {
 		clauses = append(clauses, `m.category_id = ?`)
 		args = append(args, cat)
 	}
+	if folder := normalizeMigrationPath(f.Folder); folder != "" {
+		lowerDir := strings.ToLower(folder)
+		trimmedDir := strings.TrimRight(lowerDir, "/")
+		if trimmedDir == "" {
+			trimmedDir = "/"
+		}
+		clauses = append(clauses, `(
+			(LOWER(REPLACE(TRIM(m.target_dir), '\', '/')) = '/' AND ? = '/') OR
+			LOWER(RTRIM(REPLACE(TRIM(m.target_dir), '\', '/'), '/')) = ?
+		)`)
+		args = append(args, lowerDir, trimmedDir)
+	}
 	if q := strings.TrimSpace(f.Query); q != "" {
 		pat := "%" + escapeLike(q) + "%"
 		clauses = append(clauses, `(m.number LIKE ? ESCAPE '\' OR m.original_number LIKE ? ESCAPE '\' OR m.title LIKE ? ESCAPE '\' OR m.original_title LIKE ? ESCAPE '\' OR m.translated_title LIKE ? ESCAPE '\' OR m.target_dir LIKE ? ESCAPE '\')`)
@@ -1301,6 +1324,102 @@ func buildMediaWhere(f MediaFilter) (string, []any) {
 		return "", args
 	}
 	return "WHERE " + strings.Join(clauses, " AND "), args
+}
+
+// ListMediaFolders groups indexed media_items by normalized target_dir with optional category_id and root_id filters.
+func (d *DB) ListMediaFolders(ctx context.Context, categoryID string, rootID int64) ([]MediaFolderSummary, error) {
+	clauses := []string{`TRIM(m.target_dir) <> ''`}
+	args := make([]any, 0, 2)
+	if cat := strings.ToLower(strings.TrimSpace(categoryID)); cat != "" {
+		clauses = append(clauses, `m.category_id = ?`)
+		args = append(args, cat)
+	}
+	if rootID > 0 {
+		clauses = append(clauses, `m.root_id = ?`)
+		args = append(args, rootID)
+	}
+
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	rows, err := sqlDB.QueryContext(
+		ctx,
+		`SELECT m.target_dir, m.category_id, COUNT(*)
+		FROM media_items m
+		WHERE `+strings.Join(clauses, ` AND `)+`
+		GROUP BY m.target_dir, m.category_id`,
+		args...,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list media folders: %w", err)
+	}
+	defer rows.Close()
+
+	type folderAgg struct {
+		summary  MediaFolderSummary
+		mixedCat bool
+	}
+	byKey := make(map[string]*folderAgg)
+	for rows.Next() {
+		var (
+			rawDir string
+			cat    string
+			cnt    int
+		)
+		if err := rows.Scan(&rawDir, &cat, &cnt); err != nil {
+			return nil, fmt.Errorf("scan media folder: %w", err)
+		}
+		normDir := normalizeMigrationPath(rawDir)
+		if normDir == "" {
+			continue
+		}
+		if normDir != "/" {
+			normDir = strings.TrimRight(normDir, "/")
+		}
+		key := strings.ToLower(normDir)
+		cat = strings.ToLower(strings.TrimSpace(cat))
+		if agg, ok := byKey[key]; ok {
+			agg.summary.Count += cnt
+			if !agg.mixedCat && agg.summary.CategoryID != cat {
+				agg.mixedCat = true
+				agg.summary.CategoryID = ""
+			}
+			continue
+		}
+		name := normDir
+		if normDir != "/" {
+			name = path.Base(normDir)
+		}
+		byKey[key] = &folderAgg{
+			summary: MediaFolderSummary{
+				Path:       normDir,
+				Name:       name,
+				CategoryID: cat,
+				Count:      cnt,
+			},
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate media folders: %w", err)
+	}
+
+	out := make([]MediaFolderSummary, 0, len(byKey))
+	for _, agg := range byKey {
+		out = append(out, agg.summary)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out, nil
 }
 
 // UpdateMediaLockedFields updates locked_fields_json on a MediaItem.

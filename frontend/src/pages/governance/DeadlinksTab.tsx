@@ -15,9 +15,11 @@ import {
 } from '../../components/ui';
 import { api } from '../../lib/api';
 import { formatTimestamp } from '../../lib/format';
-import type { DeadlinksListResponse, HistoryItem } from '../../types/api';
+import type { DeadlinkScanScope, DeadlinksListResponse, HistoryItem } from '../../types/api';
 import { TypeBadge } from '../inbox/shared';
 import { getErrorMessage } from './shared';
+
+type DeadlinkBatchChoice = 'unchecked' | 'all' | '20' | '50' | '100' | '200';
 
 export interface DeadlinksTabProps {
   onCountChange?: (count: number) => void;
@@ -30,7 +32,7 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
 
   const [data, setData] = useState<DeadlinksListResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [batchLimit, setBatchLimit] = useState(20);
+  const [scanChoice, setScanChoice] = useState<DeadlinkBatchChoice>('unchecked');
   const [starting, setStarting] = useState(false);
   const [cleanTarget, setCleanTarget] = useState<HistoryItem | null>(null);
   const [cleaning, setCleaning] = useState(false);
@@ -72,7 +74,10 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
     if (starting || deadlinksTask.running) return;
     setStarting(true);
     try {
-      const snap = await api.startDeadlinksScan(batchLimit);
+      const scope: DeadlinkScanScope =
+        scanChoice === 'unchecked' || scanChoice === 'all' ? scanChoice : 'batch';
+      const limit = scope === 'batch' ? Number(scanChoice) : 0;
+      const snap = await api.startDeadlinksScan(limit, scope);
       deadlinksTask.adopt(snap);
       toast.info('已启动后台云盘检查', '可在当前页面查看进度，或自由切换其他页面');
     } catch (err) {
@@ -108,19 +113,27 @@ export function DeadlinksTab({ onCountChange }: DeadlinksTabProps) {
   return (
     <div className="stack" data-testid="gov-deadlinks-page">
       <div className="kk-bar">
-        <span className="t-meta tnum">{items.length} 条失效记录</span>
+        <div className="u-grid u-gap-1">
+          <span className="t-meta tnum">{items.length} 条失效记录</span>
+          <span className="t-meta">
+            核对已入库记录在云盘中是否仍然存在；点击「清理记录」仅移除数据库失效残留，不会删除云盘文件。
+          </span>
+        </div>
         <div className="kk-bar-group">
           <select
             className="input"
-            aria-label="单批检查上限"
-            value={batchLimit}
+            aria-label="云盘巡检范围"
+            data-testid="deadlinks-scan-scope"
+            value={scanChoice}
             disabled={deadlinksTask.running}
-            onChange={(e) => setBatchLimit(Number(e.target.value))}
+            onChange={(e) => setScanChoice(e.target.value as DeadlinkBatchChoice)}
           >
-            <option value={20}>每批 20 条</option>
-            <option value={50}>每批 50 条</option>
-            <option value={100}>每批 100 条</option>
-            <option value={200}>每批 200 条</option>
+            <option value="unchecked">全部未检查（推荐）</option>
+            <option value="all">全部记录</option>
+            <option value="20">每批 20 条（防风控）</option>
+            <option value="50">每批 50 条</option>
+            <option value="100">每批 100 条</option>
+            <option value="200">每批 200 条</option>
           </select>
           <Button
             variant="primary"

@@ -1957,8 +1957,93 @@ var (
 	epTrailBracketAdjNumRe   = regexp.MustCompile(`[》】」』）\)\]]\s*(\d{1,3})\s*$`)
 	epTrailSequelWordRe      = regexp.MustCompile(`(?:[\s._\-—–\(\[（【《]+)(续集|续篇|续|番外篇|番外|完结篇|完结|终章|终)[\)\]）】》]*\s*$`)
 	epTrailLetterRe          = regexp.MustCompile(`[\s._\-—–]+([A-Za-z])\s*$`)
+	epTrailEmptyBracketRe    = regexp.MustCompile(`(?:\s*[\(\[（【]\s*[\)\]）】])+\s*$`)
 	epTrailTechBracketRe     = regexp.MustCompile(`(?i)(?:\s*[\(\[（【]\s*(?:ai[^\)\]）】]*|(?:\d{3,4}[pi]|4k|8k|2k|60fps|120fps|hevc|x265|x264|hdr\d*|10bit|高清|超清|无水印|修复版?)(?:[\s._\-]*(?:\d{3,4}[pi]|4k|8k|2k|60fps|120fps|hevc|x265|x264|hdr\d*|10bit|高清|超清|无水印|修复版?))*)\s*[\)\]）】])+\s*$`)
 )
+
+var promoWrapperSubdirKeywords = []string{
+	"合集", "合辑", "福利", "自购", "流出", "未流出", "资源", "打包", "精选",
+}
+
+func sharedLeadingAlnumPrefixLen(a, b string) int {
+	ra := []rune(strings.ToLower(norm.NFKC.String(strings.TrimSpace(a))))
+	rb := []rune(strings.ToLower(norm.NFKC.String(strings.TrimSpace(b))))
+	n := len(ra)
+	if len(rb) < n {
+		n = len(rb)
+	}
+	i := 0
+	for i < n {
+		r := ra[i]
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'z')) {
+			break
+		}
+		if ra[i] != rb[i] {
+			break
+		}
+		i++
+	}
+	return i
+}
+
+func isPromoWrapperSubdir(chClean, gcClean string) bool {
+	if chClean == "" || gcClean == "" {
+		return false
+	}
+	simpClean := cleaner.ToSimplified(chClean)
+	if len([]rune(simpClean)) >= 12 {
+		for _, kw := range promoWrapperSubdirKeywords {
+			if strings.Contains(simpClean, kw) {
+				return true
+			}
+		}
+	}
+	return sharedLeadingAlnumPrefixLen(chClean, gcClean) >= 3
+}
+
+// collapsePassThroughSubdir safely collapses non-root pass-through wrapper directories that have
+// zero direct videos/subtitles and exactly one child directory:
+//   - Case 1: ch is a weak/generic wrapper -> drop ch and promote gc.
+//   - Case 2: gc is weak/generic or has the same normalized clean name as ch -> keep ch and absorb gc.
+//   - Case 3: ch is a verbose promo/collection wrapper (or shares >=3 leading ASCII alnum chars with gc)
+//     while gc has a meaningful non-weak name -> drop ch and promote gc.
+//   - Case 4: distinct short semantic two-level folders (e.g. 娜娜/睡衣特辑) -> keep untouched.
+func collapsePassThroughSubdir(
+	ch *cleanDirNode,
+	maxLen int,
+	opts cleanTreePlanOptions,
+) *cleanDirNode {
+	normSimp := opts.cfg.Words.NormalizeSimplified
+	for ch != nil && len(ch.videos) == 0 && len(ch.subtitles) == 0 && len(ch.children) == 1 {
+		gc := ch.children[0]
+		if isWeakCNSubdirName(ch.rawName, opts.cfg.Words, normSimp) {
+			ch = gc
+			continue
+		}
+		gcWeak := isWeakCNSubdirName(gc.rawName, opts.cfg.Words, normSimp)
+		chClean := sanitizeCNTitle(
+			cleanCNTitleWithAliases(ch.rawName, maxLen, opts.cfg.Words, opts.aliases, false, nil),
+			maxLen,
+		)
+		gcClean := sanitizeCNTitle(
+			cleanCNTitleWithAliases(gc.rawName, maxLen, opts.cfg.Words, opts.aliases, false, nil),
+			maxLen,
+		)
+		if gcWeak || (chClean != "" && normalizeCompactFold(chClean) == normalizeCompactFold(gcClean)) {
+			ch.videos = gc.videos
+			ch.subtitles = gc.subtitles
+			ch.children = gc.children
+			ch.childByLo = gc.childByLo
+			continue
+		}
+		if isPromoWrapperSubdir(chClean, gcClean) {
+			ch = gc
+			continue
+		}
+		break
+	}
+	return ch
+}
 
 func isWeakCNSubdirName(rawName string, words config.WordsConfig, normSimp bool) bool {
 	trimmed := strings.TrimSpace(rawName)
@@ -2194,8 +2279,12 @@ func extractSeriesEpisodeOrder(
 		}
 		return 2, serial.Order, true
 	}
-	ext := filepathExtLower(videoName)
-	stem := strings.TrimSuffix(strings.TrimSpace(videoName), ext)
+	trimmed := strings.TrimSpace(videoName)
+	ext := filepathExtLower(trimmed)
+	stem := trimmed
+	if ext != "" && len(trimmed) > len(ext) {
+		stem = trimmed[:len(trimmed)-len(ext)]
+	}
 	if stem == "" {
 		return 0, 0, false
 	}
@@ -2203,7 +2292,11 @@ func extractSeriesEpisodeOrder(
 	if words.NormalizeSimplified {
 		cleaned = cleaner.ToSimplified(cleaned)
 	}
-	// Strip trailing tech-only parentheses like "(AI增强4K)" so trailing numbers/parts remain visible.
+	// Strip media duration/size tags (e.g. "04分59秒", "109.12MB") and trailing tech-only parentheses
+	// like "(AI增强4K)" so trailing numbers/parts remain visible.
+	cleaned = cleaner.StripMediaMetaTags(cleaned)
+	cleaned = strings.TrimSpace(epTrailEmptyBracketRe.ReplaceAllString(cleaned, ""))
+	cleaned = strings.TrimRight(cleaned, " _-—–·•|/\\.")
 	cleaned = strings.TrimSpace(epTrailTechBracketRe.ReplaceAllString(cleaned, ""))
 	for _, re := range []*regexp.Regexp{epTrailParenNumRe, epTrailCJKSetRe, epTrailSepNumRe, epTrailCJKAttachedRe, epTrailBracketAdjNumRe} {
 		if m := re.FindStringSubmatch(cleaned); len(m) == 2 {
@@ -2786,9 +2879,13 @@ func planCleanDirectoryTree(
 			Aliases:             opts.aliases,
 		}
 
-		// 1. Resolve pre-existing video-bearing subfolders: infer weak/garbled folder names from
-		// internal videos (Requirement C.1) and merge duplicate-topic sibling subfolders (Requirement C.2).
+		// 1. Resolve pre-existing video-bearing subfolders: collapse safe pass-through wrapper shells,
+		// infer weak/garbled folder names from internal videos (Requirement C.1), and merge
+		// duplicate-topic sibling subfolders (Requirement C.2).
 		if len(node.children) > 0 {
+			for i, ch := range node.children {
+				node.children[i] = collapsePassThroughSubdir(ch, maxLen, opts)
+			}
 			sort.SliceStable(node.children, func(i, j int) bool {
 				return naturalNameLess(node.children[i].rawName, node.children[j].rawName)
 			})
@@ -2868,7 +2965,7 @@ func planCleanDirectoryTree(
 			si := cleaner.ParseSerialVideoWithOptions(v.entry.Name, opts.cfg.Words, opts.cfg.Words.NormalizeSimplified)
 			part := partMap[v.entry.Name]
 			hasKW := cleaner.HasMeaningfulKeyword(v.entry.Name, opts.cfg.Words, opts.cfg.Words.NormalizeSimplified)
-			gKey, gTitle, _ := cleaner.ExtractGroupKeyword(v.entry.Name, opts.cfg.Words, cleanOpts)
+			gKey, gTitle, gHadSuffix := cleaner.ExtractGroupKeyword(v.entry.Name, opts.cfg.Words, cleanOpts)
 			isSeriesEp := isFolderSeriesEpisode(v.entry.Name, normNode, normFullNode, opts.cfg.Words, cleanOpts)
 			isSelfFolder := (gKey != "" && (gKey == normNode || (normFullNode != "" && gKey == normFullNode))) || isSeriesEp
 			if gKey != "" && !isSelfFolder {
@@ -2879,7 +2976,7 @@ func planCleanDirectoryTree(
 			}
 			var epGroup, epOrd int
 			var hasEpOrd bool
-			if si.IsSerial || isSeriesEp {
+			if si.IsSerial || isSeriesEp || gHadSuffix {
 				epGroup, epOrd, hasEpOrd = extractSeriesEpisodeOrder(v.entry.Name, si, normNode, opts.cfg.Words)
 			}
 			classified[i] = cleanClassifiedVideo{

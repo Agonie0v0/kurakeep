@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { ArrowUp, FileArchive, FolderOpen, HardDrive, Inbox, RefreshCw, RotateCw } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowLeft, ArrowUp, FileArchive, FolderOpen, HardDrive, Inbox, RefreshCw, RotateCw, X } from 'lucide-react';
 import {
   ArchiveExtractModal,
   type ArchiveExtractTarget,
@@ -158,6 +159,8 @@ export function InboxPage({
   const toast = useToast();
   const { categories, getMeta } = useCategories();
   const isWide = useMediaQuery('(min-width: 1200px)');
+  const isMobileViewport = useMediaQuery('(max-width: 1023px)');
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [localTab, setLocalTab] = useState<InboxTabId>(() =>
     activeSubTab ?? activeTabProp ?? subRoute ?? (focusReviewId ? 'queue' : 'browse'),
   );
@@ -437,13 +440,75 @@ export function InboxPage({
 
   const handleSelectBrowse = (key: string, reveal?: boolean) => {
     setSelectedBrowseKey(key);
-    if (reveal) revealInspector();
+    if (isMobileViewport) {
+      setMobileInspectorOpen(true);
+    } else if (reveal) {
+      revealInspector();
+    }
   };
 
   const handleSelectReview = (id: number, reveal?: boolean) => {
     setSelectedReviewId(id);
-    if (reveal) revealInspector();
+    if (isMobileViewport) {
+      setMobileInspectorOpen(true);
+    } else if (reveal) {
+      revealInspector();
+    }
   };
+
+  useEffect(() => {
+    setMobileInspectorOpen(false);
+  }, [resolvedTab, isMobileViewport]);
+
+  useEffect(() => {
+    if (!mobileInspectorOpen || !isMobileViewport) return;
+    if (activeTab === 'queue') {
+      if (
+        !activeReviewItem ||
+        (selectedReviewId !== null &&
+          !queue.filteredQueueItems.some((it) => it.id === selectedReviewId))
+      ) {
+        setMobileInspectorOpen(false);
+        setSelectedReviewId(null);
+      }
+      return;
+    }
+    if (
+      !activeBrowseEntry ||
+      (selectedBrowseKey !== null &&
+        !browse.filteredBrowseItems.some((it) => it.source_key === selectedBrowseKey))
+    ) {
+      setMobileInspectorOpen(false);
+      setSelectedBrowseKey(null);
+    }
+  }, [
+    mobileInspectorOpen,
+    isMobileViewport,
+    activeTab,
+    activeReviewItem,
+    selectedReviewId,
+    queue.filteredQueueItems,
+    activeBrowseEntry,
+    selectedBrowseKey,
+    browse.filteredBrowseItems,
+  ]);
+
+  useEffect(() => {
+    if (!mobileInspectorOpen || !isMobileViewport) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmState !== null || blockTarget !== null || extractTarget !== null) return;
+      e.preventDefault();
+      setMobileInspectorOpen(false);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileInspectorOpen, isMobileViewport, confirmState, blockTarget, extractTarget]);
 
   const setDraft = (id: number, patch: Partial<DraftEdit>, fallback: DraftEdit) => {
     setDrafts((prev) => ({ ...prev, [id]: { ...(prev[id] ?? fallback), ...patch } }));
@@ -715,6 +780,9 @@ export function InboxPage({
         );
         if (!dryRun) {
           triggerApprovalSparkles();
+          if (isMobileViewport) {
+            setMobileInspectorOpen(false);
+          }
           if (browseKey) {
             browse.removeOrganized(new Set([targetItem.source_id]));
           }
@@ -869,6 +937,9 @@ export function InboxPage({
       );
       setBlockTarget(null);
       setBlockSourceInput('');
+      if (isMobileViewport) {
+        setMobileInspectorOpen(false);
+      }
       await Promise.all([
         queue.loadQueue(queue.queueStatus),
         syncReviewsAndCount(),
@@ -946,6 +1017,9 @@ export function InboxPage({
           );
           if (snap) {
             browse.setSelectedKeys(new Set());
+            if (isMobileViewport) {
+              setMobileInspectorOpen(false);
+            }
           }
         } else {
           const snap = await queue.handleBatchApproveReview(
@@ -1004,6 +1078,9 @@ export function InboxPage({
         await queue.handleDismissReviewOne(action.item);
       }
       setConfirmState(null);
+      if (isMobileViewport) {
+        setMobileInspectorOpen(false);
+      }
     } catch (err) {
       setConfirmError(err instanceof Error ? err.message : '操作失败');
     } finally {
@@ -1341,6 +1418,38 @@ export function InboxPage({
       .map((it) => it.id);
     const replanBusy = queue.batchAssignBusy || reviewBatchAssignTask.running;
 
+    const reviewInspectorPanel = item ? (
+      <InboxPreviewPanel
+        mode="review"
+        review={item}
+        draft={getDraftForReview(drafts, item, categories)}
+        busyAction={queue.reviewBusyMap[item.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
+        engineRunning={engineRunning}
+        availableProviders={scraperProviders}
+        onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
+        onRescrape={(override) => void handleRescrapeReview(item, override)}
+        onNavigateSettings={onNavigate ? () => onNavigate('organize', 'routes') : undefined}
+        onDryRun={() => void handleApproveReviewWithDraft(item, true)}
+        onLiveOrganize={(event) => {
+          captureApprovePoint(event);
+          const itemDraft = getDraftForReview(drafts, item, categories);
+          openConfirm({
+            kind: 'review-approve-one',
+            item,
+            hasPendingEdits:
+              hasPendingReviewEdits(item, itemDraft, categories) ||
+              reviewNeedsPlanBuild(item, itemDraft, categories),
+          });
+        }}
+        onDismiss={() => openConfirm({ kind: 'review-dismiss-one', item })}
+        onBlockSource={() => {
+          setBlockSourceInput('');
+          setBlockTarget(item);
+        }}
+        onRestore={() => void queue.handleRestoreReviewOne(item)}
+      />
+    ) : null;
+
     return (
       <div className="stitch-view">
         {embedded ? (
@@ -1441,7 +1550,7 @@ export function InboxPage({
           </div>
         </div>
 
-        <div className={item ? 'stitch-split-review' : undefined} data-testid="inbox-page">
+        <div className={item && !isMobileViewport ? 'stitch-split-review' : undefined} data-testid="inbox-page">
           <div id="inbox-workspace-panel-queue" role="tabpanel">
             <ReviewQueueList
               loading={queue.queueLoading}
@@ -1481,50 +1590,75 @@ export function InboxPage({
             />
           </div>
 
-          {item && <section
-            ref={inspectorRef}
-            className={`stitch-review-detail${isWide ? ' is-sticky' : ''}`}
-            data-testid="inbox-inspector"
-            aria-label="待确认审核工作台"
-          >
-            <header className="stitch-card-head-lined">
-              <h2 className="stitch-card-title trunc" title={inspectorTitle}>
-                {inspectorTitle}
-              </h2>
-              {inspectorBadge ? <Badge variant={inspectorBadge.variant}>{inspectorBadge.text}</Badge> : null}
-            </header>
+          {item && !isMobileViewport ? (
+            <section
+              ref={inspectorRef}
+              className={`stitch-review-detail${isWide ? ' is-sticky' : ''}`}
+              data-testid="inbox-inspector"
+              aria-label="待确认审核工作台"
+            >
+              <header className="stitch-card-head-lined">
+                <h2 className="stitch-card-title trunc" title={inspectorTitle}>
+                  {inspectorTitle}
+                </h2>
+                {inspectorBadge ? <Badge variant={inspectorBadge.variant}>{inspectorBadge.text}</Badge> : null}
+              </header>
 
-              <InboxPreviewPanel
-                mode="review"
-                review={item}
-                draft={getDraftForReview(drafts, item, categories)}
-                busyAction={queue.reviewBusyMap[item.id] || (bulkBusy || rescanBusy ? 'pending' : undefined)}
-                engineRunning={engineRunning}
-                availableProviders={scraperProviders}
-                onDraftChange={(patch, fallback) => setDraft(item.id, patch, fallback)}
-                onRescrape={(override) => void handleRescrapeReview(item, override)}
-                onNavigateSettings={onNavigate ? () => onNavigate('organize', 'routes') : undefined}
-                onDryRun={() => void handleApproveReviewWithDraft(item, true)}
-                onLiveOrganize={(event) => {
-                  captureApprovePoint(event);
-                  const itemDraft = getDraftForReview(drafts, item, categories);
-                  openConfirm({
-                    kind: 'review-approve-one',
-                    item,
-                    hasPendingEdits:
-                      hasPendingReviewEdits(item, itemDraft, categories) ||
-                      reviewNeedsPlanBuild(item, itemDraft, categories),
-                  });
-                }}
-                onDismiss={() => openConfirm({ kind: 'review-dismiss-one', item })}
-                onBlockSource={() => {
-                  setBlockSourceInput('');
-                  setBlockTarget(item);
-                }}
-                onRestore={() => void queue.handleRestoreReviewOne(item)}
-              />
-          </section>}
+              {reviewInspectorPanel}
+            </section>
+          ) : null}
         </div>
+
+        {isMobileViewport && mobileInspectorOpen && item && typeof document !== 'undefined'
+          ? createPortal(
+              <div
+                className="stitch-mobile-inspector-backdrop"
+                role="presentation"
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setMobileInspectorOpen(false);
+                }}
+              >
+                <section
+                  className="stitch-mobile-inspector-sheet"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="待确认审核详情"
+                  data-testid="inbox-inspector"
+                >
+                  <header className="stitch-mobile-inspector-head">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="u-shrink-0"
+                      onClick={() => setMobileInspectorOpen(false)}
+                    >
+                      <ArrowLeft size={15} aria-hidden="true" />
+                      返回列表
+                    </Button>
+                    <div className="stitch-mobile-inspector-title-wrap">
+                      <h2 className="stitch-mobile-inspector-title trunc" title={inspectorTitle}>
+                        {inspectorTitle}
+                      </h2>
+                      {inspectorBadge ? (
+                        <Badge variant={inspectorBadge.variant}>{inspectorBadge.text}</Badge>
+                      ) : null}
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="btn-icon u-shrink-0"
+                      aria-label="关闭审核详情"
+                      onClick={() => setMobileInspectorOpen(false)}
+                    >
+                      <X size={16} aria-hidden="true" />
+                    </Button>
+                  </header>
+                  {reviewInspectorPanel}
+                </section>
+              </div>,
+              document.body,
+            )
+          : null}
 
         <InboxSelectionBar
           activeTab="queue"
@@ -1962,23 +2096,76 @@ export function InboxPage({
           </div>
         </section>
 
-        <section
-          ref={inspectorRef}
-          className={`panel prism-glass-panel sticky${isWide ? ' is-scroll-pane' : ''}`}
-          data-testid="inbox-inspector"
-          aria-label="详情面板"
-        >
-          <header className="panel-head">
-            <div className="panel-title">
-              <h2 className="t-section trunc" title={inspectorTitle}>
-                {inspectorTitle}
-              </h2>
-            </div>
-            {inspectorBadge ? <Badge variant={inspectorBadge.variant}>{inspectorBadge.text}</Badge> : null}
-          </header>
-          {inspectorBody}
-        </section>
+        {!isMobileViewport ? (
+          <section
+            ref={inspectorRef}
+            className={`panel prism-glass-panel prism-inbox-inspector${isWide ? ' is-sticky' : ''}`}
+            data-testid="inbox-inspector"
+            aria-label="详情面板"
+          >
+            <header className="panel-head u-shrink-0">
+              <div className="panel-title">
+                <h2 className="t-section trunc" title={inspectorTitle}>
+                  {inspectorTitle}
+                </h2>
+              </div>
+              {inspectorBadge ? <Badge variant={inspectorBadge.variant}>{inspectorBadge.text}</Badge> : null}
+            </header>
+            {inspectorBody}
+          </section>
+        ) : null}
       </div>
+
+      {isMobileViewport && mobileInspectorOpen && activeBrowseEntry && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              className="stitch-mobile-inspector-backdrop"
+              role="presentation"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setMobileInspectorOpen(false);
+              }}
+            >
+              <section
+                className="stitch-mobile-inspector-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-label="条目详情"
+                data-testid="inbox-inspector"
+              >
+                <header className="stitch-mobile-inspector-head">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="u-shrink-0"
+                    onClick={() => setMobileInspectorOpen(false)}
+                  >
+                    <ArrowLeft size={15} aria-hidden="true" />
+                    返回列表
+                  </Button>
+                  <div className="stitch-mobile-inspector-title-wrap">
+                    <h2 className="stitch-mobile-inspector-title trunc" title={inspectorTitle}>
+                      {inspectorTitle}
+                    </h2>
+                    {inspectorBadge ? (
+                      <Badge variant={inspectorBadge.variant}>{inspectorBadge.text}</Badge>
+                    ) : null}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="btn-icon u-shrink-0"
+                    aria-label="关闭详情面板"
+                    onClick={() => setMobileInspectorOpen(false)}
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </Button>
+                </header>
+                {inspectorBody}
+              </section>
+            </div>,
+            document.body,
+          )
+        : null}
 
       <InboxSelectionBar
         activeTab="browse"

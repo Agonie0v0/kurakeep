@@ -21,6 +21,7 @@ import {
   Library,
   Play,
   RefreshCw,
+  ScanLine,
   Settings as SettingsIcon,
   Star,
   Tv,
@@ -32,6 +33,7 @@ import {
   MediaTile,
 } from '../../components/HistoryDetailDrawer';
 import { OpticVeil } from '../../components/OpticVeil';
+import { useToast } from '../../components/Toast';
 import {
   Button,
   Chip,
@@ -639,9 +641,11 @@ export function EmbyBrowserView({
   const [alphaFilter, setAlphaFilter] = useState<string>('');
   const [page, setPage] = useState<number>(1);
 
+  const toast = useToast();
   const [configured, setConfigured] = useState<boolean | null>(null);
   const [serverUrl, setServerUrl] = useState<string>('');
   const [views, setViews] = useState<EmbyLibraryView[]>([]);
+  const [scanningEmby, setScanningEmby] = useState<boolean>(false);
   const [selection, setSelection] = useState({ query, actorFilter });
   const onSummaryRef = useRef(onSummaryChange);
   onSummaryRef.current = onSummaryChange;
@@ -792,6 +796,32 @@ export function EmbyBrowserView({
     if (!parentId) return '';
     return views.find((v) => v.id === parentId)?.name ?? '';
   }, [views, parentId]);
+
+  const handleScanEmbyLibrary = useCallback(async () => {
+    if (scanningEmby) return;
+    const targetLibraryId = parentId.trim();
+    setScanningEmby(true);
+    try {
+      const res = await api.refreshEmbyLibrary(targetLibraryId || undefined);
+      if (targetLibraryId) {
+        toast.success(
+          '已触发 Emby 分库扫描刷新',
+          selectedViewName
+            ? `分库：${selectedViewName}`
+            : res.message || undefined,
+        );
+      } else {
+        toast.success('已触发 Emby 全库扫描刷新', res.message || undefined);
+      }
+    } catch (err) {
+      toast.error(
+        '触发 Emby 扫描失败',
+        err instanceof Error ? err.message : undefined,
+      );
+    } finally {
+      setScanningEmby(false);
+    }
+  }, [scanningEmby, parentId, selectedViewName, toast]);
 
   const sectionByViewId = useMemo(() => {
     const map = new Map<string, EmbyHomeSection>();
@@ -1497,106 +1527,129 @@ export function EmbyBrowserView({
             ) : null}
           </div>
 
-          {!isHomeMode ? (
+          {!isHomeMode || activeConfigured === true ? (
             <div className="emby-subbar-tools">
-              {actorFilter ? (
-                <button
-                  type="button"
-                  className="emby-actor-active-chip"
-                  aria-label={`清除演员筛选 ${actorFilter}`}
-                  data-testid="active-actor-chip"
-                  onClick={() => {
-                    onActorFilterChange('');
-                    setPage(1);
-                  }}
+              {!isHomeMode ? (
+                <>
+                  {actorFilter ? (
+                    <button
+                      type="button"
+                      className="emby-actor-active-chip"
+                      aria-label={`清除演员筛选 ${actorFilter}`}
+                      data-testid="active-actor-chip"
+                      onClick={() => {
+                        onActorFilterChange('');
+                        setPage(1);
+                      }}
+                    >
+                      <span>演员: {actorFilter}</span>
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  ) : null}
+
+                  {apiMode === 'movies' ? (
+                    <>
+                      <select
+                        className="input emby-filter-select"
+                        aria-label="观看与收藏筛选"
+                        data-testid="emby-status-filter"
+                        value={statusFilter}
+                        onChange={(e) => {
+                          setStatusFilter(e.target.value);
+                          setPage(1);
+                        }}
+                      >
+                        {WATCH_FILTER_OPTIONS.map((opt) => (
+                          <option key={opt.value || 'all'} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        className="input emby-filter-select"
+                        aria-label="按类型筛选"
+                        data-testid="emby-genre-filter"
+                        value={genre}
+                        disabled={genreResult.loading}
+                        onChange={(e) => {
+                          setGenre(e.target.value);
+                          setPage(1);
+                        }}
+                      >
+                        <option value="">{genreResult.loading ? '读取类型中…' : '全部类型'}</option>
+                        {genre && !genres.includes(genre) && <option value={genre}>{genre}</option>}
+                        {genres.map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                      {genreResult.error && (
+                        <Button size="sm" onClick={genreResult.reload}>
+                          重试读取类型
+                        </Button>
+                      )}
+                    </>
+                  ) : null}
+
+                  {mode !== 'actors' ? (
+                    <>
+                      <select
+                        className="input emby-filter-select"
+                        aria-label="排序字段"
+                        data-testid="emby-sort-select"
+                        value={sortBy}
+                        onChange={(e) => {
+                          setSortBy(e.target.value);
+                          setPage(1);
+                        }}
+                      >
+                        {SORT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <Button
+                        size="sm"
+                        aria-label={sortOrder === 'Descending' ? '切换为升序' : '切换为降序'}
+                        data-testid="emby-sort-order"
+                        onClick={() => {
+                          setSortOrder((o) => (o === 'Descending' ? 'Ascending' : 'Descending'));
+                          setPage(1);
+                        }}
+                      >
+                        {sortOrder === 'Descending' ? (
+                          <ArrowDownWideNarrow size={14} aria-hidden="true" />
+                        ) : (
+                          <ArrowUpNarrowWide size={14} aria-hidden="true" />
+                        )}
+                        {sortOrder === 'Descending' ? '降序' : '升序'}
+                      </Button>
+                    </>
+                  ) : null}
+                </>
+              ) : null}
+
+              {activeConfigured === true ? (
+                <Button
+                  size="sm"
+                  loading={scanningEmby}
+                  disabled={scanningEmby}
+                  data-testid="emby-scan-library-btn"
+                  aria-label={parentId ? '扫描当前 Emby 分库' : '扫描 Emby 媒体库'}
+                  title={
+                    parentId && selectedViewName
+                      ? `触发 Emby 扫描分库「${selectedViewName}」`
+                      : '触发 Emby 全库扫描刷新'
+                  }
+                  onClick={() => void handleScanEmbyLibrary()}
                 >
-                  <span>演员: {actorFilter}</span>
-                  <X size={12} aria-hidden="true" />
-                </button>
-              ) : null}
-
-              {apiMode === 'movies' ? (
-                <>
-                  <select
-                    className="input emby-filter-select"
-                    aria-label="观看与收藏筛选"
-                    data-testid="emby-status-filter"
-                    value={statusFilter}
-                    onChange={(e) => {
-                      setStatusFilter(e.target.value);
-                      setPage(1);
-                    }}
-                  >
-                    {WATCH_FILTER_OPTIONS.map((opt) => (
-                      <option key={opt.value || 'all'} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    className="input emby-filter-select"
-                    aria-label="按类型筛选"
-                    data-testid="emby-genre-filter"
-                    value={genre}
-                    disabled={genreResult.loading}
-                    onChange={(e) => {
-                      setGenre(e.target.value);
-                      setPage(1);
-                    }}
-                  >
-                    <option value="">{genreResult.loading ? '读取类型中…' : '全部类型'}</option>
-                    {genre && !genres.includes(genre) && <option value={genre}>{genre}</option>}
-                    {genres.map((g) => (
-                      <option key={g} value={g}>
-                        {g}
-                      </option>
-                    ))}
-                  </select>
-                  {genreResult.error && (
-                    <Button size="sm" onClick={genreResult.reload}>
-                      重试读取类型
-                    </Button>
-                  )}
-                </>
-              ) : null}
-
-              {mode !== 'actors' ? (
-                <>
-                  <select
-                    className="input emby-filter-select"
-                    aria-label="排序字段"
-                    data-testid="emby-sort-select"
-                    value={sortBy}
-                    onChange={(e) => {
-                      setSortBy(e.target.value);
-                      setPage(1);
-                    }}
-                  >
-                    {SORT_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-
-                  <Button
-                    size="sm"
-                    aria-label={sortOrder === 'Descending' ? '切换为升序' : '切换为降序'}
-                    data-testid="emby-sort-order"
-                    onClick={() => {
-                      setSortOrder((o) => (o === 'Descending' ? 'Ascending' : 'Descending'));
-                      setPage(1);
-                    }}
-                  >
-                    {sortOrder === 'Descending' ? (
-                      <ArrowDownWideNarrow size={14} aria-hidden="true" />
-                    ) : (
-                      <ArrowUpNarrowWide size={14} aria-hidden="true" />
-                    )}
-                    {sortOrder === 'Descending' ? '降序' : '升序'}
-                  </Button>
-                </>
+                  {!scanningEmby ? <ScanLine size={14} aria-hidden="true" /> : null}
+                  扫描 Emby 库
+                </Button>
               ) : null}
             </div>
           ) : null}

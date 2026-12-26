@@ -676,6 +676,9 @@ export function resolveNavRoute(
       if (tab === 'config') {
         return { page: 'strm', tab: 'config' };
       }
+      if (tab === 'files') {
+        return { page: 'strm', tab: 'files' };
+      }
       return { page: 'strm', tab: 'sync' };
     case 'gov-emby':
       return { page: 'maintenance', tab: 'emby' };

@@ -1471,3 +1471,94 @@ func TestExtractSeriesEpisode(t *testing.T) {
 		})
 	}
 }
+
+func TestStripMediaMetaTags(t *testing.T) {
+	words := config.DefaultWords()
+	opts := CleanOptions{NormalizeSimplified: true}
+
+	directCases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "duration mm分ss秒 and MB size",
+			in:   "91Tims 16 04分59秒 109.12MB",
+			want: "91Tims 16",
+		},
+		{
+			name: "duration hh小时mm分ss秒 and GB size",
+			in:   "91Tims 90 2小时58分03秒 1.41GB",
+			want: "91Tims 90",
+		},
+		{
+			name: "duration 1时mm分ss秒 and 1小时mm分",
+			in:   "合集 1时04分27秒 1小时10分 22分08秒 58分02秒",
+			want: "合集",
+		},
+		{
+			name: "traditional duration 1小時04分27秒",
+			in:   "合集 1小時04分27秒",
+			want: "合集",
+		},
+		{
+			name: "file size variants case and spaces",
+			in:   "视频 816.94MB 512KB 2.5TB 1.4 GB 109.12M 1.41G 512kb 1.5GiB 256MiB 64KiB 1TiB",
+			want: "视频",
+		},
+		{
+			name: "false positive protection - Chinese plot words and specs",
+			in:   "娜娜 一小时超长篇 18岁 3分钟 10秒内 5G 3G G杯 3M 170cm 5000元",
+			want: "娜娜 一小时超长篇 18岁 3分钟 10秒内 5G 3G G杯 3M 170cm 5000元",
+		},
+		{
+			name: "fallback keeps pure size unchanged",
+			in:   "109.12MB",
+			want: "109.12MB",
+		},
+		{
+			name: "fallback keeps pure duration unchanged",
+			in:   "04分59秒",
+			want: "04分59秒",
+		},
+		{
+			name: "fallback keeps pure duration plus size unchanged",
+			in:   "04分59秒 109.12MB",
+			want: "04分59秒 109.12MB",
+		},
+	}
+
+	for _, tc := range directCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := StripMediaMetaTags(tc.in); got != tc.want {
+				t.Errorf("StripMediaMetaTags(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	// Integration checks across CleanVideoNameWithOptions, CleanTitle, ExtractGroupKeyword, ExtractSeriesPrefix.
+	if got := CleanVideoNameWithOptions("91Tims 16 04分59秒 109.12MB.mov", 60, words, opts); got != "91Tims 16" {
+		t.Errorf("CleanVideoNameWithOptions(91Tims 16) = %q, want %q", got, "91Tims 16")
+	}
+	if got := CleanTitle("91Tims 90 2小时58分03秒 1.41GB.mp4", 60, words); got != "91Tims 90" {
+		t.Errorf("CleanTitle(91Tims 90) = %q, want %q", got, "91Tims 90")
+	}
+	if got := CleanVideoNameWithOptions("极品G杯学妹 5G直播 3分钟预告 10秒内高潮 3M胶带 一小时超长篇.mp4", 60, words, opts); got != "极品G杯学妹 5G直播 3分钟预告 10秒内高潮 3M胶带 一小时超长篇" {
+		t.Errorf("CleanVideoNameWithOptions(false-positive guard) = %q", got)
+	}
+
+	for _, raw := range []string{
+		"91Tims 16 04分59秒 109.12MB.mov",
+		"91Tims 90 2小时58分03秒 1.41GB.mp4",
+		"91Tims 109 1小时10分02秒 898.92MB.mp4",
+	} {
+		gKey, gTitle, hadTrail := ExtractGroupKeyword(raw, words, opts)
+		if gKey != "91tims" || gTitle != "91Tims" || !hadTrail {
+			t.Errorf("ExtractGroupKeyword(%q) = (%q, %q, %v), want (91tims, 91Tims, true)", raw, gKey, gTitle, hadTrail)
+		}
+	}
+
+	if pfx, ok := ExtractSeriesPrefix("91Tims 146 58分02秒 466.65MB.mp4", words, true); !ok || pfx != "91tims" {
+		t.Errorf("ExtractSeriesPrefix(91Tims 146) = (%q, %v), want (91tims, true)", pfx, ok)
+	}
+}

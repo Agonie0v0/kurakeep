@@ -8,12 +8,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
+	"github.com/go-chi/chi/v5"
 )
 
 func mountMediaEmbyTestServer(t *testing.T, env *testEnv) *httptest.Server {
@@ -542,5 +545,309 @@ func TestEmbyBrowseFoldersDetailGenresAndMaxWidth(t *testing.T) {
 	}
 	if resp, _ := doTestRequest(t, env.client, http.MethodGet, ts.URL+"/api/emby/items/missing-999/image/Primary?maxWidth=420", nil); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("missing image with maxWidth status=%d, want 404", resp.StatusCode)
+	}
+}
+
+func mountEmbyActionTestRouter(t *testing.T, srv *Server) *httptest.Server {
+	t.Helper()
+	r := chi.NewRouter()
+	r.Post("/api/emby/refresh", srv.handleRefreshEmbyLibrary)
+	r.Post("/api/emby/items/{id}/played", srv.handleSetEmbyItemPlayed)
+	r.Post("/api/emby/items/{id}/favorite", srv.handleSetEmbyItemFavorite)
+	r.Post("/api/emby/items/{id}/refresh", srv.handleRefreshEmbyItem)
+	r.Delete("/api/emby/items/{id}", srv.handleDeleteEmbyItem)
+	ts := httptest.NewServer(r)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func TestEmbyNativeActionHandlers(t *testing.T) {
+	env := setupTestEnv(t, "secret")
+	env.login(t, "secret")
+	actionTS := mountEmbyActionTestRouter(t, env.srv)
+
+	// 1. Unconfigured Emby returns 400 cleanly.
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPost, "/api/emby/refresh", nil},
+		{http.MethodPost, "/api/emby/items/item-1/played", map[string]any{"played": true}},
+		{http.MethodPost, "/api/emby/items/item-1/favorite", map[string]any{"favorite": true}},
+		{http.MethodPost, "/api/emby/items/item-1/refresh", nil},
+		{http.MethodDelete, "/api/emby/items/item-1", nil},
+	} {
+		resp, raw := doTestRequest(t, env.client, tc.method, actionTS.URL+tc.path, tc.body)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("unconfigured %s %s status=%d body=%s, want 400", tc.method, tc.path, resp.StatusCode, raw)
+		}
+	}
+
+	// 2. Setup mock Emby server tracking all action calls.
+	const embyTok = "emby-action-token"
+	var recorded []string
+	var lastRefreshItemQuery string
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != embyTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/Users":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"Id": "u-admin", "Name": "Admin", "Policy": map[string]any{"IsAdministrator": true}},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/Library/Refresh":
+			recorded = append(recorded, "POST /Library/Refresh")
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/Items/view-jav/Refresh":
+			recorded = append(recorded, "POST /Items/view-jav/Refresh?"+r.URL.RawQuery)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/Items/item-10/Refresh":
+			lastRefreshItemQuery = r.URL.RawQuery
+			recorded = append(recorded, "POST /Items/item-10/Refresh")
+			w.WriteHeader(http.StatusNoContent)
+		case r.URL.Path == "/Users/u-admin/PlayedItems/item-10":
+			recorded = append(recorded, r.Method+" /Users/u-admin/PlayedItems/item-10")
+			w.WriteHeader(http.StatusOK)
+		case r.URL.Path == "/Users/u-admin/FavoriteItems/item-10":
+			recorded = append(recorded, r.Method+" /Users/u-admin/FavoriteItems/item-10")
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodGet && r.URL.Path == "/Items" && r.URL.Query().Get("Ids") == "item-del-ok":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"TotalRecordCount": 1,
+				"Items": []map[string]any{{
+					"Id":   "item-del-ok",
+					"Name": "SSIS-001",
+					"Type": "Movie",
+					"Path": "/emby/jav/SSIS-001/SSIS-001.strm",
+				}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/Items" && r.URL.Query().Get("Ids") == "item-del-root":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"TotalRecordCount": 1,
+				"Items": []map[string]any{{
+					"Id":       "item-del-root",
+					"Name":     "JAV Root",
+					"Type":     "Folder",
+					"IsFolder": true,
+					"Path":     "/emby/jav",
+				}},
+			})
+		case r.Method == http.MethodDelete && r.URL.Path == "/Items/item-del-ok":
+			recorded = append(recorded, "DELETE /Items/item-del-ok")
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/Items/item-del-root":
+			recorded = append(recorded, "DELETE /Items/item-del-root")
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/Items/item-forbid":
+			w.WriteHeader(http.StatusForbidden)
+		case r.Method == http.MethodDelete && r.URL.Path == "/Items/item-ro":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("Read-only file system"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(embySrv.Close)
+
+	strmRoot := t.TempDir()
+	if resp, raw := doTestRequest(t, env.client, http.MethodPut, env.httpTS.URL+"/api/config", map[string]any{
+		"jav_library": "/jav",
+		"emby": map[string]any{
+			"enabled":  true,
+			"base_url": embySrv.URL,
+			"api_key":  embyTok,
+			"path_mappings": []map[string]string{
+				{"cloud_prefix": "/jav", "emby_prefix": "/emby/jav"},
+			},
+		},
+		"strm": map[string]any{
+			"enabled":     true,
+			"output_root": strmRoot,
+			"layout_mode": "preserve_category",
+		},
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 3. POST /api/emby/refresh (full + specific library)
+	resp, raw := doTestRequest(t, env.client, http.MethodPost, actionTS.URL+"/api/emby/refresh", nil)
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true {
+		t.Fatalf("POST /api/emby/refresh(full) status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doTestRequest(t, env.client, http.MethodPost, actionTS.URL+"/api/emby/refresh", map[string]any{"library_id": "view-jav"})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["ok"] != true {
+		t.Fatalf("POST /api/emby/refresh(view-jav) status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 4. POST /api/emby/items/{id}/played
+	resp, raw = doTestRequest(t, env.client, http.MethodPost, actionTS.URL+"/api/emby/items/item-10/played", map[string]any{"played": true})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["played"] != true {
+		t.Fatalf("played=true status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doTestRequest(t, env.client, http.MethodPost, actionTS.URL+"/api/emby/items/item-10/played", map[string]any{"played": false})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["played"] != false {
+		t.Fatalf("played=false status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 5. POST /api/emby/items/{id}/favorite
+	resp, raw = doTestRequest(t, env.client, http.MethodPost, actionTS.URL+"/api/emby/items/item-10/favorite", map[string]any{"favorite": true})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["favorite"] != true {
+		t.Fatalf("favorite=true status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doTestRequest(t, env.client, http.MethodPost, actionTS.URL+"/api/emby/items/item-10/favorite", map[string]any{"favorite": false})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["favorite"] != false {
+		t.Fatalf("favorite=false status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 6. POST /api/emby/items/{id}/refresh
+	resp, raw = doTestRequest(t, env.client, http.MethodPost, actionTS.URL+"/api/emby/items/item-10/refresh", map[string]any{
+		"replace_metadata": true,
+		"replace_images":   true,
+	})
+	if resp.StatusCode != http.StatusOK || decodeMap(t, raw)["item_id"] != "item-10" {
+		t.Fatalf("refresh item status=%d body=%s", resp.StatusCode, raw)
+	}
+	if !strings.Contains(lastRefreshItemQuery, "ReplaceAllMetadata=true") || !strings.Contains(lastRefreshItemQuery, "ReplaceAllImages=true") {
+		t.Fatalf("unexpected refresh item query: %q", lastRefreshItemQuery)
+	}
+
+	// 7. DELETE /api/emby/items/{id} error paths (403 forbidden & 502 read-only)
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/item-forbid", nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(raw), "允许删除媒体") {
+		t.Fatalf("forbidden delete status=%d body=%s", resp.StatusCode, raw)
+	}
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/item-ro", nil)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(raw), "挂载目录写权限") {
+		t.Fatalf("read-only delete status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	// 8. DELETE /api/emby/items/{id} full联动: Emby + KuraKeep history/media_items + local .strm + cloud source
+	ctx := context.Background()
+	cloudDir := env.ms.ensurePath("/jav/SSIS-001")
+	env.ms.addFile(cloudDir, "SSIS-001.mp4", 4096, 1700000000)
+
+	h := &db.HistoryItem{
+		Ts: 1700000100, MediaType: "jav", Action: "ingested",
+		OriginalName: "SSIS-001.mp4", JavNumber: "SSIS-001",
+		TargetDir: "/jav/SSIS-001", TargetDirID: cloudDir,
+		KeptFiles: []string{"SSIS-001.mp4"}, EmbyItemID: "item-del-ok",
+	}
+	if err := env.db.InsertHistory(ctx, h); err != nil {
+		t.Fatalf("InsertHistory: %v", err)
+	}
+	existingItems, err := env.db.FindMediaItemsByTargetDir(ctx, "/jav/SSIS-001")
+	if err != nil {
+		t.Fatalf("FindMediaItemsByTargetDir: %v", err)
+	}
+	var miID int64
+	if len(existingItems) > 0 {
+		miID = existingItems[0].ID
+	} else {
+		mi := &db.MediaItem{
+			ItemKey:     "jav:/jav/SSIS-001",
+			CategoryID:  "jav",
+			Title:       "SSIS-001",
+			Number:      "SSIS-001",
+			TargetDir:   "/jav/SSIS-001",
+			TargetDirID: cloudDir,
+			HistoryID:   h.ID,
+			EmbyItemID:  "item-del-ok",
+		}
+		if err := env.db.UpsertMediaItem(ctx, mi); err != nil {
+			t.Fatalf("UpsertMediaItem: %v", err)
+		}
+		miID = mi.ID
+	}
+
+	// Create corresponding local .strm file under strmRoot
+	localStrmDir := filepath.Join(strmRoot, "jav", "SSIS-001")
+	if err := os.MkdirAll(localStrmDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll strm: %v", err)
+	}
+	localStrmPath := filepath.Join(localStrmDir, "SSIS-001.strm")
+	if err := os.WriteFile(localStrmPath, []byte("http://example/play"), 0o644); err != nil {
+		t.Fatalf("WriteFile strm: %v", err)
+	}
+
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/item-del-ok", map[string]any{
+		"clean_kurakeep":      true,
+		"delete_cloud_source": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE item-del-ok status=%d body=%s", resp.StatusCode, raw)
+	}
+	var delResp struct {
+		OK              bool     `json:"ok"`
+		ItemID          string   `json:"item_id"`
+		EmbyDeleted     bool     `json:"emby_deleted"`
+		KuraKeepCleaned int      `json:"kurakeep_cleaned"`
+		CloudDeleted    bool     `json:"cloud_deleted"`
+		Warnings        []string `json:"warnings"`
+	}
+	if err := json.Unmarshal(raw, &delResp); err != nil {
+		t.Fatalf("decode delete response: %v", err)
+	}
+	if !delResp.OK || delResp.ItemID != "item-del-ok" || !delResp.EmbyDeleted || delResp.KuraKeepCleaned != 2 || !delResp.CloudDeleted {
+		t.Fatalf("unexpected delete response: %+v", delResp)
+	}
+
+	// Verify history marked deleted_emby, media_item deleted, local .strm removed, cloud dir removed.
+	gotHist, err := env.db.GetHistory(ctx, h.ID)
+	if err != nil || gotHist.Action != "deleted_emby" {
+		t.Fatalf("expected history action=deleted_emby, got %+v err=%v", gotHist, err)
+	}
+	if _, err := env.db.GetMediaItem(ctx, miID); err == nil {
+		t.Fatalf("expected media_item #%d to be deleted", miID)
+	}
+	if _, err := os.Stat(localStrmPath); !os.IsNotExist(err) {
+		t.Fatalf("expected local strm %s to be deleted, stat err=%v", localStrmPath, err)
+	}
+	if entries, _ := env.ms.ListDir(ctx, "/jav"); len(entries) != 0 {
+		t.Fatalf("expected cloud dir /jav/SSIS-001 to be deleted, remaining=%+v", entries)
+	}
+
+	// 9. Safety guard: attempting delete_cloud_source on library root (/jav) is blocked with warning!
+	env.ms.ensurePath("/jav")
+	resp, raw = doTestRequest(t, env.client, http.MethodDelete, actionTS.URL+"/api/emby/items/item-del-root?clean_kurakeep=false&delete_cloud_source=true", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE item-del-root status=%d body=%s", resp.StatusCode, raw)
+	}
+	delResp = struct {
+		OK              bool     `json:"ok"`
+		ItemID          string   `json:"item_id"`
+		EmbyDeleted     bool     `json:"emby_deleted"`
+		KuraKeepCleaned int      `json:"kurakeep_cleaned"`
+		CloudDeleted    bool     `json:"cloud_deleted"`
+		Warnings        []string `json:"warnings"`
+	}{}
+	if err := json.Unmarshal(raw, &delResp); err != nil {
+		t.Fatalf("decode root delete response: %v", err)
+	}
+	if !delResp.OK || !delResp.EmbyDeleted || delResp.CloudDeleted || len(delResp.Warnings) == 0 {
+		t.Fatalf("expected protected root cloud delete to be blocked with warning, got %+v", delResp)
+	}
+	if !strings.Contains(strings.Join(delResp.Warnings, ";"), "安全防护") {
+		t.Fatalf("expected safety warning, got %v", delResp.Warnings)
+	}
+
+	// Verify expected Emby API requests were issued.
+	for _, want := range []string{
+		"POST /Library/Refresh",
+		"POST /Users/u-admin/PlayedItems/item-10",
+		"DELETE /Users/u-admin/PlayedItems/item-10",
+		"POST /Users/u-admin/FavoriteItems/item-10",
+		"DELETE /Users/u-admin/FavoriteItems/item-10",
+		"POST /Items/item-10/Refresh",
+		"DELETE /Items/item-del-ok",
+	} {
+		if !slices.Contains(recorded, want) {
+			t.Fatalf("expected Emby call %q in %v", want, recorded)
+		}
 	}
 }

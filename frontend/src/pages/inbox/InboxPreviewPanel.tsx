@@ -182,7 +182,6 @@ export function InboxPreviewPanel({
   draft,
   busyAction,
   engineRunning,
-  mode = 'browse',
   availableProviders,
   onDraftChange,
   onRescrape,
@@ -1280,22 +1279,11 @@ export function InboxPreviewPanel({
     </>
   );
 
-  if (mode === 'review') {
-    return (
-      <>
-        <div className="stitch-review-detail-body">{bodyContent}</div>
-        <footer className="stitch-review-detail-foot">{footerActions}</footer>
-      </>
-    );
-  }
-
   return (
-    <div className="panel-body">
-      {bodyContent}
-      <InlineRow gap="2" justify="between" wrap className="u-pt-3 u-border-t">
-        {footerActions}
-      </InlineRow>
-    </div>
+    <>
+      <div className="stitch-review-detail-body">{bodyContent}</div>
+      <footer className="stitch-review-detail-foot">{footerActions}</footer>
+    </>
   );
 }
 
@@ -1363,233 +1351,206 @@ export function InboxUnscrapedInspector({
   );
 
   return (
-    <div className="panel-body">
-      <CoverArt
-        variant="banner"
-        code={code}
-        seed={entry.guess_number || entry.source_name}
-        alt={entry.source_name}
-        top={
-          <>
-            <span className="chip-on-art">{formatRouteLabel(categories, entry.route_hint)}</span>
-            <span className="chip-on-art">
-              {entry.is_dir ? '文件夹' : formatBytes(entry.size)}
-            </span>
-          </>
-        }
-      />
+    <>
+      <div className="stitch-review-detail-body">
+        <CoverArt
+          variant="banner"
+          code={code}
+          seed={entry.guess_number || entry.source_name}
+          alt={entry.source_name}
+          top={
+            <>
+              <span className="chip-on-art">{formatRouteLabel(categories, entry.route_hint)}</span>
+              <span className="chip-on-art">
+                {entry.is_dir ? '文件夹' : formatBytes(entry.size)}
+              </span>
+            </>
+          }
+        />
 
-      <Stack gap="1">
-        {isArchiveFile || dirHasArchive || guessSuffix || entry.settling ? (
-          <div className="row-title u-wrap">
-            {isArchiveFile ? (
-              <Badge variant="brand">压缩包</Badge>
-            ) : dirHasArchive ? (
-              <Badge variant="brand">含压缩包</Badge>
-            ) : null}
-            {guessSuffix ? (
-              <Badge variant={guessSuffix.variant}>
-                <span title={guessSuffix.title}>{guessSuffix.text}</span>
-              </Badge>
-            ) : null}
-            {entry.settling ? (
-              <Badge variant="warn">
-                <AlertTriangle size={11} aria-hidden="true" />
-                <span title="自动整理会等待静置期结束；手动预览与整理可直接操作">
-                  静置中 · 手动可操作
-                </span>
-              </Badge>
-            ) : null}
-          </div>
-        ) : null}
-        <div className="t-item u-break-word">
-          {entry.guess_clean_title || entry.source_name}
-        </div>
-        <div className="t-meta mono trunc" title={entry.source_name}>
-          {entry.source_name}
-          {entry.mtime > 0 ? ` · ${formatShortTime(entry.mtime)}` : ''}
-        </div>
-      </Stack>
-
-      <div className={isDismissed ? 'stitch-review-form-2' : 'stitch-review-form-3'}>
-        <label className="kk-field">
-          <span className="t-label">目标类型</span>
-          <select
-            className="input"
-            value={draft.type}
-            disabled={isBusy}
-            aria-label="媒体分类"
-            onChange={(e) => {
-              const nextType = e.target.value;
-              const nextMeta = getMeta(nextType);
-              const nextIsUnclassified = !nextType.trim();
-              const nextIsNumberScrape =
-                !nextIsUnclassified && isNumberScrapeCategory(nextMeta);
-              const nextIsClean = !nextIsUnclassified && nextMeta.pipeline === 'clean';
-              const autoTitle = (entry.guess_clean_title || '').trim();
-              const isRawTitle = matchesRawSourceName(draft.title, entry.source_name);
-              if (nextIsNumberScrape && (draft.title.trim() === autoTitle || isRawTitle)) {
-                onDraftChange({ type: nextType, title: '' }, draft);
-              } else if (nextIsClean && isRawTitle) {
-                onDraftChange({ type: nextType, title: autoTitle }, draft);
-              } else if (!nextIsUnclassified && !nextIsNumberScrape && !draft.title.trim() && autoTitle) {
-                onDraftChange({ type: nextType, title: autoTitle }, draft);
-              } else {
-                onDraftChange({ type: nextType }, draft);
-              }
-            }}
-          >
-            <option value="">待分类（未指定）</option>
-            {categories.map((cat) => (
-              <option key={cat.id} value={cat.id}>
-                {cat.name}
-                {cat.enabled ? '' : ' (已停用)'}
-              </option>
-            ))}
-            {draft.type && !categories.some((c) => c.id === draft.type) ? (
-              <option value={draft.type}>{draft.type}</option>
-            ) : null}
-          </select>
-        </label>
-
-        <label className="kk-field">
-          <span className="t-label">
-            {isNumberScrape ? '番号' : isTpdb ? '标题 / 搜索关键词' : '整理标题'}
-          </span>
-          {isNumberScrape ? (
-            <input
-              className="input mono"
-              type="text"
-              value={draft.number}
-              disabled={isBusy}
-              placeholder="如 ABP-123"
-              aria-label="手动番号"
-              onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !isBusy && !isDismissed) onPrepare();
-              }}
-            />
-          ) : (
-            <input
-              className="input"
-              type="text"
-              value={draft.title}
-              disabled={isBusy}
-              placeholder={
-                isTpdb
-                  ? '输入 TPDB 场景关键词'
-                  : isUnclassified
-                    ? '先选择目标分类或输入标题…'
-                    : catMeta.pipeline === 'clean'
-                      ? '留空自动清洗广告域名与片名，或输入自定义标题…'
-                      : `输入${catMeta.name}标题`
-              }
-              aria-label="手动标题"
-              onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !isBusy && !isDismissed) onPrepare();
-              }}
-            />
-          )}
-        </label>
-
-        {!isDismissed ? (
-          <div className="stitch-review-form-action">
-            <Button
-              className="u-w-full"
-              loading={busyAction === 'prepare'}
-              disabled={isBusy}
-              onClick={onPrepare}
-            >
-              预览
-            </Button>
-          </div>
-        ) : null}
-      </div>
-
-      <div className="kv">
-        <span className="t-label">{entry.is_dir ? '文件夹内容' : '来源位置'}</span>
-        <span className="kv-v mono">{entry.inbox_ref || '—'}</span>
-        {entry.is_dir ? (
-          childState?.loading ? (
-            <Skeleton size="title" width="70" />
-          ) : childState?.error ? (
-            <div className="t-meta">
-              {childState.error}{' '}
-              {onInspectChildren ? (
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => onInspectChildren(entry)}
-                >
-                  重试
-                </button>
+        <Stack gap="1">
+          {isArchiveFile || dirHasArchive || guessSuffix || entry.settling ? (
+            <div className="row-title u-wrap">
+              {isArchiveFile ? (
+                <Badge variant="brand">压缩包</Badge>
+              ) : dirHasArchive ? (
+                <Badge variant="brand">含压缩包</Badge>
+              ) : null}
+              {guessSuffix ? (
+                <Badge variant={guessSuffix.variant}>
+                  <span title={guessSuffix.title}>{guessSuffix.text}</span>
+                </Badge>
+              ) : null}
+              {entry.settling ? (
+                <Badge variant="warn">
+                  <AlertTriangle size={11} aria-hidden="true" />
+                  <span title="自动整理会等待静置期结束；手动预览与整理可直接操作">
+                    静置中 · 手动可操作
+                  </span>
+                </Badge>
               ) : null}
             </div>
-          ) : childState ? (
-            childState.items.length === 0 ? (
-              <span className="t-meta">空目录</span>
+          ) : null}
+          <div className="t-item u-break-word">
+            {entry.guess_clean_title || entry.source_name}
+          </div>
+          <div className="t-meta mono trunc" title={entry.source_name}>
+            {entry.source_name}
+            {entry.mtime > 0 ? ` · ${formatShortTime(entry.mtime)}` : ''}
+          </div>
+        </Stack>
+
+        <div className={isDismissed ? 'stitch-review-form-2' : 'stitch-review-form-3'}>
+          <label className="kk-field">
+            <span className="t-label">目标类型</span>
+            <select
+              className="input"
+              value={draft.type}
+              disabled={isBusy}
+              aria-label="媒体分类"
+              onChange={(e) => {
+                const nextType = e.target.value;
+                const nextMeta = getMeta(nextType);
+                const nextIsUnclassified = !nextType.trim();
+                const nextIsNumberScrape =
+                  !nextIsUnclassified && isNumberScrapeCategory(nextMeta);
+                const nextIsClean = !nextIsUnclassified && nextMeta.pipeline === 'clean';
+                const autoTitle = (entry.guess_clean_title || '').trim();
+                const isRawTitle = matchesRawSourceName(draft.title, entry.source_name);
+                if (nextIsNumberScrape && (draft.title.trim() === autoTitle || isRawTitle)) {
+                  onDraftChange({ type: nextType, title: '' }, draft);
+                } else if (nextIsClean && isRawTitle) {
+                  onDraftChange({ type: nextType, title: autoTitle }, draft);
+                } else if (!nextIsUnclassified && !nextIsNumberScrape && !draft.title.trim() && autoTitle) {
+                  onDraftChange({ type: nextType, title: autoTitle }, draft);
+                } else {
+                  onDraftChange({ type: nextType }, draft);
+                }
+              }}
+            >
+              <option value="">待分类（未指定）</option>
+              {categories.map((cat) => (
+                <option key={cat.id} value={cat.id}>
+                  {cat.name}
+                  {cat.enabled ? '' : ' (已停用)'}
+                </option>
+              ))}
+              {draft.type && !categories.some((c) => c.id === draft.type) ? (
+                <option value={draft.type}>{draft.type}</option>
+              ) : null}
+            </select>
+          </label>
+
+          <label className="kk-field">
+            <span className="t-label">
+              {isNumberScrape ? '番号' : isTpdb ? '标题 / 搜索关键词' : '整理标题'}
+            </span>
+            {isNumberScrape ? (
+              <input
+                className="input mono"
+                type="text"
+                value={draft.number}
+                disabled={isBusy}
+                placeholder="如 ABP-123"
+                aria-label="手动番号"
+                onChange={(e) => onDraftChange({ number: e.target.value }, draft)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !isBusy && !isDismissed) onPrepare();
+                }}
+              />
             ) : (
-              <Cluster gap="2" className="u-mt-1">
-                {childState.items.slice(0, 8).map((child) => (
-                  <span
-                    className="badge mono u-max-w-full"
-                    key={child.id || child.name}
-                    title={child.name}
-                  >
-                    <span className="trunc">{child.name}</span>
-                  </span>
-                ))}
-                {childState.items.length > 8 ? (
-                  <span className="badge">+{childState.items.length - 8}</span>
-                ) : null}
-              </Cluster>
-            )
-          ) : onInspectChildren ? (
-            <div>
-              <Button size="sm" variant="ghost" onClick={() => onInspectChildren(entry)}>
-                <FolderOpen aria-hidden="true" />
-                读取目录内容
+              <input
+                className="input"
+                type="text"
+                value={draft.title}
+                disabled={isBusy}
+                placeholder={
+                  isTpdb
+                    ? '输入 TPDB 场景关键词'
+                    : isUnclassified
+                      ? '先选择目标分类或输入标题…'
+                      : catMeta.pipeline === 'clean'
+                        ? '留空自动清洗广告域名与片名，或输入自定义标题…'
+                        : `输入${catMeta.name}标题`
+                }
+                aria-label="手动标题"
+                onChange={(e) => onDraftChange({ title: e.target.value }, draft)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !isBusy && !isDismissed) onPrepare();
+                }}
+              />
+            )}
+          </label>
+
+          {!isDismissed ? (
+            <div className="stitch-review-form-action">
+              <Button
+                className="u-w-full"
+                loading={busyAction === 'prepare'}
+                disabled={isBusy}
+                onClick={onPrepare}
+              >
+                预览
               </Button>
             </div>
-          ) : null
-        ) : null}
+          ) : null}
+        </div>
+
+        <div className="kv">
+          <span className="t-label">{entry.is_dir ? '文件夹内容' : '来源位置'}</span>
+          <span className="kv-v mono">{entry.inbox_ref || '—'}</span>
+          {entry.is_dir ? (
+            childState?.loading ? (
+              <Skeleton size="title" width="70" />
+            ) : childState?.error ? (
+              <div className="t-meta">
+                {childState.error}{' '}
+                {onInspectChildren ? (
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => onInspectChildren(entry)}
+                  >
+                    重试
+                  </button>
+                ) : null}
+              </div>
+            ) : childState ? (
+              childState.items.length === 0 ? (
+                <span className="t-meta">空目录</span>
+              ) : (
+                <Cluster gap="2" className="u-mt-1">
+                  {childState.items.slice(0, 8).map((child) => (
+                    <span
+                      className="badge mono u-max-w-full"
+                      key={child.id || child.name}
+                      title={child.name}
+                    >
+                      <span className="trunc">{child.name}</span>
+                    </span>
+                  ))}
+                  {childState.items.length > 8 ? (
+                    <span className="badge">+{childState.items.length - 8}</span>
+                  ) : null}
+                </Cluster>
+              )
+            ) : onInspectChildren ? (
+              <div>
+                <Button size="sm" variant="ghost" onClick={() => onInspectChildren(entry)}>
+                  <FolderOpen aria-hidden="true" />
+                  读取目录内容
+                </Button>
+              </div>
+            ) : null
+          ) : null}
+        </div>
       </div>
 
-      <InlineRow gap="2" justify="end" wrap className="u-mt-1">
-        {isDismissed ? (
-          <Button loading={busyAction === 'restore'} disabled={isBusy} onClick={onRestore}>
-            恢复待确认
-          </Button>
-        ) : (
-          <>
-            {onExtractArchive && (isArchiveFile || dirHasArchive) ? (
-              <Button
-                variant="secondary"
-                disabled={isBusy}
-                data-testid="inbox-inspector-extract-btn"
-                onClick={() =>
-                  onExtractArchive({
-                    parentRef: entry.inbox_ref,
-                    itemId: entry.source_id,
-                    itemName: entry.source_name,
-                    isDir: entry.is_dir,
-                    ...(entry.is_dir ? {} : { forceArchive: false }),
-                  })
-                }
-              >
-                <FileArchive size={14} aria-hidden="true" />
-                {entry.is_dir ? '解压目录内压缩包' : '解压压缩包'}
-              </Button>
-            ) : null}
+      <footer className="stitch-review-detail-foot">
+        <div className="u-flex u-items-center u-gap-2 u-wrap">
+          {!isDismissed ? (
             <Button
-              loading={busyAction === 'dry'}
-              disabled={isBusy || engineRunning}
-              onClick={onDryRun}
-            >
-              试运行
-            </Button>
-            <Button
+              size="sm"
               className="btn-danger"
               loading={busyAction === 'dismiss'}
               disabled={isBusy}
@@ -1597,17 +1558,62 @@ export function InboxUnscrapedInspector({
             >
               忽略
             </Button>
+          ) : null}
+        </div>
+
+        <div className="u-flex u-items-center u-gap-2 u-wrap">
+          {isDismissed ? (
             <Button
-              variant="primary"
-              loading={busyAction === 'live'}
-              disabled={isBusy || engineRunning}
-              onClick={onLiveOrganize}
+              size="sm"
+              loading={busyAction === 'restore'}
+              disabled={isBusy}
+              onClick={onRestore}
             >
-              开始整理
+              恢复待确认
             </Button>
-          </>
-        )}
-      </InlineRow>
-    </div>
+          ) : (
+            <>
+              {onExtractArchive && (isArchiveFile || dirHasArchive) ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={isBusy}
+                  data-testid="inbox-inspector-extract-btn"
+                  onClick={() =>
+                    onExtractArchive({
+                      parentRef: entry.inbox_ref,
+                      itemId: entry.source_id,
+                      itemName: entry.source_name,
+                      isDir: entry.is_dir,
+                      ...(entry.is_dir ? {} : { forceArchive: false }),
+                    })
+                  }
+                >
+                  <FileArchive size={14} aria-hidden="true" />
+                  {entry.is_dir ? '解压目录内压缩包' : '解压压缩包'}
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                loading={busyAction === 'dry'}
+                disabled={isBusy || engineRunning}
+                onClick={onDryRun}
+              >
+                试运行
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                loading={busyAction === 'live'}
+                disabled={isBusy || engineRunning}
+                onClick={onLiveOrganize}
+              >
+                开始整理
+              </Button>
+            </>
+          )}
+        </div>
+      </footer>
+    </>
   );
 }

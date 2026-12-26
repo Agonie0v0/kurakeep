@@ -1,5 +1,6 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { PreviewDialog } from './components/PreviewResults';
+import { GlobalVideoPlayerHost } from './pages/library/videoPlayerBus';
 import { AppShell } from './components/AppShell';
 import type { CommandItem } from './components/CommandPalette';
 import {
@@ -1105,6 +1106,7 @@ function AppContent() {
           </Suspense>
         </PageBoundary>
       )}
+      <GlobalVideoPlayerHost />
         </AppShell>
       </CategoryProvider>
     </DiagnosticsProvider>
