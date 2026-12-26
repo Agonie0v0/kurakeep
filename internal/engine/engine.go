@@ -1754,9 +1754,11 @@ func (e *Engine) executeStoragePlan(
 	}
 
 	var (
-		targetDirID string
-		seq         = 1
+		targetDirID      string
+		targetDirCreated bool
+		seq              = 1
 	)
+	dirCache := newTargetDirCache()
 	if mode == config.OrganizeModeInplace {
 		targetDirID = origParentID
 		if targetDirID == "" && len(plan.Moves) > 0 && isPathBased && strings.HasPrefix(plan.Moves[0].Source.ID, "/") {
@@ -1776,20 +1778,25 @@ func (e *Engine) executeStoragePlan(
 		e.updateStepProgress("organizing", fmt.Sprintf("准备目标目录: %s", plan.RelDir), 0, len(plan.Moves))
 		var createdActions []db.RunAction
 		var err error
-		targetDirID, createdActions, seq, err = ensureTargetDirWithActions(ctx, client, libDirID, plan.RelDir, pacer, runID, backend, 1)
+		targetDirID, createdActions, seq, err = ensureTargetDirWithCache(ctx, client, libDirID, plan.RelDir, pacer, runID, backend, 1, dirCache)
 		if err != nil {
 			res.Actions = append(res.Actions, createdActions...)
 			return res, err
 		}
 		res.TargetDirID = targetDirID
 		res.Actions = append(res.Actions, createdActions...)
-		if len(createdActions) > 0 {
+		targetDirCreated = len(createdActions) > 0
+		if targetDirCreated {
+			dirCache.created[targetDirID] = true
 			e.logf("INFO", logMod, runID, "已创建目标目录: %s (%d 级)", plan.TargetDir, len(createdActions))
 		}
 	}
 
 	// Pre-create any nested target subdirectories requested by plan.Moves (e.g. CN hierarchical bucketing).
 	subDirCreated := make(map[string]bool)
+	if targetDirCreated {
+		subDirCreated[targetDirID] = true
+	}
 	if mode != config.OrganizeModeInplace && hasNonEmptyMoveSubDir(plan.Moves) {
 		res.TargetSubDirIDs = make(map[string]string)
 		seenSubs := make(map[string]struct{})
@@ -1807,7 +1814,7 @@ func (e *Engine) executeStoragePlan(
 			uniqueSubs = append(uniqueSubs, sub)
 		}
 		for _, sub := range uniqueSubs {
-			subID, subActs, nextSeq, err := ensureTargetDirWithActions(ctx, client, targetDirID, sub, pacer, runID, backend, seq)
+			subID, subActs, nextSeq, err := ensureTargetDirWithCache(ctx, client, targetDirID, sub, pacer, runID, backend, seq, dirCache)
 			if err != nil {
 				res.Actions = append(res.Actions, subActs...)
 				return res, err
@@ -1815,7 +1822,7 @@ func (e *Engine) executeStoragePlan(
 			seq = nextSeq
 			res.Actions = append(res.Actions, subActs...)
 			res.TargetSubDirIDs[sub] = subID
-			if len(subActs) > 0 {
+			if len(subActs) > 0 || dirCache.created[subID] {
 				subDirCreated[subID] = true
 			}
 		}
@@ -2122,7 +2129,11 @@ func (e *Engine) executeStoragePlan(
 								postMoveID = mapped
 							}
 						}
-						items[idx].curID = postMoveID
+						nextCurID := postMoveID
+						if isDry && isPathBased && strings.HasPrefix(dstID, "/") {
+							nextCurID = joinBackendChildPath(dstID, curName)
+						}
+						items[idx].curID = nextCurID
 						items[idx].finalID = postMoveID
 						res.Actions = append(res.Actions, db.RunAction{
 							RunID:      runID,
@@ -2177,7 +2188,11 @@ func (e *Engine) executeStoragePlan(
 								}
 							}
 						}
-						items[idx].curID = postMoveID
+						nextCurID := postMoveID
+						if isDry && isPathBased && strings.HasPrefix(dstID, "/") {
+							nextCurID = joinBackendChildPath(dstID, curName)
+						}
+						items[idx].curID = nextCurID
 						items[idx].finalID = postMoveID
 						res.Actions = append(res.Actions, db.RunAction{
 							RunID:      runID,
@@ -2335,11 +2350,16 @@ func (e *Engine) executeStoragePlan(
 					postMoveID := curID
 					var moveMetaJSON string
 					if isPathBased && strings.HasPrefix(dstDirID, "/") {
-						expectedDst := joinBackendChildPath(dstDirID, m.Source.Name)
-						confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
-						postMoveID = confirmedDst
-						if confirmedDst == "" {
-							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+						if isDry {
+							postMoveID = ""
+							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, "预演模式未实际移动文件")
+						} else {
+							expectedDst := joinBackendChildPath(dstDirID, m.Source.Name)
+							confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
+							postMoveID = confirmedDst
+							if confirmedDst == "" {
+								moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+							}
 						}
 					}
 					if moveMetaJSON == "" && postMoveID != "" {
@@ -2361,6 +2381,9 @@ func (e *Engine) executeStoragePlan(
 					seq++
 
 					curID = postMoveID
+					if isDry && isPathBased && strings.HasPrefix(dstDirID, "/") {
+						curID = joinBackendChildPath(dstDirID, m.Source.Name)
+					}
 					e.updateStepProgress("organizing", fmt.Sprintf("重命名 %s (%d/%d)", m.TargetName, i+1, len(plan.Moves)), i+1, len(plan.Moves))
 					preRenID := curID
 					opPacer, err = transfer.before(ctx, curID, pacer, "重命名")
@@ -2443,11 +2466,16 @@ func (e *Engine) executeStoragePlan(
 					}
 					var moveMetaJSON string
 					if isPathBased && strings.HasPrefix(dstDirID, "/") {
-						expectedDst := joinBackendChildPath(dstDirID, m.TargetName)
-						confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
-						postMoveID = confirmedDst
-						if confirmedDst == "" {
-							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+						if isDry {
+							postMoveID = ""
+							moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, "预演模式未实际移动文件")
+						} else {
+							expectedDst := joinBackendChildPath(dstDirID, m.TargetName)
+							confirmedDst, reason := verifyMovedDestination(ctx, client, actualMoveDst, expectedDst, m.Source)
+							postMoveID = confirmedDst
+							if confirmedDst == "" {
+								moveMetaJSON = buildUnconfirmedMoveMeta(cfg, client, reason)
+							}
 						}
 					}
 					if moveMetaJSON == "" && postMoveID != "" {
@@ -2673,6 +2701,20 @@ func verifyBatchMovedDestination(
 	return normExpected, ""
 }
 
+type targetDirCache struct {
+	children map[string]string
+	listed   map[string]bool
+	created  map[string]bool
+}
+
+func newTargetDirCache() *targetDirCache {
+	return &targetDirCache{
+		children: make(map[string]string),
+		listed:   make(map[string]bool),
+		created:  make(map[string]bool),
+	}
+}
+
 func ensureTargetDirWithActions(
 	ctx context.Context,
 	client storage.Client,
@@ -2682,6 +2724,20 @@ func ensureTargetDirWithActions(
 	runID int64,
 	backend string,
 	startSeq int,
+) (string, []db.RunAction, int, error) {
+	return ensureTargetDirWithCache(ctx, client, parentID, relPath, pacer, runID, backend, startSeq, nil)
+}
+
+func ensureTargetDirWithCache(
+	ctx context.Context,
+	client storage.Client,
+	parentID string,
+	relPath string,
+	pacer *storage.Pacer,
+	runID int64,
+	backend string,
+	startSeq int,
+	cache *targetDirCache,
 ) (string, []db.RunAction, int, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -2697,7 +2753,7 @@ func ensureTargetDirWithActions(
 
 	curID := parentID
 	seq := startSeq
-	dryCreated := false
+	newlyCreated := cache != nil && cache.created[curID]
 	var actions []db.RunAction
 
 	for _, seg := range strings.Split(cleaned, "/") {
@@ -2705,7 +2761,16 @@ func ensureTargetDirWithActions(
 		if seg == "" || seg == "." || seg == ".." {
 			continue
 		}
-		if !dryCreated {
+		childKey := curID + "\x00" + seg
+		if cache != nil {
+			if cachedID, ok := cache.children[childKey]; ok && cachedID != "" {
+				curID = cachedID
+				newlyCreated = cache.created[curID]
+				continue
+			}
+		}
+		skipList := newlyCreated || (cache != nil && (cache.created[curID] || cache.listed[curID]))
+		if !skipList {
 			entries, err := client.ListDir(ctx, curID)
 			if err != nil {
 				var stopErr *storage.StopRunError
@@ -2714,15 +2779,23 @@ func ensureTargetDirWithActions(
 				}
 				return "", actions, seq, &storage.StopRunError{Message: "检查目标目录失败: " + seg, Err: err}
 			}
+			if cache != nil {
+				cache.listed[curID] = true
+			}
 			foundID := ""
 			for _, ent := range entries {
-				if ent.IsDir && ent.Name == seg {
-					foundID = ent.ID
-					break
+				if ent.IsDir {
+					if cache != nil && ent.Name != "" && ent.ID != "" {
+						cache.children[curID+"\x00"+ent.Name] = ent.ID
+					}
+					if foundID == "" && ent.Name == seg {
+						foundID = ent.ID
+					}
 				}
 			}
 			if foundID != "" {
 				curID = foundID
+				newlyCreated = cache != nil && cache.created[curID]
 				continue
 			}
 		}
@@ -2742,10 +2815,12 @@ func ensureTargetDirWithActions(
 			Status:     "applied",
 		})
 		seq++
-		curID = nextID
-		if pacer != nil && pacer.DryRun {
-			dryCreated = true
+		if cache != nil {
+			cache.children[childKey] = nextID
+			cache.created[nextID] = true
 		}
+		curID = nextID
+		newlyCreated = true
 	}
 	return curID, actions, seq, nil
 }

@@ -720,13 +720,13 @@ func EnsureDir(ctx context.Context, c Client, parentID, relPath string, pacer *P
 	}
 
 	curID := parentID
-	dryCreated := false
+	createdParent := false
 	for _, seg := range strings.Split(cleaned, "/") {
 		seg = strings.TrimSpace(seg)
 		if seg == "" || seg == "." || seg == ".." {
 			continue
 		}
-		if !dryCreated {
+		if !createdParent {
 			entries, err := c.ListDir(ctx, curID)
 			if err != nil {
 				return "", wrapStopRun("检查目标目录失败: "+seg, err)
@@ -748,9 +748,10 @@ func EnsureDir(ctx context.Context, c Client, parentID, relPath string, pacer *P
 			return "", err
 		}
 		curID = nextID
-		if pacer != nil && pacer.DryRun {
-			dryCreated = true
-		}
+		// Once a directory segment is newly created (real or dry-run), it cannot contain
+		// existing children yet; skipping ListDir on subsequent segments avoids both dry-run
+		// NotFound failures and stale-cache GetSubFiles races on CloudDrive2.
+		createdParent = true
 	}
 	return curID, nil
 }

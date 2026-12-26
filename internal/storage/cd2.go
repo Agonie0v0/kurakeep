@@ -151,6 +151,10 @@ func (c *Cd2Client) ResolveDir(ctx context.Context, ref string) (string, error) 
 
 // ListDir invokes CloudDrive2 GetSubFiles server stream for dirID.
 func (c *Cd2Client) ListDir(ctx context.Context, dirID string) ([]Entry, error) {
+	return c.listDirWithRefresh(ctx, dirID, false)
+}
+
+func (c *Cd2Client) listDirWithRefresh(ctx context.Context, dirID string, forceRefresh bool) ([]Entry, error) {
 	if err := checkContextCanceled(ctx); err != nil {
 		return nil, err
 	}
@@ -169,7 +173,7 @@ func (c *Cd2Client) ListDir(ctx context.Context, dirID string) ([]Entry, error) 
 	if err != nil {
 		return nil, wrapCloudOpError("CD2 GetSubFiles 调用失败: "+dirPath, err)
 	}
-	if err := stream.SendMsg(&listSubFileRequest{Path: dirPath}); err != nil {
+	if err := stream.SendMsg(&listSubFileRequest{Path: dirPath, ForceRefresh: forceRefresh}); err != nil {
 		return nil, wrapCloudOpError("CD2 发送 GetSubFiles 请求失败: "+dirPath, err)
 	}
 	if err := stream.CloseSend(); err != nil {
@@ -248,15 +252,42 @@ func (c *Cd2Client) Mkdir(ctx context.Context, parentID, name string, pacer *Pac
 		return targetPath, nil
 	}
 
-	callCtx, cancel := c.callContext(ctx)
-	defer cancel()
-
-	req := createFolderRequest{
-		ParentPath: parentPath,
-		FolderName: name,
+	invokeCreate := func() (createFolderResult, error) {
+		callCtx, cancel := c.callContext(ctx)
+		defer cancel()
+		req := createFolderRequest{
+			ParentPath: parentPath,
+			FolderName: name,
+		}
+		var resp createFolderResult
+		err := c.conn.Invoke(callCtx, cd2MethodCreateFolder, &req, &resp)
+		return resp, err
 	}
-	var resp createFolderResult
-	if err := c.conn.Invoke(callCtx, cd2MethodCreateFolder, &req, &resp); err != nil {
+
+	resp, err := invokeCreate()
+	// CloudDrive2 can momentarily fail with NotFound when creating a child under a freshly
+	// created parent whose grandparent VFS cache has not refreshed yet. Force-refresh the
+	// grandparent listing once; only retry CreateFolder if the parent directory is confirmed present.
+	if parentPath != "/" &&
+		((err != nil && isCloudNotFoundError(err)) ||
+			(err == nil && resp.Result != nil && !resp.Result.Success && isCloudNotFoundMessage(resp.Result.ErrorMessage))) {
+		grandParent := path.Dir(parentPath)
+		parentBase := path.Base(parentPath)
+		if entries, rErr := c.listDirWithRefresh(ctx, grandParent, true); rErr == nil {
+			parentFound := false
+			for _, ent := range entries {
+				if ent.IsDir && ent.Name == parentBase {
+					parentFound = true
+					break
+				}
+			}
+			if parentFound {
+				resp, err = invokeCreate()
+			}
+		}
+	}
+
+	if err != nil {
 		if isCD2AlreadyExistsError(err) {
 			return c.verifyExistingCD2Dir(ctx, targetPath)
 		}

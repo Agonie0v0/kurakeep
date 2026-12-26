@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -823,4 +824,170 @@ func TestCNHierarchicalPack_MediaMetaTags_SeriesOrder_And_SafeShellCollapse(t *t
 			}
 		}
 	})
+}
+
+type trackingBatchStorage struct {
+	*batchMockStorage
+	listedDirs   []string
+	renamedIDs   []string
+	createdPairs []string
+	ops          []string
+}
+
+func (s *trackingBatchStorage) ListDir(ctx context.Context, dirID string) ([]storage.Entry, error) {
+	s.listedDirs = append(s.listedDirs, dirID)
+	s.ops = append(s.ops, "list:"+dirID)
+	return s.batchMockStorage.ListDir(ctx, dirID)
+}
+
+func (s *trackingBatchStorage) Mkdir(ctx context.Context, parentID, name string, pacer *storage.Pacer) (string, error) {
+	s.createdPairs = append(s.createdPairs, parentID+"|"+name)
+	s.ops = append(s.ops, "mkdir:"+parentID+"|"+name)
+	return s.batchMockStorage.Mkdir(ctx, parentID, name, pacer)
+}
+
+func (s *trackingBatchStorage) Rename(ctx context.Context, id, newName string, pacer *storage.Pacer) error {
+	s.renamedIDs = append(s.renamedIDs, id)
+	s.ops = append(s.ops, "rename:"+id)
+	return s.batchMockStorage.Rename(ctx, id, newName, pacer)
+}
+
+func TestCNHierarchicalPack_DryRunAndFreshDir_CD2AndP115(t *testing.T) {
+	const mb = int64(1024 * 1024)
+	ctx := t.Context()
+	now := time.Unix(1735000000, 0)
+	settled := now.Add(-2 * time.Hour).Unix()
+
+	for _, backend := range []string{config.BackendCD2, config.Backend115} {
+		for _, dryRun := range []bool{true, false} {
+			modeName := "real"
+			if dryRun {
+				modeName = "dry_run"
+			}
+			t.Run(backend+"_"+modeName, func(t *testing.T) {
+				database := newTestDB(t)
+				base := newBatchMockStorage(backend)
+				base.strictMissingDirs = true
+				ts := &trackingBatchStorage{batchMockStorage: base}
+
+				cnInbox := base.ensurePath("/inbox/cn")
+				base.ensurePath("/library/cn")
+
+				// Reproduce the exact #227 multi-subdir pack: www.98T.la@91Tims原版福利
+				// containing collapsed 288VIP + 91Tims series + nested shared prefix dirs.
+				packDir := base.addDir(cnInbox, "www.98T.la@91Tims原版福利", settled)
+				promoShell := base.addDir(packDir, "288米自购窗台啦啦加91未流出视频福利合集", settled)
+				vipDir := base.addDir(promoShell, "288VIP", settled)
+				base.addFile(vipDir, "01.mp4", 180*mb, settled)
+				base.addFile(vipDir, "02.mp4", 190*mb, settled)
+
+				seriesDir := base.addDir(packDir, "91Tims原版福利", settled)
+				base.addFile(seriesDir, "91Tims 16 04分59秒 109.12MB.mov", 109*mb, settled)
+				base.addFile(seriesDir, "91Tims 27 06分59秒 159.66MB.mp4", 159*mb, settled)
+
+				// Two distinct leaf dirs sharing the same intermediate folder "花絮" to verify
+				// no duplicate mkdir action is emitted for "花絮".
+				sharedParent := base.addDir(packDir, "花絮", settled)
+				subA := base.addDir(sharedParent, "彩蛋A", settled)
+				base.addFile(subA, "a.mp4", 120*mb, settled)
+				subB := base.addDir(sharedParent, "彩蛋B", settled)
+				base.addFile(subB, "b.mp4", 130*mb, settled)
+
+				cfg := config.DefaultConfig()
+				cfg.Backend = backend
+				cfg.CnInbox = "/inbox/cn"
+				cfg.CnLibrary = "/library/cn"
+				cfg.Engine.DryRun = dryRun
+				cfg.Engine.MinVideoMB = 50
+				cfg.Engine.SettleMinutes = 10
+				cfg.Engine.MaxOpsPerRun = 200
+				cfg.Cover.Enabled = false
+				cfg.Strm.Enabled = false
+				if backend == config.Backend115 {
+					cfg.Cookies115 = "UID=1001_A1_1; CID=2; SEID=3; KID=4"
+				} else {
+					cfg.Cd2Address = "127.0.0.1:19798"
+					cfg.Cd2Token = "tok"
+				}
+				if err := database.SaveConfig(ctx, cfg); err != nil {
+					t.Fatal(err)
+				}
+
+				eng := New(database, NewHub(),
+					WithStorageFactory(func(config.AppConfig) (storage.Client, error) { return ts, nil }),
+					WithNowFunc(func() time.Time { return now }),
+					WithOpDelayOverride(0, 0),
+				)
+
+				rec, err := eng.RunOnce(ctx, nil, "manual")
+				if err != nil {
+					t.Fatalf("RunOnce(%s, %s) error = %v", backend, modeName, err)
+				}
+				if rec.CnCount != 1 || rec.ReviewCount != 0 {
+					t.Fatalf("expected CnCount=1 ReviewCount=0, got %+v", rec)
+				}
+
+				// Ensure ListDir was NEVER invoked on a freshly created target directory
+				// during directory preparation (nor at all in dry-run).
+				firstMkdirIdx, lastMkdirIdx := -1, -1
+				for i, op := range ts.ops {
+					if strings.HasPrefix(op, "mkdir:") {
+						if firstMkdirIdx == -1 {
+							firstMkdirIdx = i
+						}
+						lastMkdirIdx = i
+					}
+				}
+				if firstMkdirIdx == -1 {
+					t.Fatalf("expected mkdir ops, got none (ops=%v)", ts.ops)
+				}
+				for i := firstMkdirIdx; i <= lastMkdirIdx; i++ {
+					if strings.HasPrefix(ts.ops[i], "list:") {
+						t.Fatalf("ListDir must not be called on freshly created target dirs during mkdir phase: op=%q (window=%v)", ts.ops[i], ts.ops[firstMkdirIdx:lastMkdirIdx+1])
+					}
+				}
+				if dryRun {
+					for _, d := range ts.listedDirs {
+						if strings.Contains(d, "91Tims原版福利") && strings.Contains(d, "/library/cn/") {
+							t.Fatalf("dry-run must never ListDir non-existent target dir %q (all listed: %v)", d, ts.listedDirs)
+						}
+						if strings.HasPrefix(d, "dry-run:") {
+							t.Fatalf("ListDir must not be called on virtual dry-run dir %q", d)
+						}
+					}
+				}
+				// Ensure Rename was never called with an empty source ID (e.g. in moveFirst dry-run).
+				for _, id := range ts.renamedIDs {
+					if strings.TrimSpace(id) == "" {
+						t.Fatalf("Rename called with empty ID: %v", ts.renamedIDs)
+					}
+				}
+				// Ensure shared intermediate folder "花絮" was only created once.
+				huaxuCreates := 0
+				for _, pair := range ts.createdPairs {
+					if strings.HasSuffix(pair, "|花絮") {
+						huaxuCreates++
+					}
+				}
+				if huaxuCreates != 1 {
+					t.Fatalf("expected exactly 1 mkdir for shared parent 花絮, got %d (all: %v)", huaxuCreates, ts.createdPairs)
+				}
+
+				if dryRun {
+					// Dry-run must not mutate real storage at all.
+					if got := base.listChildrenByPath("/library/cn"); len(got) != 0 {
+						t.Fatalf("dry-run mutated /library/cn: %+v", got)
+					}
+				} else {
+					// Real run must land files in collapsed subdirectories cleanly.
+					if got := base.listChildrenByPath("/library/cn/91Tims原版福利/288VIP"); len(got) != 2 {
+						t.Fatalf("expected 2 videos in 288VIP, got %+v", got)
+					}
+					if got := base.listChildrenByPath("/library/cn/91Tims原版福利/91Tims原版福利"); len(got) != 2 {
+						t.Fatalf("expected 2 videos in 91Tims原版福利, got %+v", got)
+					}
+				}
+			})
+		}
+	}
 }
