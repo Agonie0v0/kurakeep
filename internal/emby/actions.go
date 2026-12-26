@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -177,6 +180,7 @@ func (c *Client) formatEmbyRespSnippet(raw string) string {
 	}
 
 	cleaned := embyHTMLTagRe.ReplaceAllString(trimmed, " ")
+	cleaned = html.UnescapeString(cleaned)
 	if c != nil {
 		cleaned = c.sanitize(cleaned)
 	}
@@ -218,7 +222,7 @@ func looksLikeUserContextDeleteError(status int, body string) bool {
 	if status != http.StatusBadRequest {
 		return false
 	}
-	lower := strings.ToLower(strings.TrimSpace(body))
+	lower := strings.ToLower(html.UnescapeString(strings.TrimSpace(body)))
 	if lower == "" {
 		return false
 	}
@@ -350,4 +354,54 @@ func (c *Client) DeleteItem(ctx context.Context, itemID string) error {
 		return bestErr
 	}
 	return errors.New("Emby 删除条目失败")
+}
+
+// OpenVideoStream opens a streaming HTTP response from Emby for direct playback or transcoding.
+// IMPORTANT: Uses a dedicated zero-Timeout HTTP transport/client bound only to ctx so long videos never time out at 15s!
+func (c *Client) OpenVideoStream(ctx context.Context, itemID string, transcode bool, seekSec float64, rangeHeader, ifRangeHeader string) (*http.Response, error) {
+	id, err := validateEmbyActionItemID(itemID, "条目 ID")
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkReady(); err != nil {
+		return nil, err
+	}
+
+	var endpoint string
+	if !transcode {
+		endpoint = c.opts.BaseURL + "/Videos/" + url.PathEscape(id) + "/stream?static=true"
+	} else {
+		endpoint = c.opts.BaseURL + "/Videos/" + url.PathEscape(id) + "/stream.mp4?VideoCodec=h264&AudioCodec=aac&AudioBitrate=192000&VideoBitrate=6000000"
+		if !math.IsNaN(seekSec) && !math.IsInf(seekSec, 0) && seekSec > 0 {
+			ticks := int64(seekSec * 10_000_000)
+			if ticks > 0 {
+				endpoint += "&StartTimeTicks=" + strconv.FormatInt(ticks, 10)
+			}
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("构造 Emby 视频流请求失败: %s", c.sanitizeError(err))
+	}
+	req.Header.Set("X-Emby-Token", c.opts.APIKey)
+	if !transcode {
+		if rng := strings.TrimSpace(rangeHeader); rng != "" {
+			req.Header.Set("Range", rng)
+		}
+		if ifRng := strings.TrimSpace(ifRangeHeader); ifRng != "" {
+			req.Header.Set("If-Range", ifRng)
+		}
+	}
+
+	streamClient := &http.Client{
+		Transport:     c.httpClient.Transport,
+		Timeout:       0,
+		CheckRedirect: c.httpClient.CheckRedirect,
+	}
+	resp, err := streamClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("连接 Emby 视频流失败: %s", c.sanitizeError(err))
+	}
+	return resp, nil
 }

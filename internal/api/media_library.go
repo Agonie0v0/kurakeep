@@ -1489,6 +1489,26 @@ func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.serveMediaItemStream(w, r, id)
+}
+
+func (s *Server) serveMediaItemStream(w http.ResponseWriter, r *http.Request, id int64) {
+	s.serveMediaItemStreamWithFallback(w, r, id, false)
+}
+
+func (s *Server) tryServeMediaItemStream(w http.ResponseWriter, r *http.Request, id int64) bool {
+	return s.serveMediaItemStreamWithFallback(w, r, id, true)
+}
+
+func canFallbackStreamResolveErr(err error) bool {
+	return errors.Is(err, library.ErrNotFound) ||
+		errors.Is(err, sql.ErrNoRows) ||
+		errors.Is(err, library.ErrStorageMismatch) ||
+		errors.Is(err, library.ErrIdentityConflict) ||
+		errors.Is(err, library.ErrUnsupported)
+}
+
+func (s *Server) serveMediaItemStreamWithFallback(w http.ResponseWriter, r *http.Request, id int64, allowFallback bool) bool {
 	q := r.URL.Query()
 	kind := strings.TrimSpace(q.Get("kind"))
 	transcode := parseQueryBool(q.Get("transcode"))
@@ -1506,70 +1526,79 @@ func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 		default:
 			w.Header().Set("Retry-After", "5")
 			writeError(w, http.StatusTooManyRequests, "当前转码并发数已达上限，请稍后再试")
-			return
+			return true
 		}
 	}
 
 	src, err := s.library.ResolveStream(r.Context(), id, kind, transcode)
 	if err != nil {
+		if allowFallback && canFallbackStreamResolveErr(err) {
+			return false
+		}
 		writeLibraryError(w, err)
-		return
+		return true
 	}
-	if src.DownloadSource == nil {
+	if src == nil || src.DownloadSource == nil {
+		if allowFallback {
+			return false
+		}
 		writeError(w, http.StatusNotFound, "找不到可播放的流媒体源")
-		return
+		return true
 	}
 
 	if transcode {
 		if rawURL := strings.TrimSpace(src.DownloadSource.URL); rawURL != "" {
 			if err := netguard.ValidateNoCloudMetadataURLWithDNS(r.Context(), rawURL); err != nil {
 				writeError(w, http.StatusBadRequest, err.Error())
-				return
+				return true
 			}
 		}
 		cmd, err := s.library.BuildFFmpegCommand(r.Context(), src.DownloadSource, true, seekSec)
 		if err != nil {
 			writeLibraryError(w, err)
-			return
+			return true
 		}
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
-			return
+			return true
 		}
 		if err := cmd.Start(); err != nil {
 			writeError(w, http.StatusInternalServerError, "启动转码进程失败: "+err.Error())
-			return
+			return true
 		}
 		w.Header().Set("Content-Type", "video/mp4")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.Copy(w, stdout)
 		_ = cmd.Wait()
-		return
+		return true
 	}
 
 	if lp := strings.TrimSpace(src.DownloadSource.LocalPath); lp != "" {
 		f, err := os.Open(lp)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
+				if allowFallback {
+					return false
+				}
 				writeError(w, http.StatusNotFound, "本地媒体文件不存在")
-				return
+				return true
 			}
 			writeError(w, http.StatusInternalServerError, err.Error())
-			return
+			return true
 		}
 		defer f.Close()
 		st, err := f.Stat()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
-			return
+			return true
 		}
 		if src.ContentType != "" {
 			w.Header().Set("Content-Type", src.ContentType)
 		}
 		http.ServeContent(w, r, src.FileName, st.ModTime(), f)
-		return
+		return true
 	}
 
 	doStreamRequest := func(dlSrc *storage.DownloadSource) (*http.Response, error) {
@@ -1598,13 +1627,13 @@ func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 	parsed, uerr := url.Parse(rawURL)
 	if uerr != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		writeError(w, http.StatusBadRequest, "不支持的流媒体协议")
-		return
+		return true
 	}
 
 	resp, err := doStreamRequest(src.DownloadSource)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
-		return
+		return true
 	}
 
 	shouldRetry := false
@@ -1620,22 +1649,22 @@ func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 		freshSrc, freshErr := s.library.ResolveStream(r.Context(), id, kind, transcode)
 		if freshErr != nil {
 			writeLibraryError(w, freshErr)
-			return
+			return true
 		}
 		if freshSrc == nil || freshSrc.DownloadSource == nil {
 			writeError(w, http.StatusNotFound, "找不到可播放的流媒体源")
-			return
+			return true
 		}
 		retryURL := strings.TrimSpace(freshSrc.DownloadSource.URL)
 		retryParsed, retryUErr := url.Parse(retryURL)
 		if retryUErr != nil || (retryParsed.Scheme != "http" && retryParsed.Scheme != "https") {
 			writeError(w, http.StatusBadRequest, "不支持的流媒体协议")
-			return
+			return true
 		}
 		retryResp, retryErr := doStreamRequest(freshSrc.DownloadSource)
 		if retryErr != nil {
 			writeError(w, http.StatusBadGateway, retryErr.Error())
-			return
+			return true
 		}
 		src = freshSrc
 		resp = retryResp
@@ -1652,6 +1681,134 @@ func (s *Server) handleStreamMediaItem(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
+	return true
+}
+
+func (s *Server) matchMediaItemForHistory(ctx context.Context, h *db.HistoryItem, items []db.MediaItem) int64 {
+	if h == nil || len(items) == 0 {
+		return 0
+	}
+	wantStems := make([]string, 0, len(h.KeptFiles)+1)
+	seenStem := make(map[string]struct{})
+	addStem := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		stem := stripFileExtLower(trimmed)
+		if stem == "" {
+			return
+		}
+		if _, dup := seenStem[stem]; dup {
+			return
+		}
+		seenStem[stem] = struct{}{}
+		wantStems = append(wantStems, stem)
+	}
+	for _, kf := range h.KeptFiles {
+		addStem(kf)
+	}
+	addStem(h.OriginalName)
+	if len(wantStems) == 0 {
+		return 0
+	}
+
+	var matchedID int64
+	matchedCount := 0
+	for _, it := range items {
+		files, _ := s.db.ListMediaFiles(ctx, it.ID)
+		hit := false
+		for _, stem := range wantStems {
+			if mediaItemMatchesEmbyHint(it, files, "", stem) {
+				hit = true
+				break
+			}
+		}
+		if hit {
+			matchedID = it.ID
+			matchedCount++
+		}
+	}
+	if matchedCount == 1 {
+		return matchedID
+	}
+	return 0
+}
+
+// handleStreamHistoryItem handles GET /api/history/{id}/stream.
+func (s *Server) handleStreamHistoryItem(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx := r.Context()
+	h, err := s.db.GetHistory(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeError(w, http.StatusNotFound, "历史记录不存在")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if h == nil {
+		writeError(w, http.StatusNotFound, "历史记录不存在")
+		return
+	}
+
+	triedIDs := make(map[int64]struct{}, 3)
+	tryItem := func(mediaID int64) bool {
+		if mediaID <= 0 {
+			return false
+		}
+		if _, tried := triedIDs[mediaID]; tried {
+			return false
+		}
+		triedIDs[mediaID] = struct{}{}
+		return s.tryServeMediaItemStream(w, r, mediaID)
+	}
+
+	if m, mErr := s.db.FindMediaItemByHistoryID(ctx, h.ID); mErr == nil && m != nil {
+		if tryItem(m.ID) {
+			return
+		}
+	}
+
+	embyID := strings.TrimSpace(h.EmbyItemID)
+	if embyID != "" {
+		if m, mErr := s.db.FindMediaItemByEmbyItemID(ctx, embyID); mErr == nil && m != nil {
+			if tryItem(m.ID) {
+				return
+			}
+		}
+	}
+
+	if targetDir := strings.TrimSpace(h.TargetDir); targetDir != "" {
+		if items, lErr := s.db.FindMediaItemsByTargetDir(ctx, targetDir); lErr == nil && len(items) > 0 {
+			if len(items) == 1 {
+				if tryItem(items[0].ID) {
+					return
+				}
+			} else if matchedID := s.matchMediaItemForHistory(ctx, h, items); matchedID > 0 {
+				if tryItem(matchedID) {
+					return
+				}
+			}
+		}
+	}
+
+	if embyID != "" {
+		if cfg, cfgErr := s.db.LoadConfig(ctx); cfgErr == nil {
+			cli := s.embyClientForConfig(cfg)
+			if cli.Configured() {
+				s.proxyEmbyVideoStream(w, r, cfg, cli, embyID)
+				return
+			}
+		}
+	}
+
+	writeError(w, http.StatusNotFound, "该入库记录暂无可播放的媒体源（可能尚未建库或已删除）")
 }
 
 func (s *Server) handleBackfillSummary(w http.ResponseWriter, r *http.Request) {

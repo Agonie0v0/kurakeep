@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Film, Play, RotateCw } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Film, Play, RotateCw } from 'lucide-react';
 import { Button, Callout, InlineRow, Modal, Segmented } from '../../components/ui';
-import { api, buildMediaStreamUrl } from '../../lib/api';
+import {
+  api,
+  buildEmbyStreamUrl,
+  buildHistoryStreamUrl,
+  buildMediaStreamUrl,
+} from '../../lib/api';
+import { safeExternalHref } from '../../lib/url';
 
 interface LoadedSubtitleTrack {
   id: number;
@@ -75,22 +81,48 @@ function isPreferredZhSubtitle(lang?: string, fileName?: string): boolean {
 
 export interface VideoPlayerModalProps {
   open: boolean;
-  itemId: number;
+  /** 媒体库索引条目 ID（默认 media 源；兼容旧调用） */
+  itemId?: number;
+  /** Emby 条目 ID（指定后走 /api/emby/items/{id}/stream） */
+  embyItemId?: string;
+  /** 入库历史记录 ID（指定后走 /api/history/{id}/stream） */
+  historyId?: number;
   title: string;
   initialKind?: 'feature' | 'trailer';
   hasTrailer?: boolean;
+  /** 可选外部 Emby 跳转地址（播放器工具栏保留“在 Emby 中打开”次级入口） */
+  externalEmbyUrl?: string;
   onClose: () => void;
 }
 
 export function VideoPlayerModal({
   open,
   itemId,
+  embyItemId,
+  historyId,
   title,
   initialKind = 'feature',
   hasTrailer = false,
+  externalEmbyUrl,
   onClose,
 }: VideoPlayerModalProps) {
-  const [kind, setKind] = useState<'feature' | 'trailer'>(initialKind);
+  const cleanEmbyId = embyItemId?.trim() || '';
+  const validHistoryId = typeof historyId === 'number' && historyId > 0 ? historyId : 0;
+  const validMediaId = typeof itemId === 'number' && itemId > 0 ? itemId : 0;
+  const sourceType: 'emby' | 'history' | 'media' | null = cleanEmbyId
+    ? 'emby'
+    : validHistoryId > 0
+      ? 'history'
+      : validMediaId > 0
+        ? 'media'
+        : null;
+  const isMediaSource = sourceType === 'media';
+  const showTrailerToggle = isMediaSource && hasTrailer;
+  const safeEmbyUrl = safeExternalHref(externalEmbyUrl);
+
+  const [kind, setKind] = useState<'feature' | 'trailer'>(
+    isMediaSource ? initialKind : 'feature',
+  );
   const [transcode, setTranscode] = useState(false);
   const [seekInput, setSeekInput] = useState('0');
   const [appliedSeek, setAppliedSeek] = useState(0);
@@ -100,12 +132,12 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     if (!open) return;
-    setKind(initialKind);
+    setKind(isMediaSource ? initialKind : 'feature');
     setTranscode(false);
     setSeekInput('0');
     setAppliedSeek(0);
     setStreamError('');
-  }, [open, itemId, initialKind]);
+  }, [open, validMediaId, cleanEmbyId, validHistoryId, isMediaSource, initialKind]);
 
   useEffect(() => {
     const revokeTracks = (urls: string[]) => {
@@ -118,7 +150,7 @@ export function VideoPlayerModal({
       }
     };
 
-    if (!open || !itemId) {
+    if (!open || !isMediaSource || validMediaId <= 0) {
       revokeTracks(trackUrlsRef.current);
       trackUrlsRef.current = [];
       setTracks([]);
@@ -128,7 +160,7 @@ export function VideoPlayerModal({
     let cancelled = false;
     void (async () => {
       try {
-        const listRes = await api.listMediaSubtitles(itemId);
+        const listRes = await api.listMediaSubtitles(validMediaId);
         if (cancelled) return;
         const candidates = (listRes.items ?? []).slice(0, 6);
         if (candidates.length === 0) {
@@ -138,7 +170,7 @@ export function VideoPlayerModal({
         const loaded = await Promise.all(
           candidates.map(async (sub) => {
             try {
-              const prev = await api.getMediaSubtitle(itemId, sub.id, 10000);
+              const prev = await api.getMediaSubtitle(validMediaId, sub.id, 10000);
               const rawText =
                 prev.text || (Array.isArray(prev.lines) ? prev.lines.join('\n') : '');
               if (!rawText.trim()) return null;
@@ -187,15 +219,44 @@ export function VideoPlayerModal({
       revokeTracks(trackUrlsRef.current);
       trackUrlsRef.current = [];
     };
-  }, [open, itemId]);
+  }, [open, isMediaSource, validMediaId]);
 
-  const src = open
-    ? buildMediaStreamUrl(itemId, {
-        kind,
-        transcode,
-        seek: transcode && appliedSeek > 0 ? appliedSeek : undefined,
-      })
-    : '';
+  const seekOpt = transcode && appliedSeek > 0 ? appliedSeek : undefined;
+  const src = !open
+    ? ''
+    : sourceType === 'emby'
+      ? buildEmbyStreamUrl(cleanEmbyId, {
+          transcode,
+          seek: seekOpt,
+        })
+      : sourceType === 'history'
+        ? buildHistoryStreamUrl(validHistoryId, {
+            transcode,
+            seek: seekOpt,
+          })
+        : sourceType === 'media'
+          ? buildMediaStreamUrl(validMediaId, {
+              kind,
+              transcode,
+              seek: seekOpt,
+            })
+          : '';
+
+  const sourceBadgeLabel =
+    sourceType === 'emby'
+      ? 'Emby 播放'
+      : sourceType === 'history'
+        ? '入库记录'
+        : '正片播放';
+
+  const modeSummaryLabel =
+    sourceType === 'emby'
+      ? 'Emby 播放'
+      : sourceType === 'history'
+        ? '入库记录'
+        : kind === 'trailer'
+          ? '预告片'
+          : '正片';
 
   const applySeek = () => {
     const val = Number(seekInput.trim() || '0');
@@ -220,7 +281,7 @@ export function VideoPlayerModal({
       <div className="u-grid u-gap-3">
         <InlineRow justify="between" wrap gap="2">
           <InlineRow gap="2" wrap>
-            {hasTrailer ? (
+            {showTrailerToggle ? (
               <Segmented
                 ariaLabel="播放源类型"
                 value={kind}
@@ -235,7 +296,7 @@ export function VideoPlayerModal({
                 ]}
               />
             ) : (
-              <span className="badge b-accent">正片播放</span>
+              <span className="badge b-accent">{sourceBadgeLabel}</span>
             )}
 
             <Segmented
@@ -248,33 +309,50 @@ export function VideoPlayerModal({
               }}
               options={[
                 { value: 'native', label: '原生直连 (Range)' },
-                { value: 'transcode', label: 'FFmpeg 兼容转码' },
+                { value: 'transcode', label: '转码兼容 (MP4)' },
               ]}
             />
           </InlineRow>
 
-          {transcode ? (
-            <InlineRow gap="2">
-              <label className="t-meta" htmlFor="media-player-seek">
-                起始秒数
-              </label>
-              <input
-                id="media-player-seek"
-                type="number"
-                min={0}
-                step={10}
-                className="input is-sm tnum"
-                style={{ width: '5.5rem' }}
-                value={seekInput}
-                onChange={(e) => setSeekInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') applySeek();
-                }}
-              />
-              <Button size="sm" onClick={applySeek}>
-                <Play size={13} aria-hidden="true" />
-                跳转
-              </Button>
+          {transcode || safeEmbyUrl ? (
+            <InlineRow gap="2" wrap>
+              {transcode ? (
+                <>
+                  <label className="t-meta" htmlFor="media-player-seek">
+                    起始秒数
+                  </label>
+                  <input
+                    id="media-player-seek"
+                    type="number"
+                    min={0}
+                    step={10}
+                    className="input is-sm tnum"
+                    style={{ width: '5.5rem' }}
+                    value={seekInput}
+                    onChange={(e) => setSeekInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') applySeek();
+                    }}
+                  />
+                  <Button size="sm" onClick={applySeek}>
+                    <Play size={13} aria-hidden="true" />
+                    跳转
+                  </Button>
+                </>
+              ) : null}
+
+              {safeEmbyUrl ? (
+                <a
+                  href={safeEmbyUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-sm"
+                  data-testid="player-open-emby"
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                  在 Emby 中打开
+                </a>
+              ) : null}
             </InlineRow>
           ) : null}
         </InlineRow>
@@ -295,7 +373,7 @@ export function VideoPlayerModal({
                   }}
                 >
                   <RotateCw size={13} aria-hidden="true" />
-                  切换为 FFmpeg 兼容转码
+                  切换为转码兼容 (MP4)
                 </Button>
               ) : undefined
             }
@@ -316,12 +394,12 @@ export function VideoPlayerModal({
             onError={() => {
               setStreamError(
                 transcode
-                  ? 'FFmpeg 转码流播放失败，请检查服务端 ffmpeg 与存储连接状态。'
-                  : '可能由于封装/编码不被当前浏览器支持（如 MKV/HEVC），建议切换为「FFmpeg 兼容转码」。',
+                  ? '转码兼容流播放失败，请检查服务端 ffmpeg 与存储连接状态。'
+                  : '可能由于封装/编码不被当前浏览器支持（如 MKV/HEVC），建议切换为「转码兼容 (MP4)」。',
               );
             }}
           >
-            {kind === 'feature'
+            {isMediaSource && kind === 'feature'
               ? tracks.map((t) => (
                   <track
                     key={t.id}
@@ -334,19 +412,25 @@ export function VideoPlayerModal({
                 ))
               : null}
           </video>
-        ) : null}
+        ) : (
+          <Callout tone="warn" icon={<AlertTriangle size={16} />} title="无法启动播放">
+            当前条目缺少可播放的媒体源标识。
+          </Callout>
+        )}
 
         <InlineRow justify="between" wrap gap="2" className="t-meta">
           <span>
-            播放模式：{kind === 'trailer' ? '预告片' : '正片'} ·{' '}
-            {transcode ? 'FFmpeg 兼容转码流' : '原生直连流 (Range)'}
+            播放模式：{modeSummaryLabel} ·{' '}
+            {transcode ? '转码兼容流 (MP4)' : '原生直连流 (Range)'}
           </span>
-          {kind === 'feature' ? (
+          {isMediaSource && kind === 'feature' ? (
             <span data-testid="media-player-subtitles-status">
               {tracks.length > 0
                 ? `已挂载外挂字幕 ${tracks.length} 条（可在播放器字幕菜单切换）`
                 : '暂无可用外挂字幕'}
             </span>
+          ) : !transcode ? (
+            <span>如遇无声或黑屏，可切换为「转码兼容 (MP4)」</span>
           ) : null}
         </InlineRow>
       </div>

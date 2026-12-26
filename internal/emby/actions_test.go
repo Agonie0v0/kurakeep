@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -431,4 +432,116 @@ func TestNotifyMediaUpdated(t *testing.T) {
 		gotBody.Updates[1].Path != "/media/国产" || gotBody.Updates[1].UpdateType != "Modified" {
 		t.Fatalf("unexpected media updates payload: %+v", gotBody.Updates)
 	}
+}
+
+func TestFormatEmbyRespSnippetHTMLUnescape(t *testing.T) {
+	const apiKey = "secret-emby-key-42"
+	c := NewClient(Options{Enabled: true, BaseURL: "http://127.0.0.1:8096", APIKey: apiKey})
+
+	got := c.formatEmbyRespSnippet("<p>Value cannot be null. (Parameter &#39;user&#39;) &amp; key=" + apiKey + "</p>")
+	want := "Value cannot be null. (Parameter 'user') & key=***"
+	if got != want {
+		t.Fatalf("formatEmbyRespSnippet = %q, want %q", got, want)
+	}
+
+	// Verify DeleteItem also decodes &#39;user&#39; and classifies ErrDeleteRequiresUserContext cleanly.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("Value cannot be null. (Parameter &#39;user&#39;)"))
+	}))
+	defer srv.Close()
+
+	c2 := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+	err := c2.DeleteItem(context.Background(), "item-entity-400")
+	if !errors.Is(err, ErrDeleteRequiresUserContext) {
+		t.Fatalf("expected ErrDeleteRequiresUserContext, got %v", err)
+	}
+	if strings.Contains(err.Error(), "&#39;") || !strings.Contains(err.Error(), "Parameter 'user'") {
+		t.Fatalf("expected decoded single quotes in error, got %v", err)
+	}
+}
+
+func TestOpenVideoStream(t *testing.T) {
+	const apiKey = "emby-stream-secret"
+
+	t.Run("direct stream forwards token, Range, and If-Range", func(t *testing.T) {
+		var gotPath, gotQuery, gotToken, gotRange, gotIfRange string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotQuery = r.URL.RawQuery
+			gotToken = r.Header.Get("X-Emby-Token")
+			gotRange = r.Header.Get("Range")
+			gotIfRange = r.Header.Get("If-Range")
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Content-Range", "bytes 0-3/10")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("0123"))
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		resp, err := c.OpenVideoStream(context.Background(), "vid-101", false, 0, "bytes=0-3", `"etag-1"`)
+		if err != nil {
+			t.Fatalf("OpenVideoStream(direct) error = %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+
+		if resp.StatusCode != http.StatusPartialContent || string(body) != "0123" {
+			t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, body)
+		}
+		if gotPath != "/Videos/vid-101/stream" || gotQuery != "static=true" {
+			t.Fatalf("unexpected request URL: %s?%s", gotPath, gotQuery)
+		}
+		if gotToken != apiKey || gotRange != "bytes=0-3" || gotIfRange != `"etag-1"` {
+			t.Fatalf("unexpected headers: token=%q range=%q ifRange=%q", gotToken, gotRange, gotIfRange)
+		}
+	})
+
+	t.Run("transcode stream sets codecs, StartTimeTicks, and omits Range", func(t *testing.T) {
+		var gotPath, gotQuery, gotRange string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Emby-Token") != apiKey {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			gotPath = r.URL.Path
+			gotQuery = r.URL.RawQuery
+			gotRange = r.Header.Get("Range")
+			w.Header().Set("Content-Type", "video/mp4")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("TRANSCODED"))
+		}))
+		defer srv.Close()
+
+		c := NewClient(Options{Enabled: true, BaseURL: srv.URL, APIKey: apiKey})
+		resp, err := c.OpenVideoStream(context.Background(), "vid-202", true, 30, "bytes=0-10", "")
+		if err != nil {
+			t.Fatalf("OpenVideoStream(transcode) error = %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+
+		if resp.StatusCode != http.StatusOK || string(body) != "TRANSCODED" {
+			t.Fatalf("unexpected response: status=%d body=%q", resp.StatusCode, body)
+		}
+		if gotPath != "/Videos/vid-202/stream.mp4" {
+			t.Fatalf("got path %q, want /Videos/vid-202/stream.mp4", gotPath)
+		}
+		for _, want := range []string{"VideoCodec=h264", "AudioCodec=aac", "AudioBitrate=192000", "VideoBitrate=6000000", "StartTimeTicks=300000000"} {
+			if !strings.Contains(gotQuery, want) {
+				t.Fatalf("query %q missing %q", gotQuery, want)
+			}
+		}
+		if gotRange != "" {
+			t.Fatalf("transcode request must not send Range header, got %q", gotRange)
+		}
+	})
+
+	t.Run("invalid itemID rejected", func(t *testing.T) {
+		c := NewClient(Options{Enabled: true, BaseURL: "http://127.0.0.1:8096", APIKey: apiKey})
+		if _, err := c.OpenVideoStream(context.Background(), "../bad", false, 0, "", ""); !errors.Is(err, ErrInvalidImageParam) {
+			t.Fatalf("expected ErrInvalidImageParam, got %v", err)
+		}
+	})
 }

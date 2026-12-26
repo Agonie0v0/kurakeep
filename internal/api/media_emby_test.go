@@ -17,6 +17,8 @@ import (
 	"github.com/Agonie0v0/kurakeep/internal/config"
 	"github.com/Agonie0v0/kurakeep/internal/db"
 	"github.com/Agonie0v0/kurakeep/internal/emby"
+	"github.com/Agonie0v0/kurakeep/internal/engine"
+	"github.com/Agonie0v0/kurakeep/internal/storage"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -61,8 +63,10 @@ func TestMediaEmbyAuthGuards(t *testing.T) {
 
 	for _, ep := range [][2]string{
 		{http.MethodPatch, "/api/history/1/meta"},
+		{http.MethodGet, "/api/history/1/stream"},
 		{http.MethodGet, "/api/emby/library"},
 		{http.MethodGet, "/api/emby/items/item-1/image/Primary"},
+		{http.MethodGet, "/api/emby/items/item-1/stream"},
 	} {
 		resp, _ := doTestRequest(t, env.client, ep[0], ts.URL+ep[1], nil)
 		if resp.StatusCode != http.StatusUnauthorized {
@@ -1544,8 +1548,8 @@ func TestEmbyDeleteFallbackManagedClosureAndCrossMountTail(t *testing.T) {
 		fbResp.StrmDeleted <= 0 || fbResp.KuraKeepCleaned < 2 || !fbResp.CloudDeleted {
 		t.Fatalf("unexpected fallback delete response: %+v", fbResp)
 	}
-	if len(fbResp.Warnings) == 0 || !strings.Contains(fbResp.Warnings[0], "Emby 原生删除受限") {
-		t.Fatalf("expected fallback warning note, got %v", fbResp.Warnings)
+	if len(fbResp.Warnings) == 0 || !strings.Contains(fbResp.Warnings[0], "Emby 原生删除受限") || strings.Contains(fbResp.Warnings[0], "Value cannot be null") {
+		t.Fatalf("expected concise fallback warning note without raw English error, got %v", fbResp.Warnings)
 	}
 	if len(deleteAttempts) != 3 {
 		t.Fatalf("expected 3 Emby delete fallback attempts, got %v", deleteAttempts)
@@ -1701,5 +1705,286 @@ func TestResolveLocalStrmAndInferCloudByEmbyTail(t *testing.T) {
 	gotCloud, ok := inferCloudPathByEmbyTail(cfg, "/media/国产/丝足玩家")
 	if !ok || gotCloud != "/115open/kurakeep/media/国产/丝足玩家" {
 		t.Fatalf("inferCloudPathByEmbyTail = (%q, %v), want (/115open/kurakeep/media/国产/丝足玩家, true)", gotCloud, ok)
+	}
+}
+
+func TestEmbyAndHistoryStreamEndpoints(t *testing.T) {
+	ctx := context.Background()
+	localRoot := t.TempDir()
+	videoDir := filepath.Join(localRoot, "jav", "SSIS-888")
+	if err := os.MkdirAll(videoDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll videoDir: %v", err)
+	}
+	const localPayload = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	localVideoPath := filepath.Join(videoDir, "SSIS-888.mp4")
+	if err := os.WriteFile(localVideoPath, []byte(localPayload), 0o644); err != nil {
+		t.Fatalf("WriteFile localVideoPath: %v", err)
+	}
+
+	database, err := db.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	eng := engine.New(database, engine.NewHub(),
+		engine.WithStorageFactory(func(cfg config.AppConfig) (storage.Client, error) {
+			return storage.NewLocalClient(localRoot)
+		}),
+		engine.WithOpDelayOverride(0, 0),
+	)
+	srv, err := NewServer(database, eng, WithInitialPassword("secret"))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	t.Cleanup(srv.Close)
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+
+	env := &testEnv{db: database, srv: srv, httpTS: ts, client: newJarClient(t)}
+	env.login(t, "secret")
+
+	const embyTok = "emby-stream-test-token"
+	const embyDirectPayload = "EMBY-NATIVE-VIDEO-STREAM-PAYLOAD"
+	var (
+		embyStreamCalls    []string
+		lastStreamRange    string
+		lastTranscodeQuery string
+	)
+	embySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Emby-Token") != embyTok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/Items":
+			id := r.URL.Query().Get("Ids")
+			w.Header().Set("Content-Type", "application/json")
+			switch id {
+			case "emby-folder-1":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 1,
+					"Items": []map[string]any{{
+						"Id":       "emby-folder-1",
+						"Name":     "文件夹合集",
+						"Type":     "Folder",
+						"IsFolder": true,
+						"Path":     "/emby/jav/合集",
+					}},
+				})
+			case "emby-remote-1":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"TotalRecordCount": 1,
+					"Items": []map[string]any{{
+						"Id":       "emby-remote-1",
+						"Name":     "Remote Only Movie",
+						"Type":     "Movie",
+						"IsFolder": false,
+						"Path":     "/emby/other/remote.mp4",
+					}},
+				})
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"TotalRecordCount": 0, "Items": []any{}})
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/Videos/emby-remote-1/stream":
+			embyStreamCalls = append(embyStreamCalls, r.URL.RequestURI())
+			lastStreamRange = r.Header.Get("Range")
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Accept-Ranges", "bytes")
+			w.Header().Set("X-Emby-Token", "MUST-NOT-LEAK")
+			if lastStreamRange == "bytes=0-3" {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-3/%d", len(embyDirectPayload)))
+				w.Header().Set("Content-Length", "4")
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write([]byte(embyDirectPayload[:4]))
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(embyDirectPayload))
+		case r.Method == http.MethodGet && r.URL.Path == "/Videos/emby-remote-1/stream.mp4":
+			embyStreamCalls = append(embyStreamCalls, r.URL.RequestURI())
+			lastTranscodeQuery = r.URL.RawQuery
+			w.Header().Set("Content-Type", "video/mp4")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("EMBY-TRANSCODED-DATA"))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/Videos/"):
+			embyStreamCalls = append(embyStreamCalls, r.URL.RequestURI())
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(embySrv.Close)
+
+	if resp, raw := doTestRequest(t, env.client, http.MethodPut, ts.URL+"/api/config", map[string]any{
+		"backend":     config.BackendLocal,
+		"local_root":  localRoot,
+		"jav_library": filepath.Join(localRoot, "jav"),
+		"emby": map[string]any{
+			"enabled":  true,
+			"base_url": embySrv.URL,
+			"api_key":  embyTok,
+		},
+	}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/config status=%d body=%s", resp.StatusCode, raw)
+	}
+
+	cfg, err := database.LoadConfig(ctx)
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	localCli, err := storage.NewLocalClient(localRoot)
+	if err != nil {
+		t.Fatalf("NewLocalClient: %v", err)
+	}
+	scope := storage.InstanceID(cfg, localCli)
+	root := &db.LibraryRoot{
+		Name:         "LocalJAV",
+		CategoryID:   "jav",
+		Backend:      config.BackendLocal,
+		RootKind:     "library",
+		RootPath:     filepath.Join(localRoot, "jav"),
+		StorageScope: scope,
+	}
+	if err := database.UpsertLibraryRoot(ctx, root); err != nil {
+		t.Fatalf("UpsertLibraryRoot: %v", err)
+	}
+
+	hLocal := &db.HistoryItem{
+		Ts: 1700009001, MediaType: "jav", Action: "ingested",
+		OriginalName: "SSIS-888.mp4", JavNumber: "SSIS-888",
+		TargetDir: videoDir, TargetDirID: videoDir,
+		KeptFiles: []string{"SSIS-888.mp4"}, EmbyItemID: "emby-local-1",
+	}
+	if err := database.InsertHistory(ctx, hLocal); err != nil {
+		t.Fatalf("InsertHistory(local): %v", err)
+	}
+
+	item := &db.MediaItem{
+		RootID:        root.ID,
+		CategoryID:    "jav",
+		StorageScope:  scope,
+		ItemKey:       "local:ssis-888",
+		Number:        "SSIS-888",
+		Title:         "SSIS-888",
+		TargetDir:     videoDir,
+		TargetDirID:   videoDir,
+		PrimaryFileID: localVideoPath,
+		FileSize:      int64(len(localPayload)),
+		HistoryID:     hLocal.ID,
+		EmbyItemID:    "emby-local-1",
+	}
+	if existing, fErr := database.FindMediaItemByHistoryID(ctx, hLocal.ID); fErr == nil && existing != nil {
+		item.ID = existing.ID
+		item.ItemKey = existing.ItemKey
+	}
+	if err := database.SaveLibraryIndex(ctx, root, item, []db.MediaFile{{
+		Kind:          "video",
+		FileName:      "SSIS-888.mp4",
+		FilePath:      localVideoPath,
+		StorageFileID: localVideoPath,
+		Size:          int64(len(localPayload)),
+	}}, nil); err != nil {
+		t.Fatalf("SaveLibraryIndex: %v", err)
+	}
+
+	// Verify FindMediaItemByHistoryID resolves the indexed item cleanly.
+	if foundByHist, fErr := database.FindMediaItemByHistoryID(ctx, hLocal.ID); fErr != nil || foundByHist == nil || foundByHist.ID != item.ID {
+		t.Fatalf("FindMediaItemByHistoryID(%d) = (%+v, %v), want id=%d", hLocal.ID, foundByHist, fErr, item.ID)
+	}
+
+	doRangeGET := func(urlPath, rangeHeader string) (*http.Response, []byte) {
+		t.Helper()
+		req, reqErr := http.NewRequest(http.MethodGet, ts.URL+urlPath, nil)
+		if reqErr != nil {
+			t.Fatalf("NewRequest: %v", reqErr)
+		}
+		if rangeHeader != "" {
+			req.Header.Set("Range", rangeHeader)
+		}
+		resp, doErr := env.client.Do(req)
+		if doErr != nil {
+			t.Fatalf("GET %s error = %v", urlPath, doErr)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp, body
+	}
+
+	// 1. GET /api/emby/items/{id}/stream hits local media_item directly with Range 206 (zero Emby stream calls).
+	resp, body := doRangeGET("/api/emby/items/emby-local-1/stream", "bytes=0-9")
+	if resp.StatusCode != http.StatusPartialContent || string(body) != localPayload[:10] {
+		t.Fatalf("emby local stream status=%d body=%q, want 206 %q", resp.StatusCode, body, localPayload[:10])
+	}
+	if len(embyStreamCalls) != 0 {
+		t.Fatalf("local media_item hit must not call Emby /Videos, got %v", embyStreamCalls)
+	}
+
+	// 2a. GET /api/emby/items/{id}/stream proxies Emby /Videos/{id}/stream?static=true with Range 206 & X-Emby-Token.
+	resp, body = doRangeGET("/api/emby/items/emby-remote-1/stream", "bytes=0-3")
+	if resp.StatusCode != http.StatusPartialContent || string(body) != embyDirectPayload[:4] {
+		t.Fatalf("emby proxy direct stream status=%d body=%q, want 206 %q", resp.StatusCode, body, embyDirectPayload[:4])
+	}
+	if lastStreamRange != "bytes=0-3" {
+		t.Fatalf("Range header not forwarded to Emby: got %q", lastStreamRange)
+	}
+	if resp.Header.Get("Cache-Control") != "private, no-store" || resp.Header.Get("X-Emby-Token") != "" {
+		t.Fatalf("unexpected proxy headers: cache=%q token=%q", resp.Header.Get("Cache-Control"), resp.Header.Get("X-Emby-Token"))
+	}
+	if !slices.Contains(embyStreamCalls, "/Videos/emby-remote-1/stream?static=true") {
+		t.Fatalf("expected /Videos/emby-remote-1/stream?static=true in %v", embyStreamCalls)
+	}
+
+	// 2b. GET /api/emby/items/{id}/stream?transcode=1&seek=30 proxies Emby /Videos/{id}/stream.mp4 with StartTimeTicks=300000000.
+	resp, body = doRangeGET("/api/emby/items/emby-remote-1/stream?transcode=1&seek=30", "")
+	if resp.StatusCode != http.StatusOK || string(body) != "EMBY-TRANSCODED-DATA" {
+		t.Fatalf("emby proxy transcode status=%d body=%q", resp.StatusCode, body)
+	}
+	for _, want := range []string{"VideoCodec=h264", "AudioCodec=aac", "AudioBitrate=192000", "VideoBitrate=6000000", "StartTimeTicks=300000000"} {
+		if !strings.Contains(lastTranscodeQuery, want) {
+			t.Fatalf("transcode query %q missing %q", lastTranscodeQuery, want)
+		}
+	}
+
+	// 3. GET /api/emby/items/{id}/stream rejects Folder container with 400.
+	resp, body = doRangeGET("/api/emby/items/emby-folder-1/stream", "")
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "文件夹或剧集容器") {
+		t.Fatalf("folder stream status=%d body=%s, want 400", resp.StatusCode, body)
+	}
+
+	// 4a. GET /api/history/{id}/stream serves linked local media_item directly with Range 206.
+	resp, body = doRangeGET(fmt.Sprintf("/api/history/%d/stream", hLocal.ID), "bytes=10-15")
+	if resp.StatusCode != http.StatusPartialContent || string(body) != localPayload[10:16] {
+		t.Fatalf("history local stream status=%d body=%q, want 206 %q", resp.StatusCode, body, localPayload[10:16])
+	}
+
+	// 4b. GET /api/history/{id}/stream falls back to Emby video stream when only emby_item_id is present.
+	hEmbyOnly := &db.HistoryItem{
+		Ts: 1700009002, MediaType: "jav", Action: "ingested",
+		OriginalName: "remote.mp4", EmbyItemID: "emby-remote-1",
+	}
+	if err := database.InsertHistory(ctx, hEmbyOnly); err != nil {
+		t.Fatalf("InsertHistory(embyOnly): %v", err)
+	}
+	resp, body = doRangeGET(fmt.Sprintf("/api/history/%d/stream", hEmbyOnly.ID), "bytes=0-3")
+	if resp.StatusCode != http.StatusPartialContent || string(body) != embyDirectPayload[:4] {
+		t.Fatalf("history emby fallback stream status=%d body=%q, want 206 %q", resp.StatusCode, body, embyDirectPayload[:4])
+	}
+
+	// 4c. GET /api/history/{id}/stream returns 404 when no playable media source exists or history missing.
+	hUnplayable := &db.HistoryItem{
+		Ts: 1700009003, MediaType: "jav", Action: "ingested",
+		OriginalName: "orphan.mp4", TargetDir: "/nonexistent/dir",
+	}
+	if err := database.InsertHistory(ctx, hUnplayable); err != nil {
+		t.Fatalf("InsertHistory(unplayable): %v", err)
+	}
+	resp, body = doRangeGET(fmt.Sprintf("/api/history/%d/stream", hUnplayable.ID), "")
+	if resp.StatusCode != http.StatusNotFound || !strings.Contains(string(body), "暂无可播放的媒体源") {
+		t.Fatalf("unplayable history stream status=%d body=%s, want 404", resp.StatusCode, body)
+	}
+	resp, body = doRangeGET("/api/history/999999/stream", "")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing history stream status=%d body=%s, want 404", resp.StatusCode, body)
 	}
 }

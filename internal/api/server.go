@@ -757,6 +757,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Post("/emby/items/{id}/refresh", s.handleRefreshEmbyItem)
 			priv.Delete("/emby/items/{id}", s.handleDeleteEmbyItem)
 			priv.Get("/emby/items/{id}/image/{kind}", s.handleGetEmbyItemImage)
+			priv.Get("/emby/items/{id}/stream", s.handleStreamEmbyItem)
 			priv.Get("/emby/genres", s.handleGetEmbyGenres)
 			priv.Post("/test/notify", s.handleTestNotify)
 
@@ -776,6 +777,7 @@ func (s *Server) buildRouter() chi.Router {
 			priv.Get("/history", s.handleQueryHistory)
 			priv.Get("/history/export", s.handleExportHistory)
 			priv.Get("/history/{id}", s.handleGetHistoryItem)
+			priv.Get("/history/{id}/stream", s.handleStreamHistoryItem)
 			priv.Patch("/history/{id}/meta", s.handleUpdateHistoryMeta)
 
 			priv.Get("/config", s.handleGetConfig)

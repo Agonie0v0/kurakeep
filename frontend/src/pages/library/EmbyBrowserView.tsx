@@ -62,6 +62,7 @@ import {
 } from './EmbyActionModals';
 import { LIBRARY_PAGE_SIZE, LibraryPager } from './LibraryPager';
 import { useLibraryRequest } from './useLibraryRequest';
+import { openVideoPlayer } from './videoPlayerBus';
 import type {
   EmbyBrowseItem,
   EmbyBrowseMode,
@@ -663,6 +664,7 @@ interface ActionMenuState {
 /** 渲染至 document.body 的 Emby 卡片/表格快捷操作玻璃菜单，避免被横向滚动架 overflow 裁切。 */
 function EmbyActionMenuPortal({
   menu,
+  serverUrl,
   busy,
   onClose,
   onEnter,
@@ -674,6 +676,7 @@ function EmbyActionMenuPortal({
   onOpenDelete,
 }: {
   menu: ActionMenuState;
+  serverUrl?: string;
   busy: boolean;
   onClose: () => void;
   onEnter: (item: EmbyBrowseItem, isLibraryView?: boolean) => void;
@@ -755,7 +758,14 @@ function EmbyActionMenuPortal({
     item.type === 'CollectionFolder' ||
     item.type === 'UserView';
   const isContainer = isEmbyContainerItem(item);
+  const canPlay = !isContainer && item.type !== 'Person';
   const deletable = isEmbyDeletableItem(item);
+  const cleanServerBase = (serverUrl || '').trim().replace(/\/+$/, '');
+  const externalEmbyUrl =
+    item.web_url?.trim() ||
+    (cleanServerBase
+      ? `${cleanServerBase}/web/index.html#!/item?id=${encodeURIComponent(item.id)}`
+      : '');
 
   return createPortal(
     <div
@@ -808,6 +818,26 @@ function EmbyActionMenuPortal({
         </>
       ) : (
         <>
+          {canPlay ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="emby-action-menu-item"
+              data-testid="emby-menu-play"
+              onClick={() => {
+                onClose();
+                openVideoPlayer({
+                  embyItemId: item.id,
+                  title,
+                  externalEmbyUrl: externalEmbyUrl || undefined,
+                });
+              }}
+            >
+              <Play size={14} aria-hidden="true" />
+              <span>在线播放</span>
+            </button>
+          ) : null}
+
           {isContainer ? (
             <button
               type="button"
@@ -2393,6 +2423,7 @@ export function EmbyBrowserView({
       {actionMenu ? (
         <EmbyActionMenuPortal
           menu={actionMenu}
+          serverUrl={serverUrl}
           busy={quickBusyId === actionMenu.item.id || scanningEmby}
           onClose={closeActionMenu}
           onEnter={(target, isView) => {

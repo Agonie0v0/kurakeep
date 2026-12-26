@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path"
@@ -793,9 +795,9 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 			warnings = append(warnings, fmt.Sprintf("触发 Emby 扫库刷新失败: %v", lastRefreshErr))
 		}
 
-		fallbackNote := fmt.Sprintf("Emby 原生删除受限（%s），已由 KuraKeep 删除对应文件并触发 Emby 扫库移除", embyErr.Error())
+		fallbackNote := "Emby 原生删除受限，已改由 KuraKeep 删除对应文件并触发 Emby 扫库移除"
 		if !embyRefreshTriggered {
-			fallbackNote = fmt.Sprintf("Emby 原生删除受限（%s），已由 KuraKeep 删除对应文件（触发 Emby 扫库未成功，请手动刷新媒体库）", embyErr.Error())
+			fallbackNote = "Emby 原生删除受限，已改由 KuraKeep 删除对应文件（触发 Emby 扫库未成功，请手动刷新媒体库）"
 		}
 		warnings = append([]string{fallbackNote}, warnings...)
 	}
@@ -810,6 +812,155 @@ func (s *Server) handleDeleteEmbyItem(w http.ResponseWriter, r *http.Request) {
 		"cloud_deleted":          cloudDeleted,
 		"warnings":               warnings,
 	})
+}
+
+func parseStreamSeekSec(raw string) float64 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0
+	}
+	v, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+func sanitizeEmbyStreamErrSnippet(raw, apiKey string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	for _, marker := range []string{"<!doctype html", "<html", "<head", "<body", "<script", "<style"} {
+		if strings.Contains(lower, marker) {
+			return ""
+		}
+	}
+	cleaned := html.UnescapeString(trimmed)
+	if key := strings.TrimSpace(apiKey); key != "" {
+		cleaned = strings.ReplaceAll(cleaned, key, "***")
+	}
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+	runes := []rune(cleaned)
+	if len(runes) > 160 {
+		return string(runes[:157]) + "..."
+	}
+	return cleaned
+}
+
+// handleStreamEmbyItem handles GET /api/emby/items/{id}/stream.
+func (s *Server) handleStreamEmbyItem(w http.ResponseWriter, r *http.Request) {
+	itemID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, _, err := emby.ValidateImageParams(itemID, "Primary"); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	ctx := r.Context()
+	cfg, err := s.db.LoadConfig(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cli := s.embyClientForConfig(cfg)
+	if !cli.Configured() {
+		writeError(w, http.StatusBadRequest, "Emby 未启用或未配置地址与 API Key")
+		return
+	}
+
+	// Path 1: Prefer KuraKeep local/cloud direct stream when matched to a unique playable media_item.
+	var triedMediaID int64
+	if item, mErr := s.db.FindMediaItemByEmbyItemID(ctx, itemID); mErr == nil && item != nil && item.ID > 0 {
+		triedMediaID = item.ID
+		if s.tryServeMediaItemStream(w, r, item.ID) {
+			return
+		}
+	}
+
+	if detail, dErr := cli.GetItemDetail(ctx, itemID); dErr == nil {
+		if detail.Item.IsFolder ||
+			isEmbyContainerType(detail.Item.Type) ||
+			strings.EqualFold(detail.Item.Type, "CollectionFolder") ||
+			strings.EqualFold(detail.Item.Type, "UserView") {
+			writeError(w, http.StatusBadRequest, "暂不支持直接播放文件夹或剧集容器，请选择具体影片或单集")
+			return
+		}
+		if embyPath := strings.TrimSpace(detail.Item.Path); embyPath != "" {
+			reverseCloudPath := ""
+			if mapped, ok := cli.ReverseMapEmbyPath(embyPath); ok {
+				reverseCloudPath = mapped
+			} else if inferred, ok := inferCloudPathByEmbyTail(cfg, embyPath); ok {
+				reverseCloudPath = inferred
+			}
+			candidateDirs := buildEmbyDeleteCandidateDirs(reverseCloudPath, false)
+			matchedMediaItems, _, _ := s.findKuraKeepRecordsForEmbyDelete(
+				ctx, itemID, embyPath, reverseCloudPath, candidateDirs, false,
+			)
+			if len(matchedMediaItems) == 1 && matchedMediaItems[0].ID > 0 && matchedMediaItems[0].ID != triedMediaID {
+				if s.tryServeMediaItemStream(w, r, matchedMediaItems[0].ID) {
+					return
+				}
+			}
+		}
+	} else if errors.Is(dErr, emby.ErrInvalidImageParam) {
+		writeError(w, http.StatusBadRequest, dErr.Error())
+		return
+	}
+
+	// Path 2: Fallback transparent proxy to Emby native video stream.
+	s.proxyEmbyVideoStream(w, r, cfg, cli, itemID)
+}
+
+func (s *Server) proxyEmbyVideoStream(w http.ResponseWriter, r *http.Request, cfg config.AppConfig, cli *emby.Client, itemID string) {
+	q := r.URL.Query()
+	transcode := parseQueryBool(q.Get("transcode"))
+	seekSec := parseStreamSeekSec(q.Get("seek"))
+
+	resp, err := cli.OpenVideoStream(r.Context(), itemID, transcode, seekSec, r.Header.Get("Range"), r.Header.Get("If-Range"))
+	if err != nil {
+		writeEmbyActionError(w, err)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		snippetRaw, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		status := resp.StatusCode
+		if status < 400 || status > 599 {
+			status = http.StatusBadGateway
+		}
+		msg := fmt.Sprintf("Emby 视频流响应异常 (HTTP %d)", resp.StatusCode)
+		switch resp.StatusCode {
+		case http.StatusNotFound:
+			msg = "未找到对应的 Emby 视频流"
+		case http.StatusUnauthorized, http.StatusForbidden:
+			msg = "Emby 拒绝访问该视频流，请检查 API Key 权限"
+		case http.StatusRequestedRangeNotSatisfiable:
+			if cr := resp.Header.Get("Content-Range"); cr != "" {
+				w.Header().Set("Content-Range", cr)
+			}
+			msg = "请求的视频分片范围无效"
+		default:
+			if s := sanitizeEmbyStreamErrSnippet(string(snippetRaw), cfg.Emby.APIKey); s != "" {
+				msg = fmt.Sprintf("Emby 视频流响应异常 (HTTP %d): %s", resp.StatusCode, s)
+			}
+		}
+		writeError(w, status, msg)
+		return
+	}
+
+	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "ETag", "Last-Modified"} {
+		if v := resp.Header.Get(hdr); v != "" {
+			w.Header().Set(hdr, v)
+		}
+	}
+	if w.Header().Get("Content-Type") == "" {
+		w.Header().Set("Content-Type", "video/mp4")
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 func isEmbyContainerType(itemType string) bool {

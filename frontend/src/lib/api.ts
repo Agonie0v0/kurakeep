@@ -1872,6 +1872,30 @@ export function buildMediaStreamUrl(
   return qs ? `/api/media/items/${itemId}/stream?${qs}` : `/api/media/items/${itemId}/stream`;
 }
 
+export function buildEmbyStreamUrl(
+  embyItemId: string,
+  opts?: { transcode?: boolean; seek?: number },
+): string {
+  const sp = new URLSearchParams();
+  if (opts?.transcode) sp.set('transcode', '1');
+  if (opts?.seek !== undefined && opts.seek > 0) sp.set('seek', String(opts.seek));
+  const qs = sp.toString();
+  const base = `/api/emby/items/${encodeURIComponent(embyItemId.trim())}/stream`;
+  return qs ? `${base}?${qs}` : base;
+}
+
+export function buildHistoryStreamUrl(
+  historyId: number,
+  opts?: { transcode?: boolean; seek?: number },
+): string {
+  const sp = new URLSearchParams();
+  if (opts?.transcode) sp.set('transcode', '1');
+  if (opts?.seek !== undefined && opts.seek > 0) sp.set('seek', String(opts.seek));
+  const qs = sp.toString();
+  const base = `/api/history/${historyId}/stream`;
+  return qs ? `${base}?${qs}` : base;
+}
+
 export function buildActorAvatarUrl(id: number, bust?: string | number): string {
   const base = `/api/actors/${id}/avatar`;
   return bust !== undefined && bust !== '' ? `${base}?v=${encodeURIComponent(String(bust))}` : base;

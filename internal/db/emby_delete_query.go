@@ -2,9 +2,37 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 )
+
+// FindMediaItemByHistoryID returns the most recent media_item linked to historyID, or sql.ErrNoRows if none.
+func (d *DB) FindMediaItemByHistoryID(ctx context.Context, historyID int64) (*MediaItem, error) {
+	if historyID <= 0 {
+		return nil, sql.ErrNoRows
+	}
+	sqlDB, err := d.rlockDB()
+	if err != nil {
+		return nil, err
+	}
+	defer d.connMu.RUnlock()
+
+	row := sqlDB.QueryRowContext(
+		ctx,
+		`SELECT`+mediaItemSelectCols+` FROM media_items m WHERE m.history_id = ? ORDER BY m.id DESC LIMIT 1`,
+		historyID,
+	)
+	item, err := scanMediaItemRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, sql.ErrNoRows
+		}
+		return nil, fmt.Errorf("find media item by history_id %d: %w", historyID, err)
+	}
+	return &item, nil
+}
 
 func normalizeUnderTargetDirPrefix(targetDir string) string {
 	normDir := normalizeMigrationPath(targetDir)

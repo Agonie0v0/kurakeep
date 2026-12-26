@@ -59,8 +59,10 @@ import {
   EmbyDeleteItemModal,
   EmbyRefreshMetadataModal,
   embyDeleteActionLabel,
+  isEmbyContainerItem,
   isEmbyDeletableItem,
 } from '../pages/library/EmbyActionModals';
+import { openVideoPlayer, useVideoPlayerOpen } from '../pages/library/videoPlayerBus';
 import { formatNavHash } from './Navigation';
 import { OpticVeil } from './OpticVeil';
 import '../styles/emby-library.css';
@@ -786,6 +788,9 @@ export function HistoryDetailContent({
   const rawEmbyOpenUrl =
     (!isHistory && activeEmby?.web_url) || buildEmbyWebUrl(targetEmbyId, resolvedServerUrl);
   const embyOpenUrl = safeExternalHref(rawEmbyOpenUrl);
+  const canPlayEmby = !isHistory && Boolean(activeEmby && !isEmbyContainerItem(activeEmby));
+  const canPlayHistory = isHistory && !isDry && item.action === 'ingested';
+  const hasPrimaryPlay = canPlayEmby || canPlayHistory;
 
   const handleCapture = async () => {
     if (!item) return;
@@ -1165,13 +1170,47 @@ export function HistoryDetailContent({
           </div>
 
           <div className="emby-hero-actions">
+            {canPlayEmby && activeEmby ? (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  openVideoPlayer({
+                    embyItemId: activeEmby.id,
+                    title,
+                    externalEmbyUrl: embyOpenUrl || undefined,
+                  });
+                }}
+                data-testid="drawer-play-emby"
+              >
+                <Play size={14} fill="currentColor" aria-hidden="true" />
+                在线播放
+              </Button>
+            ) : canPlayHistory ? (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => {
+                  openVideoPlayer({
+                    historyId: item.id,
+                    title,
+                    externalEmbyUrl: embyOpenUrl || undefined,
+                  });
+                }}
+                data-testid="drawer-play-history"
+              >
+                <Play size={14} fill="currentColor" aria-hidden="true" />
+                在线播放
+              </Button>
+            ) : null}
+
             {hasEmbyId ? (
               embyOpenUrl ? (
                 <a
                   href={embyOpenUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="btn btn-primary btn-sm"
+                  className={hasPrimaryPlay ? 'btn btn-sm' : 'btn btn-primary btn-sm'}
                   data-testid="drawer-open-emby"
                 >
                   <ExternalLink size={14} aria-hidden="true" />
@@ -1180,7 +1219,7 @@ export function HistoryDetailContent({
               ) : (
                 <Button
                   size="sm"
-                  variant="primary"
+                  variant={hasPrimaryPlay ? undefined : 'primary'}
                   disabled
                   data-testid="drawer-open-emby"
                   aria-label="在 Emby 中打开（未获取到服务地址）"
@@ -1192,7 +1231,7 @@ export function HistoryDetailContent({
             ) : isHistory ? (
               <Button
                 size="sm"
-                variant="primary"
+                variant={hasPrimaryPlay ? undefined : 'primary'}
                 loading={verifyingEmby}
                 disabled={isDry || item.action !== 'ingested' || verifyingEmby}
                 onClick={() => void handleVerifyEmby()}
@@ -1788,9 +1827,10 @@ export function HistoryDetailDrawer({
   onEmbyItemDeleted,
 }: HistoryDetailDrawerProps) {
   const open = item !== null || (embyItem !== null && embyItem !== undefined);
+  const videoPlayerOpen = useVideoPlayerOpen();
   const [subModalOpen, setSubModalOpen] = useState(false);
-  const subModalOpenRef = useRef(subModalOpen);
-  subModalOpenRef.current = subModalOpen;
+  const subModalOpenRef = useRef(subModalOpen || videoPlayerOpen);
+  subModalOpenRef.current = subModalOpen || videoPlayerOpen;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
